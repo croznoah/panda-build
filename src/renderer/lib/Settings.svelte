@@ -7,6 +7,7 @@
     let { info, onclose, onsaved } = $props();
     let s = $state(null);
     let key = $state("");
+    let base = $state("");
     const originalTheme = ui.theme;
     let dialog;
     let saving = $state(false);
@@ -18,6 +19,7 @@
         window.panda.settings.get().then((settings) => {
             s = settings;
             key = s.apiKey;
+            base = s.apiBase || "";
         }).catch(() => (error = "Couldn’t load settings. Close and try again."));
     });
 
@@ -37,7 +39,7 @@
         saving = true;
         error = "";
         try {
-            await window.panda.settings.set({ budget: s.budget, followAgent: s.followAgent, apiKey: key.trim() });
+            await window.panda.settings.set({ budget: s.budget, followAgent: s.followAgent, apiKey: key.trim(), apiBase: base.trim() });
             onsaved(s.followAgent);
             close(true);
         } catch {
@@ -72,10 +74,14 @@
                     </label>
                 </section>
                 <section>
-                    <h3><Cpu size={16} /> OpenRouter</h3>
+                    <h3><Cpu size={16} /> Model access</h3>
                     <label>
-                        API key
-                        <input class="field" type="password" autocomplete="off" bind:value={key} placeholder={s.envKey ? "Using OPENROUTER_API_KEY from the environment" : "sk-or-…"} />
+                        API key or gateway token
+                        <input class="field" type="password" autocomplete="off" bind:value={key} placeholder={s.envKey ? "Using the key from the environment" : "sk-or-… or your class token"} />
+                    </label>
+                    <label>
+                        Gateway URL<small class="hint">Leave empty for OpenRouter. A class, club or lab can run an OpenAI-compatible gateway so members don’t need their own key.</small>
+                        <input class="field" type="url" autocomplete="off" spellcheck="false" bind:value={base} placeholder={s.envBase || s.defaultBase} />
                     </label>
                     <label class="row">
                         <span>Spending limit per message<small>The agent pauses at this limit and asks to continue.</small></span>
@@ -86,13 +92,13 @@
                     </label>
                 </section>
                 <section class="sandbox">
-                    <h3 class:ok={info?.sandbox}>
-                        {#if info?.sandbox}<ShieldCheck size={17} /> Sandbox ready{:else}<ShieldAlert size={17} /> Sandbox unavailable{/if}
+                    <h3 class:ok={info?.sandbox && info?.sandboxInfo?.isolated !== false}>
+                        {#if info?.sandbox && info?.sandboxInfo?.isolated === false}<ShieldAlert size={17} /> Runtime ready, not sandboxed{:else if info?.sandbox}<ShieldCheck size={17} /> Sandbox ready{:else}<ShieldAlert size={17} /> Sandbox unavailable{/if}
                     </h3>
                     {#if info?.sandbox}
-                        <small>The terminal can write only to the current design folder and has no network access.</small>
+                        <small>{info?.sandboxInfo?.note || "The terminal can write only to the current design folder and has no network access."}</small>
                     {:else}
-                        <small>The agent needs the sandbox to run terminal commands.</small>
+                        <small>{info?.sandboxInfo?.problem || "The agent needs the sandbox to run terminal commands."}</small>
                     {/if}
                     <small class="selectable">Designs are saved in <code>{info?.root}</code></small>
                 </section>

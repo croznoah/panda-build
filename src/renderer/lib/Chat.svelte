@@ -62,6 +62,13 @@
                                 {/each}
                             </div>
                         {/if}
+                        {#if block.files?.length}
+                            <div class="ufiles">
+                                {#each block.files as rel}
+                                    <button class="ufile" title="Show {rel} in Files" onclick={() => window.panda.projects.reveal(meta.id, rel)}>{rel.replace(/^refs\//, "")}</button>
+                                {/each}
+                            </div>
+                        {/if}
                         {#if block.picks?.length}
                             <div class="upicks" aria-label="Selected on the model">
                                 {#each block.picks as p}
@@ -110,6 +117,27 @@
 </section>
 
 <style>
+    .ufiles {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 6px;
+        margin-bottom: 6px;
+    }
+    .ufile {
+        max-width: 220px;
+        padding: 4px 9px;
+        overflow: hidden;
+        font: inherit;
+        font-size: 12px;
+        color: var(--text);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        background: var(--bg-2);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        cursor: pointer;
+    }
     .empty h3 {
         margin: 0;
         font-size: 20px;

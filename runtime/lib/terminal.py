@@ -1,4 +1,4 @@
-"""Bridge Electron's pipes to a controlling terminal inside bubblewrap."""
+"""Bridge Electron's pipes to a controlling terminal inside the sandbox (Linux, macOS)."""
 import errno
 import json
 import os
@@ -9,7 +9,9 @@ import termios
 pid, master = os.forkpty()
 if not pid:
     termios.tcsetwinsize(0, (int(sys.argv[1]), int(sys.argv[2])))
-    os.execv("/usr/bin/bash", ["bash", "--noprofile", "--rcfile", "/opt/lib/terminal.bash", "-i"])
+    bash = os.environ.get("PANDA_BASH") or "/bin/bash"
+    lib = os.environ.get("PANDA_LIB", "/opt/lib")
+    os.execv(bash, ["bash", "--noprofile", "--rcfile", os.path.join(lib, "terminal.bash"), "-i"])
 
 # Never block on pastes while the shell is waiting for us to drain output.
 os.set_blocking(master, False)

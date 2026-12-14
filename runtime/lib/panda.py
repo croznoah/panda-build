@@ -11,11 +11,20 @@ written to out/<name>.stl (assembled position, shown in the viewer),
 out/print/<name>.stl (print orientation, resting on z=0) and out/step/<name>.step.
 A one-line report per part prints size, volume, solids and mesh checks.
 
+Requirements: requirement("Max width", part.bounding_box().size.X, "<=", 80, "mm")
+records a pass/fail check in out/requirements.json, which the app shows in the
+Requirements panel and the drawing title block.
+
+Existing parts: load_step("refs/motor.step") imports a STEP file (vendor CAD such
+as McMaster-Carr or a part the user attached); holes(shape) lists its round holes
+and bosses so mating features can be placed from real geometry.
+
 Smooth joints: sweep_morph(path, [(t, profile), ...]) makes one seamless solid
 whose cross-section changes along a path (a round rod flattening into a tab).
 blend(a, b, radius) unions two solids and rounds only the edges where they meet.
 """
 import json
+import math
 import os
 import shutil
 
@@ -25,6 +34,7 @@ from build123d import Location, Shape, export_step, export_stl
 OUT = "out"
 _started = False
 _manifest = []
+_requirements = []
 
 
 def _begin():
@@ -80,9 +90,11 @@ def _relative_matrix(src, dst):
         return None
 
 
-def export(shape, name, print_pose=None, color=None, reference=False, label=None):
+def export(shape, name, print_pose=None, color=None, reference=False, label=None, material=None, process=None):
     """Export one part. print_pose: a Location/Rot applied before laying it on the bed.
     label: the name shown to the user, such as "Main bracket" (defaults to name).
+    material: a standards.MATERIALS key such as "PETG" or "AL6061" (mass and title block).
+    process: how it is made, such as "FDM", "laser cut 3 mm", "CNC" (title block).
     reference=True marks context geometry (the pipe a clip holds, a wall, a mating
     part): it is shown ghosted in the viewer and left out of print files."""
     _begin()
@@ -122,10 +134,21 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
         "color": color,
         "reference": bool(reference),
         "label": str(label).strip()[:60] if label else None,
+        "material": None,
+        "mass_g": None,
+        "process": str(process)[:40] if process else None,
         # Row-major 4x4 taking the assembled STL onto the print STL, so the
         # viewer can animate each part between the two layouts.
         "print_matrix": print_matrix,
     }
+    if material:
+        try:
+            from standards import material as _material
+            m = _material(material)
+            info["material"] = m.name
+            info["mass_g"] = round(shape.volume / 1000 * m.density, 1)
+        except Exception as error:
+            print(f"[export] {name}: material ignored ({error})")
     _manifest.append(info)
     with open(os.path.join(OUT, "manifest.json"), "w") as f:
         json.dump(_manifest, f, indent=1)
@@ -157,6 +180,90 @@ def interference(a, b, name_a="a", name_b="b", tolerance=0.01):
     status = "CLASH" if vol > tolerance else "clear"
     print(f"[interference] {name_a} / {name_b}: {vol:.3f} mm3 {status}")
     return vol
+
+
+_OPS = {
+    "<=": lambda v, t: v <= t, "<": lambda v, t: v < t, ">=": lambda v, t: v >= t, ">": lambda v, t: v > t,
+    "==": lambda v, t: abs(v - t) <= 1e-6, "between": lambda v, t: t[0] <= v <= t[1],
+}
+
+
+def requirement(name, value, op, target, unit="", source=""):
+    """Record and print one requirement check, such as
+    requirement("Fits printer bed X", size.X, "<=", 220, "mm", "user").
+    op is <=, <, >=, >, == or "between" (target=(lo, hi)). value=True/False with
+    op="is" records a yes/no check computed in the script. Returns whether it passed."""
+    _begin()
+    if op == "is":
+        ok = bool(value)
+    else:
+        if op not in _OPS:
+            raise ValueError(f"op must be one of {list(_OPS)} or 'is'")
+        ok = bool(_OPS[op](float(value), target))
+    shown = value if isinstance(value, bool) else round(float(value), 3)
+    entry = {"name": str(name)[:80], "value": shown, "op": op, "target": target, "unit": unit, "source": str(source)[:40], "passed": ok}
+    _requirements[:] = [r for r in _requirements if r["name"] != entry["name"]] + [entry]
+    with open(os.path.join(OUT, "requirements.json"), "w") as f:
+        json.dump(_requirements, f, indent=1)
+    tgt = f"{target[0]} to {target[1]}" if op == "between" else target
+    rule = "" if op == "is" else f" ({op} {tgt} {unit})".replace(" )", ")")
+    print(f"[requirement] {'PASS' if ok else 'FAIL'} {name}: {shown}{' ' + unit if unit and op != 'is' else ''}{rule}")
+    return ok
+
+
+def load_step(path):
+    """Import a STEP file as one build123d shape (millimetres). Vendor files often
+    sit at an arbitrary origin: inspect bounding_box() and move it into place."""
+    from build123d import Compound, import_step
+
+    shape = import_step(path)
+    solids = shape.solids()
+    if len(solids) > 1:
+        shape = Compound(children=list(solids))
+    bb = shape.bounding_box()
+    print(f"[step] {os.path.basename(path)}: {len(solids)} solid(s), size {bb.size.X:.2f} x {bb.size.Y:.2f} x {bb.size.Z:.2f} mm, "
+          f"min ({bb.min.X:.2f}, {bb.min.Y:.2f}, {bb.min.Z:.2f})")
+    return shape
+
+
+def holes(shape, min_d=0.5, max_d=200):
+    """Round features of a shape: one entry per cylindrical face, grouped by axis
+    and diameter. kind is "hole" (material outside) or "boss" (material inside).
+    Positions are the axis point nearest the origin plane plus the axis direction."""
+    from build123d import GeomType
+
+    shape = getattr(shape, "part", shape)
+    found = []
+    for face in shape.faces().filter_by(GeomType.CYLINDER):
+        try:
+            r = face.radius
+            axis = face.axis_of_rotation
+        except Exception:
+            continue
+        d = 2 * r
+        if not (min_d <= d <= max_d):
+            continue
+        c = face.center()
+        n = face.normal_at(c)
+        to_axis = (axis.position - c)
+        # A hole's outward normal points toward its own axis.
+        kind = "hole" if n.dot(to_axis - axis.direction * to_axis.dot(axis.direction)) > 0 else "boss"
+        dirn = axis.direction
+        p = axis.position
+        found.append({"d": round(d, 3), "kind": kind, "axis": [round(v, 3) for v in (dirn.X, dirn.Y, dirn.Z)],
+                      "at": [round(v, 3) for v in (p.X, p.Y, p.Z)], "length": round(face.area / (math.pi * d), 2) if d else 0})
+    # merge faces that are halves of one cylinder
+    merged = []
+    for h in found:
+        same = next((m for m in merged if m["d"] == h["d"] and m["kind"] == h["kind"] and m["axis"] == h["axis"]
+                     and sum((a - b) ** 2 for a, b in zip(m["at"], h["at"])) < 1e-4), None)
+        if same:
+            same["length"] = max(same["length"], h["length"])
+        else:
+            merged.append(dict(h))
+    for h in merged:
+        print(f"[holes] {h['kind']} d{h['d']} axis {h['axis']} through {h['at']}")
+    return merged
 
 
 def clearance(a, b, name_a="a", name_b="b"):

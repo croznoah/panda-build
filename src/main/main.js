@@ -8,8 +8,8 @@ import { Sandbox } from "./sandbox.js";
 import { AgentBrowser } from "./agent-browser.js";
 import { createAdblock } from "./adblock.js";
 import { runTurn } from "./agent.js";
-import { parseParams, applyParams } from "./params.js";
-import { EFFORTS, MODELS, validModel } from "./llm.js";
+import { parseParams, parseDerived, applyParams } from "./params.js";
+import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE } from "./llm.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DEV_URL = process.env.VITE_DEV_URL;
@@ -48,13 +48,15 @@ function loadSettings() {
     try {
         s = JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
     } catch {}
-    return { effort: "medium", budget: 8, apiKey: "", followAgent: true, theme: "system", adblock: true, ...s, model: validModel(s.model) };
+    return { effort: "medium", budget: 8, apiKey: "", apiBase: "", followAgent: true, theme: "system", adblock: true, ...s, model: validModel(s.model) };
 }
 function saveSettings(s) {
     fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
     fs.writeFileSync(settingsFile(), JSON.stringify({ ...s, model: validModel(s.model) }, null, 1), { mode: 0o600 });
 }
-const apiKey = () => loadSettings().apiKey || process.env.OPENROUTER_API_KEY || "";
+const apiKey = () => loadSettings().apiKey || process.env.PANDA_API_KEY || process.env.OPENROUTER_API_KEY || "";
+// A gateway URL from Settings, else PANDA_API_BASE (set when packaging a build for a class or club).
+const applyApiBase = () => setApiBase(loadSettings().apiBase || process.env.PANDA_API_BASE || DEFAULT_API_BASE);
 
 let win, view, browser, store, sandbox, adblock;
 let adsBlocked = 0; // requests blocked on the current page
@@ -215,6 +217,22 @@ async function rebuildWithParams(id, changes) {
     return { ok: true, params: now, output: r.output.split("\n").filter((l) => l.startsWith("[")).slice(-12).join("\n") };
 }
 
+const shq = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
+
+// Engineering drawings (runtime/lib/drawing.py) from the current exports.
+async function makeDrawings(id) {
+    const dir = store.dir(id);
+    if (!modelInfo(dir).parts.some((p) => !p.reference)) return { error: "Build the model first: there are no parts to draw." };
+    const title = store.meta(id).title || "Panda Build design";
+    const r = await sandbox.run(dir, `python -W ignore -m drawing --title ${shq(title)} --png`, {
+        timeoutMs: 240000,
+        onOutput: (data) => send("terminal:data", { projectId: id, data }),
+    });
+    if (r.code !== 0 || !fs.existsSync(path.join(dir, "out", "drawings", "drawings.pdf")))
+        return { error: "The drawings could not be made: " + r.output.trim().split("\n").slice(-2).join(" ").slice(0, 300) };
+    return { ok: true };
+}
+
 // Extra context for the agent's next turn: what the user pointed at and the
 // parameters they changed themselves.
 function turnContext(id, selections) {
@@ -318,6 +336,8 @@ function registerIpc() {
         efforts: EFFORTS,
         effort: loadSettings().effort,
         sandbox: sandbox.available(),
+        sandboxInfo: { ...sandbox.describe(), problem: sandbox.problem() },
+        platform: process.platform,
         hasKey: !!apiKey(),
         models: MODELS,
         model: loadSettings().model,
@@ -325,7 +345,13 @@ function registerIpc() {
     }));
     ipcMain.handle("settings:get", () => {
         const s = loadSettings();
-        return { ...s, apiKey: s.apiKey ? "•".repeat(8) + s.apiKey.slice(-4) : "", envKey: !!process.env.OPENROUTER_API_KEY };
+        return {
+            ...s,
+            apiKey: s.apiKey ? "•".repeat(8) + s.apiKey.slice(-4) : "",
+            envKey: !!(process.env.PANDA_API_KEY || process.env.OPENROUTER_API_KEY),
+            envBase: process.env.PANDA_API_BASE || "",
+            defaultBase: DEFAULT_API_BASE,
+        };
     });
     ipcMain.handle("settings:set", (_e, patch) => {
         const s = loadSettings();
@@ -333,6 +359,7 @@ function registerIpc() {
         if (patch.apiKey !== undefined && /^•/.test(patch.apiKey)) next.apiKey = s.apiKey;
         if (patch.theme && ["system", "light", "dark"].includes(patch.theme)) nativeTheme.themeSource = patch.theme;
         saveSettings(next);
+        applyApiBase();
         return true;
     });
 
@@ -383,7 +410,7 @@ function registerIpc() {
         const when = new Date(version.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
         const { history, timeline } = store.load(id);
         timeline.push({ id: "restore" + Date.now(), kind: "note", text: `Restored the version from ${when}` });
-        history.push({ role: "user", content: `[Note: I restored an earlier version of the design (${when}: ${version.label}). The files in /work now match that version; read them again before changing anything.]` });
+        history.push({ role: "user", content: `[Note: I restored an earlier version of the design (${when}: ${version.label}). The files in the project folder now match that version; read them again before changing anything.]` });
         store.save(id, { history, timeline });
         store.snapshot(id, `Restored version from ${when}`);
         store.update(id, {});
@@ -457,6 +484,18 @@ function registerIpc() {
         if (canceled || !filePaths[0]) return false;
         const meta = store.meta(id);
         const base = meta.title.replace(/[^\w -]+/g, "").trim().replace(/\s+/g, "-").slice(0, 40) || "panda";
+        if (kind === "drawings") {
+            const r = await makeDrawings(id);
+            if (r.error) return { error: r.error };
+            const folder = path.join(dir, "out", "drawings");
+            fs.copyFileSync(path.join(folder, "drawings.pdf"), path.join(filePaths[0], `${base}-drawings.pdf`));
+            for (const p of parts) {
+                const dxf = path.join(folder, `${p.name}.dxf`);
+                if (fs.existsSync(dxf)) fs.copyFileSync(dxf, path.join(filePaths[0], `${base}-${p.name}.dxf`));
+            }
+            shell.openPath(filePaths[0]);
+            return true;
+        }
         for (const p of parts) {
             const src = kind === "step" ? `out/step/${p.name}.step` : `out/print/${p.name}.stl`;
             if (fs.existsSync(path.join(dir, src)))
@@ -465,6 +504,8 @@ function registerIpc() {
         shell.openPath(filePaths[0]);
         return true;
     });
+
+    ipcMain.handle("drawings:make", (_e, id) => makeDrawings(id));
 
     // The printable measuring mat (runtime/assets), saved where the user picks and opened for printing.
     ipcMain.handle("mat:save", async (_e, paper) => {
@@ -490,6 +531,68 @@ function registerIpc() {
             return [];
         }
     });
+    ipcMain.handle("params:derived", (_e, id) => {
+        try {
+            return parseDerived(fs.readFileSync(path.join(store.dir(id), "model.py"), "utf8"));
+        } catch {
+            return [];
+        }
+    });
+    ipcMain.handle("requirements:get", (_e, id) => {
+        try {
+            const list = JSON.parse(fs.readFileSync(path.join(store.dir(id), "out", "requirements.json"), "utf8"));
+            return Array.isArray(list) ? list.slice(0, 60) : [];
+        } catch {
+            return [];
+        }
+    });
+    // Named sets of parameter values (like a CAD design table), kept in .panda/variants.json.
+    const variantsFile = (id) => path.join(store.dir(id), ".panda", "variants.json");
+    const readVariants = (id) => {
+        try {
+            const list = JSON.parse(fs.readFileSync(variantsFile(id), "utf8"));
+            return Array.isArray(list) ? list : [];
+        } catch {
+            return [];
+        }
+    };
+    ipcMain.handle("variants:list", (_e, id) => readVariants(id));
+    ipcMain.handle("variants:save", (_e, id, name) => {
+        const clean = String(name || "").trim().slice(0, 40);
+        if (!clean) return { error: "Name the variant." };
+        let params;
+        try {
+            params = parseParams(fs.readFileSync(path.join(store.dir(id), "model.py"), "utf8"));
+        } catch {
+            return { error: "This design has no model.py yet." };
+        }
+        const values = Object.fromEntries(params.map((p) => [p.name, p.value]));
+        const list = readVariants(id).filter((v) => v.name !== clean);
+        list.push({ name: clean, values, savedAt: Date.now() });
+        fs.mkdirSync(path.dirname(variantsFile(id)), { recursive: true });
+        fs.writeFileSync(variantsFile(id), JSON.stringify(list, null, 1));
+        return { ok: true, variants: list };
+    });
+    ipcMain.handle("variants:delete", (_e, id, name) => {
+        const list = readVariants(id).filter((v) => v.name !== name);
+        fs.writeFileSync(variantsFile(id), JSON.stringify(list, null, 1));
+        return list;
+    });
+    ipcMain.handle("variants:apply", (_e, id, name) => {
+        const v = readVariants(id).find((x) => x.name === name);
+        if (!v) return { error: "Variant not found" };
+        let current;
+        try {
+            current = new Map(parseParams(fs.readFileSync(path.join(store.dir(id), "model.py"), "utf8")).map((p) => [p.name, p.value]));
+        } catch {
+            return { error: "This design has no model.py yet." };
+        }
+        // Only parameters that still exist and differ; ones added later keep their values.
+        const changes = Object.fromEntries(Object.entries(v.values).filter(([k, val]) => current.has(k) && current.get(k) !== val));
+        const job = (paramQueue.get(id) || Promise.resolve()).then(() => rebuildWithParams(id, changes));
+        paramQueue.set(id, job.catch(() => {}));
+        return job;
+    });
     ipcMain.handle("params:set", (_e, id, changes) => {
         const job = (paramQueue.get(id) || Promise.resolve()).then(() => rebuildWithParams(id, changes));
         paramQueue.set(id, job.catch(() => {}));
@@ -507,11 +610,12 @@ function registerIpc() {
         return worker.request(request, 60000);
     });
 
-    ipcMain.handle("agent:send", async (_e, { projectId, text, images, selections }) => {
+    ipcMain.handle("agent:send", async (_e, { projectId, text, images, selections, files }) => {
         if (runs.has(projectId)) return { error: "Already running" };
         await paramQueue.get(projectId);
         const key = apiKey();
-        if (!key) return { error: "Add an OpenRouter API key in Settings." };
+        if (!key) return { error: "Add an API key in Settings (an OpenRouter key, or the token for your class or club gateway)." };
+        applyApiBase();
         const settings = loadSettings();
         const controller = new AbortController();
         runs.set(projectId, controller);
@@ -528,7 +632,11 @@ function registerIpc() {
         };
         const context = turnContext(projectId, selections);
         const picks = (selections || []).slice(0, 12).map((s) => ({ label: String(s.label || "").slice(0, 60), part: String(s.partLabel || "").slice(0, 60), thumb: typeof s.thumb === "string" && s.thumb.startsWith("data:image/png;base64,") ? s.thumb : null, color: /^#[0-9a-f]{6}$/i.test(s.color || "") ? s.color : null }));
-        runTurn({ store, projectId, text, images, context, picks, effort: settings.effort, model: settings.model, apiKey: key, ctx, emit, signal: controller.signal, budget: settings.budget })
+        const attachments = (Array.isArray(files) ? files : [])
+            .filter((f) => f && typeof f.name === "string" && /\.(step|stp|pdf|dxf|stl)$/i.test(f.name) && f.bytes instanceof ArrayBuffer && f.bytes.byteLength <= 50 * 1024 * 1024)
+            .slice(0, 6)
+            .map((f) => ({ name: f.name, buffer: Buffer.from(f.bytes) }));
+        runTurn({ store, projectId, text, images, files: attachments, context, picks, effort: settings.effort, model: settings.model, apiKey: key, ctx, emit, signal: controller.signal, budget: settings.budget })
             .catch((error) => emit({ kind: "item", item: { id: "err" + Date.now(), kind: "error", text: error.message } }))
             .finally(() => {
                 try {
@@ -601,7 +709,7 @@ function registerIpc() {
             closeTerminal();
             const output = payload => send("terminal:data", { id, projectId, ...payload });
             try {
-                if (!sandbox.available()) throw Error("CAD runtime unavailable. Run npm run setup:runtime.");
+                if (!sandbox.available()) throw Error(sandbox.problem() || "CAD runtime unavailable. Run npm run setup:runtime.");
                 const shell = sandbox.openShell(store.dir(projectId), {
                     rows, cols,
                     onData: data => output({ data }),
@@ -691,6 +799,7 @@ app.whenReady().then(() => {
     nativeTheme.themeSource = loadSettings().theme;
     store = new Store(process.env.PANDA_PROJECTS || path.join(app.getPath("documents"), "Panda Build"));
     sandbox = new Sandbox({ runtimeDir: path.join(ROOT, "runtime") });
+    applyApiBase();
     registerIpc();
     createWindow();
     startCaptureServer();

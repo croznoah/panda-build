@@ -1,0 +1,101 @@
+---
+name: engineering
+description: Design from requirements (loads, envelope, mating parts, material, process), use standard fasteners, bearings and ISO fits, size load-bearing features with hand calculations, design around attached STEP models, and make dimensioned drawings. Load for any functional part, anything with screws, bearings, shafts or loads, any attached STEP file, and any request for drawings or non-FDM manufacturing.
+---
+# Engineering workflow
+
+## 1. Requirements first
+Before modeling, write a `## Requirements` table in notes.md: one row per need,
+with a number, unit and where it came from (user, mating part, standard, assumed).
+
+| Requirement | Target | Source |
+| --- | --- | --- |
+| Fits printer bed | <= 220 x 220 x 250 mm | user's printer |
+| Holds load at tip | 50 N, safety factor >= 2 | user |
+| Mounts to 2020 extrusion | 2x M5, 20 mm pitch | extrusion standard |
+
+Ask only when a missing number changes the design (load, envelope, mating
+part); otherwise assume a sensible value, mark it (assumed) and say so.
+
+Check every requirement in model.py, after the parts exist:
+
+```python
+from panda import requirement
+size = bracket.bounding_box().size
+requirement("Fits printer bed X", size.X, "<=", 220, "mm", "user")
+requirement("Tip load safety factor", r["sf"], ">=", 2, "", "user")
+requirement("Clears the motor", clearance(bracket, motor), ">=", 0.5, "mm")
+requirement("Single printable solid", len(bracket.solids()) == 1, "is", True)
+```
+
+The app shows the pass/fail list in the Parameters tab and on drawings. A
+failing requirement is a bug: fix the design, or tell the user plainly which
+requirement cannot be met and why. Never edit a target to make it pass.
+
+## 2. Standard parts: look them up, never estimate
+```python
+from standards import metric, unified, bearing, fit, material
+m5 = metric("M5")          # .clearance["normal"] 5.5, .tap_drill 4.2, .head {"d": 8.5, "height": 5}
+m5.counterbore             # {"d": 10.0, "depth": 5.4, "hole": 5.5}
+m5.nut                     # {"across_flats": 8.0, "across_corners": 9.24, "height": 4.7}
+m5.capacity("8.8", sf=2)   # allowable tension / shear in N
+unified("1/4-20")          # tripod and US hardware, values in mm (.inch for inches)
+b = bearing("608ZZ")       # bore 8, od 22, width 7; b.housing() pocket for a printed press fit
+fit("H7/g6", 8)            # machined fits: hole/shaft limits and clearance range
+```
+Write these into parameters with a (standard) or (ISO ...) source tag, for
+example `HOLE_D = 5.5  # [mm] M5 clearance hole (ISO 273)`. For printed holes
+add the printing allowance from the system prompt and say so in the comment.
+Nut traps: across_corners + 0.3 for the hexagon, nut height + 0.2 for depth.
+Threads printed in plastic: use metric pitches from metric(), coarse threads,
+and at least 0.3 mm radial clearance; say in the summary that they were not
+test-printed.
+
+## 3. Size what carries load
+```python
+from calcs import rect, circle, tube, cantilever, simply_supported, mass_properties
+r = cantilever(F=50, L=60, section=rect(b=20, h=6), material="PETG", layers="across")
+```
+`layers="across"` when the bending stress pulls printed layers apart (an arm
+printed standing up). Aim for safety factor 2 to 3 on printed parts (4 or more
+when failure hurts someone). These formulas ignore stress concentrations: put
+fillets at loaded inside corners. Report the load case, stress, deflection and
+safety factor in the summary with "hand calculation, not FEA".
+
+Pass material= and process= to export() so the title block and mass are right:
+`export(bracket, "bracket", material="PETG", process="FDM")`.
+Materials: PLA, PETG, ABS, ASA, PA12, PC, TPU, PMMA, AL6061, AL7075, STEEL1018, SS304.
+
+## 4. Designing around an attached STEP model
+The user's message says where the file is. Load it once, place it in the design's
+frame, and export it as a reference:
+
+```python
+from panda import load_step, holes
+motor = load_step("refs/nema17.step")
+motor = Pos(-motor.bounding_box().center().X, 0, 0) * motor   # move it where it belongs
+for h in holes(motor): ...                                       # real hole positions and bores
+export(motor, "motor", reference=True)
+```
+Take every mating dimension from the STEP geometry (holes(), bounding_box(),
+faces), never from photos. Check clearance() and interference() against it.
+
+## 5. Other processes
+- Laser cut: flat parts of one thickness (sheet stock 3, 4.5 or 6 mm). Model as
+  an extruded 2D profile; inside corners need no fillet but tabs and slots need
+  0.1 to 0.2 mm kerf allowance. The user exports DXF from the Export menu.
+- CNC / machined: inside corners need a radius >= tool radius (3 mm is safe),
+  no undercuts, holes at standard drill sizes; put fits (fit()) on the drawing.
+- Sheet metal: constant thickness, bend radius >= thickness, holes >= 2 x
+  thickness from bends.
+
+## 6. Drawings
+When the user wants drawings, or the part is made by anything but FDM, run:
+
+```
+python -W ignore -m drawing --title "Motor bracket" --png
+```
+It writes out/drawings/<part>.pdf/.dxf/.png (A3, third angle, overall dimensions,
+hole callouts and a hole table, requirements, title block). Look at the PNG with
+view_image and fix the model if a view reveals a problem. The user can also
+export drawings from the Export menu at any time.

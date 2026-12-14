@@ -103,14 +103,15 @@
         return p.id;
     }
 
-    async function send(text, images, projectId = currentId) {
+    async function send(text, images, projectId = currentId, files = []) {
         let id = projectId;
         if (!id) id = await create();
         // Plain values only: Svelte state proxies cannot cross IPC.
         const selections = ui.picks.projectId === id
             ? ui.picks.items.map((p) => ({ label: p.label, partLabel: p.partLabel || "", description: p.description, point: p.point ? [...p.point] : null, thumb: p.thumb || null, color: p.color || null }))
             : [];
-        const r = await window.panda.agent.send({ projectId: id, text: String(text), images: Array.from(images || [], String), selections });
+        const attachments = Array.from(files || [], (f) => ({ name: String(f.name), bytes: f.bytes }));
+        const r = await window.panda.agent.send({ projectId: id, text: String(text), images: Array.from(images || [], String), selections, files: attachments });
         if (r?.error) {
             notify(r.error);
             if (/API key/.test(r.error)) ui.settings = true;
@@ -227,7 +228,7 @@
             running={!!running[currentId]}
             bind:draft
             onhome={() => open(null)}
-            onsend={(text, images) => send(text, images)}
+            onsend={(text, images, files) => send(text, images, currentId, files)}
             onstop={() => window.panda.agent.stop(currentId)}
             onrename={async (title) => {
                 await window.panda.projects.rename(currentId, title);

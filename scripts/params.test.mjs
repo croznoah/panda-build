@@ -31,3 +31,32 @@ test("applying values keeps spacing, comments and number style", () => {
     assert.equal(out[8], "ROD_D = 1  # a second assignment is ignored");
     assert.throws(() => applyParams(src, { DERIVED: 1 }), /Unknown parameter/);
 });
+
+test("section headers group parameters; annotations give units, ranges and sources", async () => {
+    const { parseParams, parseDerived } = await import("../src/main/params.js");
+    const src = [
+        "# --- Main body ---",
+        "BODY_W = 40.0  # [mm, 20..80] body width (drawing)",
+        "TILT_ANGLE = 8  # spout tilt (measured from ref 03)",
+        "N_RIBS = 6  # rib count (est.)",
+        "# === Threads ===",
+        "PITCH = 5.0  # thread pitch (ISO 261)",
+        "HALF_W = BODY_W / 2  # half width",
+        "FLAGS = (1, 2)",
+        "def build():",
+        "    pass",
+    ].join("\n");
+    const p = parseParams(src);
+    assert.deepEqual(p.map((x) => [x.name, x.group, x.unit, x.source]), [
+        ["BODY_W", "Main body", "mm", "drawing"],
+        ["TILT_ANGLE", "Main body", "°", "measured"],
+        ["N_RIBS", "Main body", "", "estimated"],
+        ["PITCH", "Threads", "mm", "standard"],
+    ]);
+    assert.equal(p[0].min, 20);
+    assert.equal(p[0].max, 80);
+    assert.equal(p[0].note, "body width");
+    assert.equal(p[1].note, "spout tilt");
+    assert.equal(p[2].estimated, true);
+    assert.deepEqual(parseDerived(src).map((d) => [d.name, d.expr, d.group]), [["HALF_W", "BODY_W / 2", "Threads"]]);
+});

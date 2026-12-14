@@ -15,6 +15,8 @@
     // The Parameters tab appears once model.py has named numeric constants,
     // and hides while an old version is previewed.
     let params = $state([]);
+    let computed = $state([]);
+    let requirements = $state([]);
     let paramSeq = 0;
     $effect(() => {
         projectId;
@@ -22,7 +24,12 @@
         filesVersion;
         running;
         const mine = ++paramSeq;
-        window.panda.params.get(projectId).then((list) => mine === paramSeq && (params = list || []));
+        Promise.all([window.panda.params.get(projectId), window.panda.params.derived(projectId), window.panda.requirements(projectId)]).then(([list, d, reqs]) => {
+            if (mine !== paramSeq) return;
+            params = list || [];
+            computed = d || [];
+            requirements = reqs || [];
+        });
     });
     const showParams = $derived(params.length > 0 && !preview);
     $effect(() => {
@@ -76,7 +83,7 @@
         </div>
         {#if showParams}
             <div class="pane" class:shown={tab === "params"}>
-                <ParamsPanel {projectId} {params} {running} onchanged={(list) => (params = list)} />
+                <ParamsPanel {projectId} {params} {computed} {requirements} {running} {notify} onchanged={(list) => (params = list)} />
             </div>
         {/if}
         <div class="pane" class:shown={tab === "browser"}><BrowserPanel active={tab === "browser"} /></div>

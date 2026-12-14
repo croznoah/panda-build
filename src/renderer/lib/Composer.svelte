@@ -1,6 +1,6 @@
 <script>
     import { pickInk } from "./pick-color.js";
-    import { ArrowUp, Square, Plus, X, MousePointer2, Ruler } from "@lucide/svelte";
+    import { ArrowUp, Square, Plus, X, MousePointer2, Ruler, Box, FileText } from "@lucide/svelte";
     import ModelPicker from "./ModelPicker.svelte";
     import { ui, removePick } from "./ui.svelte.js";
 
@@ -10,6 +10,10 @@
     const canSelect = $derived(!!projectId && ui.shown.projectId === projectId && ui.shown.parts > 0);
     let text = $state("");
     let images = $state([]);
+    // CAD and document attachments: STEP models to design around, PDF datasheets and drawings, DXF outlines, STL meshes.
+    let files = $state([]);
+    const FILE_EXT = /\.(step|stp|pdf|dxf|stl)$/i;
+    const MAX_FILE = 50 * 1024 * 1024;
     let shared = $state(null); // a page shared from the user's Chrome
 
     // A capture from the extension lands here as a draft for the user to review.
@@ -38,8 +42,13 @@
         if (autofocus) input?.focus();
     });
 
-    async function addFiles(files) {
-        for (const file of files) {
+    async function addFiles(list) {
+        for (const file of list) {
+            if (FILE_EXT.test(file.name)) {
+                if (files.length >= 6 || file.size > MAX_FILE || files.some((f) => f.name === file.name)) continue;
+                files = [...files, { name: file.name, size: file.size, bytes: await file.arrayBuffer() }];
+                continue;
+            }
             if (!file.type.startsWith("image/") || images.length >= 6) continue;
             const url = await new Promise((resolve) => {
                 const reader = new FileReader();
@@ -52,12 +61,14 @@
 
     async function submit() {
         const value = text.trim();
-        if ((!value && !images.length) || running) return;
-        const message = (value || "Recreate this as a printable part.") + (shared ? "\n\n" + pageContext(shared) : "");
-        const ok = await onsend(message, images);
+        if ((!value && !images.length && !files.length) || running) return;
+        const fallback = files.length && !images.length ? "Use the attached files." : "Recreate this as a printable part.";
+        const message = (value || fallback) + (shared ? "\n\n" + pageContext(shared) : "");
+        const ok = await onsend(message, images, files);
         if (ok !== false) {
             text = "";
             images = [];
+            files = [];
             shared = null;
         }
     }
@@ -93,6 +104,17 @@
             <span>For true size, photograph the part from above on the measuring mat:</span>
             <button onclick={() => window.panda.saveMat("a4")}>A4</button>
             <button onclick={() => window.panda.saveMat("letter")}>Letter</button>
+        </div>
+    {/if}
+    {#if files.length}
+        <div class="files">
+            {#each files as f, i (f.name)}
+                <span class="file" title="{f.name} ({(f.size / 1024 / 1024).toFixed(1)} MB)">
+                    {#if /\.(step|stp|stl)$/i.test(f.name)}<Box size={14} />{:else}<FileText size={14} />{/if}
+                    <span class="fname">{f.name}</span>
+                    <button title="Remove" aria-label="Remove {f.name}" onclick={() => (files = files.filter((_, j) => j !== i))}><X size={12} /></button>
+                </span>
+            {/each}
         </div>
     {/if}
     {#if picks.length || images.length}
@@ -137,7 +159,7 @@
         <input
             bind:this={fileInput}
             type="file"
-            accept="image/*"
+            accept="image/*,.step,.stp,.pdf,.dxf,.stl"
             multiple
             hidden
             onchange={(e) => {
@@ -145,7 +167,7 @@
                 e.currentTarget.value = "";
             }}
         />
-        <button class="attach" class:solo={!canSelect} title="Attach images" aria-label="Attach images" onclick={() => fileInput.click()}>
+        <button class="attach" class:solo={!canSelect} title="Attach images, STEP models or PDFs" aria-label="Attach files" onclick={() => fileInput.click()}>
             <Plus size={22} strokeWidth={1.8} />
         </button>
         {#if canSelect}
@@ -166,12 +188,49 @@
         {#if running}
             <button class="send stop" title="Stop" onclick={onstop}><Square size={13} fill="currentColor" /></button>
         {:else}
-            <button class="send" title="Send" disabled={!text.trim() && !images.length} onclick={submit}><ArrowUp size={20} strokeWidth={2} /></button>
+            <button class="send" title="Send" disabled={!text.trim() && !images.length && !files.length} onclick={submit}><ArrowUp size={20} strokeWidth={2} /></button>
         {/if}
     </div>
 </div>
 
 <style>
+    .files {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 10px 12px 0;
+    }
+    .file {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 240px;
+        height: 28px;
+        padding: 0 4px 0 9px;
+        font-size: 12px;
+        color: var(--text);
+        background: var(--bg-2);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+    }
+    .fname {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .file button {
+        display: grid;
+        place-items: center;
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        color: var(--text-2);
+        background: none;
+        border: 0;
+        border-radius: 5px;
+        cursor: pointer;
+    }
+    .file button:hover { background: var(--bg-3, var(--line)); }
     .composer {
         background: var(--surface);
         border: 1px solid var(--line);

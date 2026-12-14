@@ -13,9 +13,9 @@
     "start": "vite build && electron .",
     "setup:desktop": "bash scripts/install-desktop.sh",
     "setup:shell": "bash scripts/setup-shell.sh",
-    "postsetup:runtime": "npm run setup:shell",
-    "setup:runtime": "uv venv --allow-existing --python 3.13 runtime/py && uv pip install --python runtime/py/bin/python build123d trimesh numpy scipy pillow opencv-python-headless matplotlib manifold3d",
-    "test:e2e": "node scripts/e2e.mjs"
+    "setup:runtime": "node scripts/setup-runtime.mjs",
+    "test:e2e": "node scripts/e2e.mjs",
+    "test": "node --test scripts/*.test.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",

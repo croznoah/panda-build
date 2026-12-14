@@ -8,6 +8,11 @@ A desktop CAD agent. Paste a product link, drop in photos, or describe a part. P
 - **Editor.** The model panel takes most of the window. The chat sits on the left; hide it with the sidebar button or Ctrl+B, and resize it by dragging its edge.
 - **Terminal.** Type directly into the Bash prompt. Tab completes paths, Up and Down recall commands, and Ctrl+C interrupts a program. Use Ctrl+Shift+C and Ctrl+Shift+V to copy and paste. Shell state lasts while the design is open. The agent has a separate output tab. Both use the same project folder at `/work` without network access.
 - **Version history.** Each finished agent turn saves a snapshot of the design's files (references are kept separately). Open the history button to preview any version in the viewer, then restore it or save it as a copy. Restoring first saves the current state, so nothing is lost.
+- **Parameters.** Every key dimension in `model.py` is a slider, grouped by the script's `# --- Section ---` comments, with its unit and a badge for where it came from (drawing, spec, measured, standard, estimate). Estimated values are flagged so you know what to measure before you rely on the fit. Save the current values as a named **variant** (like a design table) and switch between them.
+- **Requirements.** Give the agent numbers (load, envelope, mating parts, printer size). It records each one as a pass/fail check (`panda.requirement`) shown at the top of the Parameters tab and on drawings.
+- **Standards and hand calculations.** `runtime/lib/standards.py` has ISO metric and unified threads, clearance and tap drills, socket head, nut and washer sizes, bearings, ISO 286 fits and materials. `runtime/lib/calcs.py` sizes beams and reports mass and safety factors, stating its assumptions.
+- **Attach CAD files.** Drop a STEP file (a motor, extrusion or board from a vendor) into the composer and the agent designs around its real geometry. PDFs, DXF and STL files are accepted too.
+- **Drawings.** Export → Drawings makes A3 sheets in third-angle projection (front, top, right and isometric views, overall dimensions, hole callouts and a hole table, requirements, title block with material and mass) as PDF, plus 1:1 DXF views for laser cutters and CAD.
 - **Light and dark themes**, or follow the system setting (in Drive's sidebar and in Settings).
 - **Keyboard:** Ctrl+N new design, Ctrl+B toggle chat, Ctrl+, settings, Esc leaves a version preview.
 
@@ -15,15 +20,24 @@ A desktop CAD agent. Paste a product link, drop in photos, or describe a part. P
 
 ```bash
 npm install
-npm run setup:runtime   # Python 3.13 CAD runtime (build123d, numpy, opencv, trimesh, pymupdf)
+npm run setup:runtime   # Python 3.13 CAD runtime (build123d, numpy, opencv, trimesh, pymupdf, ezdxf)
 npm run dev             # Vite + Electron with hot reload for the UI
 ```
 
 `npm start` builds the UI and runs the app without the dev server. Add an OpenRouter API key in Settings, or set `OPENROUTER_API_KEY` in a local `.env` file.
 
+**Model access for a group.** Settings → Gateway URL accepts any OpenAI-compatible endpoint, so a class, club or lab can run one gateway that holds the provider key and hand members a token instead. `PANDA_API_BASE` and `PANDA_API_KEY` set the same thing from the environment (for a build you hand out).
+
+**Platforms.** The terminal runs commands next to the design folder, isolated as far as each system allows:
+- Linux: bubblewrap (`bwrap`). The project is the only writable path, no network.
+- macOS: the built-in `sandbox-exec`. Writes only to the project and a temp folder, no network, the rest of your home folder unreadable.
+- Windows: needs [Git for Windows](https://git-scm.com/download/win) for Git Bash. There is no OS sandbox, so commands run in the project folder with Python networking disabled, and the terminal is line-based. Settings shows which mode is active.
+
+macOS and Windows support is new and has not yet been tested on those systems.
+
 The runtime setup installs [Bash Line Editor](https://github.com/akinomyoga/ble.sh) for live shell syntax highlighting. On an existing installation, run `npm run setup:shell` once. Without it the terminal uses standard interactive Bash.
 
-Requirements: Linux with `bwrap` (bubblewrap) for the sandbox, `uv` for the Python runtime, and Node 22.
+Requirements: `uv` for the Python runtime and Node 22. Linux also needs `bwrap` (bubblewrap); Windows needs Git for Windows.
 
 ## How it works
 
@@ -47,10 +61,12 @@ src/main/        Electron main process
   prompt.js        system prompt: research → measure → plan → model → verify
   tools.js         tool definitions and implementations
   agent-browser.js the agent's browser (digest, real input, search, downloads)
-  sandbox.js       bubblewrap runner
+  sandbox.js       command runner: bubblewrap (Linux), Seatbelt (macOS), Git Bash (Windows)
+  params.js        Parameters tab: grouped constants of model.py, units, sources
   store.js         projects on disk, version snapshots, copies, thumbnails
 src/renderer/    Svelte 5 UI: Drive (home), Editor (chat, panels, history), theme tokens in app.css
-runtime/lib/     panda.py helper, mounted read-only in the sandbox
+runtime/lib/     panda.py (export, checks, requirements, STEP import), standards.py, calcs.py,
+                 drawing.py; mounted read-only in the sandbox
 runtime/skills/  skill guides the agent loads on demand
 scripts/e2e.mjs  drives the built app with Playwright for end-to-end tests
 ```
@@ -58,6 +74,7 @@ scripts/e2e.mjs  drives the built app with Playwright for end-to-end tests
 ## Tests
 
 ```bash
+npm test                                      # unit tests (params, sandbox, terminal, editor, agent)
 npm run build
 node scripts/e2e.mjs smoke                    # builds a model via the terminal, screenshots every view
 node scripts/test-capture.mjs                 # Chrome extension handoff endpoint

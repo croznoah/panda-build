@@ -1,6 +1,6 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, Palette } from "@lucide/svelte";
+    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, Palette, DraftingCompass } from "@lucide/svelte";
     import { designTitle } from "../../design-title.js";
     import Chat from "./Chat.svelte";
     import Composer from "./Composer.svelte";
@@ -118,6 +118,15 @@
             items: [
                 { label: "STL for printing", icon: Package, onclick: async () => (await window.panda.files.exportAll(meta.id, "stl")) && notify("Exported print-ready STL files.") },
                 { label: "STEP for CAD", icon: FileBox, onclick: async () => (await window.panda.files.exportAll(meta.id, "step")) && notify("Exported STEP files.") },
+                {
+                    label: "Drawings (PDF + DXF)",
+                    icon: DraftingCompass,
+                    onclick: async () => {
+                        const r = await window.panda.files.exportAll(meta.id, "drawings");
+                        if (r?.error) notify(r.error);
+                        else if (r) notify("Exported dimensioned drawings (PDF) and 1:1 DXF views.");
+                    },
+                },
             ],
         };
     }

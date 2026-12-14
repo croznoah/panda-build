@@ -69,7 +69,7 @@ export const TOOLS = [
     ),
     fn(
         "bash",
-        "Run a bash command in the sandboxed project folder (/work). No internet. Python 3.13 with build123d, numpy, scipy, cv2, pillow, trimesh, fitz. Returns combined output.",
+        "Run a bash command in the sandboxed project folder. No internet. Python 3.13 with build123d, numpy, scipy, cv2, pillow, trimesh, fitz, ezdxf and the panda, standards, calcs and drawing modules. Returns combined output.",
         { command: { type: "string" }, timeout: { type: "integer", description: "Seconds, default 120, max 600." } },
         ["command"],
     ),

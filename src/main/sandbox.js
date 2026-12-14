@@ -1,22 +1,78 @@
-// Runs agent shell commands in a bubblewrap sandbox. The project folder is the
-// only writable path (/work). System files and the CAD runtime are read-only,
-// there is no network by default, and the process tree dies with the app.
+// Runs agent shell commands next to the project folder, isolated as far as the
+// platform allows:
+//   Linux    bubblewrap: the project is the only writable path (/work), the
+//            system and CAD runtime are read-only, no network, own PID tree.
+//   macOS    Seatbelt (sandbox-exec): writes only to the project and a private
+//            temp folder, no network, no reads of the rest of the home folder.
+//   Windows  no OS sandbox is available without admin rights: commands run in
+//            Git Bash in the project folder and Python's sockets are disabled.
+//            The Settings screen says so.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
+const WIN_BASH = [
+    process.env.PANDA_BASH,
+    "C:\\Program Files\\Git\\bin\\bash.exe",
+    "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+    path.join(os.homedir(), "AppData", "Local", "Programs", "Git", "bin", "bash.exe"),
+].filter(Boolean);
+
 export class Sandbox {
-    constructor({ runtimeDir, onOutput }) {
+    constructor({ runtimeDir, onOutput, platform = process.platform }) {
         this.runtimeDir = runtimeDir;
         this.onOutput = onOutput;
+        this.platform = platform;
         this.running = new Set();
+        this.mode = platform === "linux" ? "bwrap" : platform === "darwin" ? "seatbelt" : "direct";
+    }
+
+    // Host paths of the runtime pieces.
+    get hostPython() {
+        return this.platform === "win32" ? path.join(this.runtimeDir, "py", "Scripts", "python.exe") : path.join(this.runtimeDir, "py", "bin", "python");
+    }
+    get hostLib() {
+        return path.join(this.runtimeDir, "lib");
+    }
+    get bash() {
+        if (this.platform === "win32") return WIN_BASH.find((p) => fs.existsSync(p)) || null;
+        return ["/usr/bin/bash", "/bin/bash"].find((p) => fs.existsSync(p)) || null;
+    }
+
+    /** What isolation commands get here, for the Settings screen. */
+    describe() {
+        return {
+            mode: this.mode,
+            isolated: this.mode !== "direct",
+            note:
+                this.mode === "bwrap"
+                    ? "Commands run in a bubblewrap sandbox: project folder only, no network."
+                    : this.mode === "seatbelt"
+                      ? "Commands run in a macOS sandbox: writes only to the project folder, no network."
+                      : "Windows has no sandbox here: commands run in Git Bash inside the project folder with Python networking disabled.",
+        };
     }
 
     available() {
-        return fs.existsSync("/usr/bin/bwrap") && fs.existsSync(path.join(this.runtimeDir, "py/bin/python"));
+        if (!fs.existsSync(this.hostPython) || !this.bash) return false;
+        if (this.mode === "bwrap") return fs.existsSync("/usr/bin/bwrap");
+        if (this.mode === "seatbelt") return fs.existsSync("/usr/bin/sandbox-exec");
+        return true;
     }
 
-    args(workspace, network) {
+    /** Why available() is false, in words the user can act on. */
+    problem() {
+        if (!fs.existsSync(this.hostPython)) return "The CAD runtime is not installed. Run npm run setup:runtime.";
+        if (!this.bash) return this.platform === "win32" ? "Install Git for Windows (it provides Git Bash), then restart Panda Build." : "Bash was not found.";
+        if (this.mode === "bwrap" && !fs.existsSync("/usr/bin/bwrap")) return "Install bubblewrap (bwrap) for the sandbox, for example: sudo dnf install bubblewrap or sudo apt install bubblewrap.";
+        if (this.mode === "seatbelt" && !fs.existsSync("/usr/bin/sandbox-exec")) return "macOS sandbox-exec was not found.";
+        return "";
+    }
+
+    // ---- Linux: bubblewrap ------------------------------------------------
+
+    bwrapArgs(workspace, network) {
         const ro = (p, target = p) => (fs.existsSync(p) ? ["--ro-bind", p, target] : []);
         return [
             ...ro("/usr"),
@@ -29,7 +85,8 @@ export class Sandbox {
             ...ro("/etc/ld.so.cache"),
             ...(network ? [...ro("/etc/resolv.conf"), ...ro("/etc/ssl"), ...ro("/etc/pki"), ...ro("/etc/hosts")] : []),
             ...ro(path.join(this.runtimeDir, "py"), "/opt/py"),
-            ...ro(path.join(this.runtimeDir, "lib"), "/opt/lib"),
+            ...ro(this.hostLib, "/opt/lib"),
+            ...ro(path.join(this.runtimeDir, "ble"), "/opt/ble"),
             "--bind", workspace, "/work",
             "--chdir", "/work",
             "--proc", "/proc",
@@ -47,23 +104,110 @@ export class Sandbox {
             "--setenv", "MPLBACKEND", "Agg",
             "--setenv", "LANG", "C.UTF-8",
             "--setenv", "TERM", "xterm-256color",
+            "--setenv", "PANDA_LIB", "/opt/lib",
+            "--setenv", "PANDA_BLE", "/opt/ble",
+            "--setenv", "PANDA_TMP", "/tmp",
+            "--setenv", "PANDA_BASH", "/usr/bin/bash",
         ];
+    }
+
+    // ---- macOS: Seatbelt ----------------------------------------------------
+
+    // The venv's interpreter usually lives outside the runtime folder (uv keeps
+    // Pythons in ~/.local/share/uv), so its install must stay readable.
+    pythonHome() {
+        try {
+            const cfg = fs.readFileSync(path.join(this.runtimeDir, "py", "pyvenv.cfg"), "utf8");
+            const home = cfg.match(/^home\s*=\s*(.+)$/m)?.[1]?.trim();
+            return home ? path.dirname(fs.realpathSync(home)) : null;
+        } catch {
+            return null;
+        }
+    }
+
+    seatbeltProfile(workspace, tmp, network) {
+        const q = (p) => JSON.stringify(fs.existsSync(p) ? fs.realpathSync(p) : p);
+        const readable = [workspace, this.runtimeDir, this.pythonHome()].filter(Boolean);
+        return [
+            "(version 1)",
+            "(allow default)",
+            // Nothing in the user's home folder except what the design needs.
+            `(deny file-read* (subpath ${q(os.homedir())}))`,
+            ...readable.map((p) => `(allow file-read* (subpath ${q(p)}))`),
+            "(deny file-write*)",
+            `(allow file-write* (subpath ${q(workspace)}) (subpath ${q(tmp)}))`,
+            '(allow file-write* (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/"))',
+            ...(network ? [] : ["(deny network*)", "(allow network* (local unix))"]),
+        ].join("\n");
+    }
+
+    // ---- shared -------------------------------------------------------------
+
+    hostEnv(workspace, tmp) {
+        const win = this.platform === "win32";
+        const pyBin = path.dirname(this.hostPython);
+        const gitUsr = win && this.bash ? path.join(path.dirname(path.dirname(this.bash)), "usr", "bin") : null;
+        const sysPath = win ? [process.env.SystemRoot && path.join(process.env.SystemRoot, "System32")] : ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+        return {
+            HOME: workspace,
+            PATH: [pyBin, gitUsr, ...sysPath].filter(Boolean).join(win ? ";" : ":"),
+            PYTHONPATH: this.hostLib,
+            PYTHONDONTWRITEBYTECODE: "1",
+            PYTHONUTF8: "1",
+            MPLBACKEND: "Agg",
+            LANG: "en_US.UTF-8",
+            TERM: "xterm-256color",
+            TMPDIR: tmp,
+            TEMP: tmp,
+            TMP: tmp,
+            PANDA_LIB: this.hostLib,
+            PANDA_BLE: path.join(this.runtimeDir, "ble"),
+            PANDA_TMP: tmp,
+            PANDA_BASH: this.bash || "",
+            // Belt and braces where the OS cannot cut the network (runtime/lib/sitecustomize.py).
+            PANDA_BLOCK_NET: "1",
+            ...(win ? { SystemRoot: process.env.SystemRoot, MSYS: "winsymlinks:native" } : {}),
+        };
+    }
+
+    tempDir(workspace) {
+        const tmp = path.join(os.tmpdir(), "panda-build", Buffer.from(workspace).toString("hex").slice(-24));
+        fs.mkdirSync(tmp, { recursive: true });
+        return tmp;
+    }
+
+    /**
+     * Spawn argv inside the sandbox. argv[0] may be "python" or "bash"; paths
+     * under the runtime lib are given as "lib:<file>". Returns the child.
+     */
+    spawn(workspace, argv, { network = false, stdio = ["ignore", "pipe", "pipe"] } = {}) {
+        const linux = this.mode === "bwrap";
+        const map = (a) => {
+            if (a === "python") return linux ? "/opt/py/bin/python" : this.hostPython;
+            if (a === "bash") return linux ? "/usr/bin/bash" : this.bash;
+            if (a.startsWith("lib:")) return linux ? `/opt/lib/${a.slice(4)}` : path.join(this.hostLib, a.slice(4));
+            return a;
+        };
+        const args = argv.map(map);
+        if (linux) return spawn("/usr/bin/bwrap", [...this.bwrapArgs(workspace, network), ...args], { stdio });
+        const tmp = this.tempDir(workspace);
+        const env = this.hostEnv(workspace, tmp);
+        if (network) delete env.PANDA_BLOCK_NET;
+        if (this.mode === "seatbelt")
+            return spawn("/usr/bin/sandbox-exec", ["-p", this.seatbeltProfile(workspace, tmp, network), ...args], { cwd: workspace, env, stdio, detached: true });
+        return spawn(args[0], args.slice(1), { cwd: workspace, env, stdio, windowsHide: true });
     }
 
     // Allocate the PTY inside the sandbox so no host terminal is exposed.
     openShell(workspace, { rows, cols, onData, onExit }) {
-        const ble = path.join(this.runtimeDir, "ble");
-        const child = spawn("/usr/bin/bwrap", [
-            ...this.args(workspace, false),
-            ...(fs.existsSync(ble) ? ["--ro-bind", ble, "/opt/ble"] : []),
-            "/opt/py/bin/python", "-I", "/opt/lib/terminal.py", String(rows), String(cols),
-        ]);
+        if (this.platform === "win32") return this.lineShell(workspace, { onData, onExit });
+        const child = this.spawn(workspace, ["python", "-I", "lib:terminal.py", String(rows), String(cols)], { stdio: ["pipe", "pipe", "pipe"] });
         for (const stream of [child.stdout, child.stderr]) {
             stream.setEncoding("utf8");
             stream.on("data", onData);
         }
-        child.on("error", error => onData(error.message + "\r\n"));
-        child.stdin.on("error", error => {
+        child.on("error", (error) => onData(error.message + "\r\n"));
+        child.stdin.on("error", (error) => {
             if (error.code !== "EPIPE") onData(error.message + "\r\n");
         });
         child.once("close", onExit);
@@ -71,17 +215,85 @@ export class Sandbox {
             send(event) {
                 if (child.stdin.writable) child.stdin.write(JSON.stringify(event) + "\n");
             },
-            close() { child.kill("SIGKILL"); },
+            close() {
+                child.kill("SIGKILL");
+            },
+        };
+    }
+
+    // Windows has no forkpty: a small line editor that runs each command with run().
+    lineShell(workspace, { onData, onExit }) {
+        let line = "",
+            busy = null,
+            closed = false;
+        const history = [];
+        let cursor = 0;
+        const prompt = () => onData("\x1b[1;34m" + path.basename(workspace) + "\x1b[0m \x1b[1;32m❯\x1b[0m ");
+        onData("\x1b[2mWindows terminal: line mode (no interactive programs).\x1b[0m\r\n");
+        prompt();
+        const self = this;
+        return {
+            send(event) {
+                if (closed || typeof event.data !== "string") return;
+                for (const ch of event.data.replace(/\x1b\[[AB]/g, (m) => (m === "\x1b[A" ? "\x01UP" : "\x01DN")).split(/(\x01UP|\x01DN)|/)) {
+                    if (!ch) continue;
+                    if (ch === "\x03") {
+                        if (busy) busy.abort();
+                        else (onData("^C\r\n"), (line = ""), prompt());
+                    } else if (busy) continue;
+                    else if (ch === "\x01UP" || ch === "\x01DN") {
+                        if (!history.length) continue;
+                        cursor = Math.max(0, Math.min(history.length, cursor + (ch === "\x01UP" ? -1 : 1)));
+                        onData("\r\x1b[2K");
+                        prompt();
+                        line = history[cursor] || "";
+                        onData(line);
+                    } else if (ch === "\r" || ch === "\n") {
+                        onData("\r\n");
+                        const cmd = line.trim();
+                        line = "";
+                        if (!cmd) {
+                            prompt();
+                            continue;
+                        }
+                        if (cmd === "exit") {
+                            closed = true;
+                            onExit();
+                            return;
+                        }
+                        history.push(cmd);
+                        cursor = history.length;
+                        busy = new AbortController();
+                        self.run(workspace, cmd, { signal: busy.signal, onOutput: (t) => onData(t), echo: false }).then(() => {
+                            busy = null;
+                            prompt();
+                        });
+                    } else if (ch === "\x7f" || ch === "\b") {
+                        if (line) (line = line.slice(0, -1)), onData("\b \b");
+                    } else if (ch >= " ") {
+                        line += ch;
+                        onData(ch);
+                    }
+                }
+            },
+            close() {
+                closed = true;
+                busy?.abort();
+            },
         };
     }
 
     /** Run a command; resolves with {code, output, timedOut}. Output streams to the terminal panel. */
-    run(workspace, command, { timeoutMs = 120000, network = false, signal, onOutput = this.onOutput } = {}) {
+    run(workspace, command, { timeoutMs = 120000, network = false, signal, onOutput = this.onOutput, echo = true } = {}) {
         return new Promise((resolve) => {
-            onOutput?.(`\x1b[38;5;208m$\x1b[0m ${command.replace(/\n/g, "\r\n  ")}\r\n`);
-            const child = spawn("/usr/bin/bwrap", [...this.args(workspace, network), "/usr/bin/bash", "-lc", command], {
-                stdio: ["ignore", "pipe", "pipe"],
-            });
+            if (echo) onOutput?.(`\x1b[38;5;208m$\x1b[0m ${command.replace(/\n/g, "\r\n  ")}\r\n`);
+            let child;
+            try {
+                // Login shells on macOS rerun path_helper, which puts system Pythons first.
+                child = this.spawn(workspace, ["bash", this.mode === "bwrap" ? "-lc" : "-c", command], { network });
+            } catch (error) {
+                return resolve({ code: -1, output: String(error), timedOut: false });
+            }
             this.running.add(child);
             let output = "",
                 timedOut = false;
@@ -93,7 +305,7 @@ export class Sandbox {
             };
             child.stdout.on("data", append);
             child.stderr.on("data", append);
-            const kill = () => child.kill("SIGKILL");
+            const kill = () => this.kill(child);
             const timer = setTimeout(() => {
                 timedOut = true;
                 kill();
@@ -115,17 +327,29 @@ export class Sandbox {
         });
     }
 
+    // bwrap dies with its parent; elsewhere kill the whole process group/tree.
+    kill(child) {
+        try {
+            if (this.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+            else if (this.mode === "seatbelt") process.kill(-child.pid, "SIGKILL");
+            else child.kill("SIGKILL");
+        } catch {
+            child.kill("SIGKILL");
+        }
+    }
+
     /**
      * A long-lived Python helper in the sandbox that answers one JSON request
      * per line (see runtime/lib/pick.py). Keeps heavy imports and caches warm.
      * Returns { request(obj) -> Promise<obj>, close() }.
      */
     worker(workspace, script) {
-        const child = spawn("/usr/bin/bwrap", [...this.args(workspace, false), "/opt/py/bin/python", "-u", `/opt/lib/${script}`], {
-            stdio: ["pipe", "pipe", "pipe"],
-        });
+        const child = this.spawn(workspace, ["python", "-u", `lib:${script}`], { stdio: ["pipe", "pipe", "pipe"] });
         const waiting = new Map();
-        let buffer = "", errors = "", dead = false, seq = 0;
+        let buffer = "",
+            errors = "",
+            dead = false,
+            seq = 0;
         const fail = (message) => {
             dead = true;
             for (const done of waiting.values()) done({ error: message });
@@ -154,6 +378,7 @@ export class Sandbox {
         child.on("close", () => fail(errors.trim().split("\n").at(-1) || "helper exited"));
         child.on("error", (e) => fail(e.message));
         child.stdin.on("error", () => {});
+        const self = this;
         return {
             get alive() {
                 return !dead;
@@ -172,12 +397,12 @@ export class Sandbox {
             },
             close() {
                 dead = true;
-                child.kill("SIGKILL");
+                self.kill(child);
             },
         };
     }
 
     killAll() {
-        for (const child of this.running) child.kill("SIGKILL");
+        for (const child of this.running) this.kill(child);
     }
 }

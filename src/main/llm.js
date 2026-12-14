@@ -1,5 +1,15 @@
-// Design and review requests go to the OpenRouter model picked in the composer.
-const ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
+// Design requests go to the model picked in the composer, through OpenRouter or
+// any OpenAI-compatible gateway set in Settings (for example a club or class
+// proxy that holds the provider key, so students sign in with its token).
+export const DEFAULT_API_BASE = "https://openrouter.ai/api/v1";
+let apiBase = DEFAULT_API_BASE;
+export function setApiBase(url) {
+    const clean = String(url || "").trim().replace(/\/+$/, "");
+    apiBase = /^https:\/\/[^\s]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/[^\s]*)?$/.test(clean) ? clean : DEFAULT_API_BASE;
+    return apiBase;
+}
+export const usingOpenRouter = () => apiBase === DEFAULT_API_BASE;
+const endpoint = () => apiBase + "/chat/completions";
 export const DEFAULT_MODEL = "openai/gpt-6.2-sol";
 export const MODELS = [
     { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "OpenAI" },
@@ -27,7 +37,7 @@ export async function chat({ apiKey, messages, tools, signal, onText, onToolStar
     throw lastError;
 
     async function once() {
-        const response = await fetch(ENDPOINT, {
+        const response = await fetch(endpoint(), {
             method: "POST",
             signal,
             headers: {
@@ -55,9 +65,13 @@ export async function chat({ apiKey, messages, tools, signal, onText, onToolStar
             } catch {}
             const error = Error(
                 response.status === 402
-                    ? "Your OpenRouter account is out of credits for this request. Add credits at openrouter.ai/settings/credits, then send \"continue\"."
+                    ? usingOpenRouter()
+                        ? "Your OpenRouter account is out of credits for this request. Add credits at openrouter.ai/settings/credits, then send \"continue\"."
+                        : "The model gateway refused this request for lack of credit (402). Ask whoever runs it, then send \"continue\"."
                     : response.status === 401
-                      ? "OpenRouter rejected the API key. Check it in Settings."
+                      ? usingOpenRouter()
+                          ? "OpenRouter rejected the API key. Check it in Settings."
+                          : "The model gateway rejected your key or token. Check it in Settings."
                       : `Model request failed (${response.status}): ${message}`,
             );
             error.retryable = response.status === 429 || response.status >= 500;
@@ -137,7 +151,7 @@ export const TITLE_MODEL = "openai/gpt-6-luna";
 export async function designName({ apiKey, text, signal }) {
     const request = String(text || "").trim().slice(0, 2000);
     if (!apiKey || !request) return null;
-    const response = await fetch(ENDPOINT, {
+    const response = await fetch(endpoint(), {
         method: "POST",
         signal: signal ?? AbortSignal.timeout(15000),
         headers: {

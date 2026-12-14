@@ -51,7 +51,7 @@ export function materialize(dir, history, boundary = 0) {
     });
 }
 
-export async function runTurn({ store, projectId, text, images = [], context = "", picks = [], effort = "medium", model = DEFAULT_MODEL, apiKey, ctx, emit, signal, budget = 8 }) {
+export async function runTurn({ store, projectId, text, images = [], files = [], context = "", picks = [], effort = "medium", model = DEFAULT_MODEL, apiKey, ctx, emit, signal, budget = 8 }) {
     const { meta, history, timeline } = store.load(projectId);
     const dir = meta.dir;
     const started = Date.now();
@@ -90,6 +90,17 @@ export async function runTurn({ store, projectId, text, images = [], context = "
         fs.writeFileSync(path.join(dir, refName), buffer);
         stored.push({ rel, refName });
     }
+    // Attached CAD files and documents go to refs/ under their own (cleaned) names.
+    const attached = [];
+    for (const f of files.slice(0, 6)) {
+        const ext = path.extname(f.name).toLowerCase();
+        const stem = path.basename(f.name, path.extname(f.name)).replace(/[^\w.-]+/g, "_").replace(/^[._]+/, "").slice(0, 60) || "file";
+        fs.mkdirSync(path.join(dir, "refs"), { recursive: true });
+        let refName = `refs/${stem}${ext}`;
+        for (let n = 2; fs.existsSync(path.join(dir, refName)); n++) refName = `refs/${stem}-${n}${ext}`;
+        fs.writeFileSync(path.join(dir, refName), f.buffer);
+        attached.push({ refName, ext });
+    }
     // What the user selected on the model, shown on their message as tiles.
     const shownPicks = picks.map((p) => {
         if (typeof p === "string") return { label: p };
@@ -101,7 +112,7 @@ export async function runTurn({ store, projectId, text, images = [], context = "
         }
         return { label: p.label, part: p.part, image, ...(p.color ? { color: p.color } : {}) };
     });
-    push({ id: uid(), kind: "user", text, images: stored.map((s) => s.rel), ...(shownPicks.length ? { picks: shownPicks } : {}), time: Date.now() });
+    push({ id: uid(), kind: "user", text, images: stored.map((s) => s.rel), ...(attached.length ? { files: attached.map((a) => a.refName) } : {}), ...(shownPicks.length ? { picks: shownPicks } : {}), time: Date.now() });
     // Photos taken on the measuring mat become true-scale top views right away.
     for (const s of stored) s.mat = await matView(dir, s.refName, ctx, signal, push);
     const userContent = [{ type: "text", text: (text || "(see attached images)") + (context ? "\n\n" + context : "") }];
@@ -110,6 +121,7 @@ export async function runTurn({ store, projectId, text, images = [], context = "
             { type: "text", text: `Attached image saved as ${s.refName}` + (s.mat ? `\n${s.mat}` : "") },
             { type: "image_url", image_url: { url: "panda:" + s.rel } },
         );
+    for (const a of attached) userContent[0].text += "\n\n" + (await attachmentNote(dir, a, ctx, signal, push));
     history.push({ role: "user", content: stored.length ? userContent : userContent[0].text });
     if (meta.title === "New design") {
         const url = text.match(/https?:\/\/\S+/)?.[0];
@@ -265,6 +277,27 @@ export async function runTurn({ store, projectId, text, images = [], context = "
 
 // If an attached photo shows the Panda measuring mat, rectify it and return a
 // note for the agent (null when there is no mat or no sandbox).
+// A short description of an attached file for the model. STEP files are opened
+// in the sandbox right away so the agent starts with their size and holes.
+async function attachmentNote(dir, { refName, ext }, ctx, signal, push) {
+    if (ext === ".pdf") return `Attached PDF saved as ${refName}. Render its pages with fitz and read them with view_image (datasheet, drawing or spec).`;
+    if (ext === ".dxf") return `Attached DXF saved as ${refName}. Read it with ezdxf (units are usually mm) to get exact outlines and hole positions.`;
+    if (ext === ".stl") return `Attached STL mesh saved as ${refName}. Inspect it with trimesh (bounds, sections). Mesh only: do not edit it; model new parts around it.`;
+    let summary = "";
+    if (ctx.sandbox?.run) {
+        const q = refName.replace(/'/g, "");
+        const r = await ctx.sandbox.run(dir, `python -W ignore -c "from panda import load_step, holes; s = load_step('${q}'); holes(s)" 2>&1 | head -40`, { timeoutMs: 90000, signal, onOutput: null });
+        summary = r.output.trim().split("\n").filter((l) => l.startsWith("[")).join("\n");
+        if (summary) push({ id: uid(), kind: "tool", name: "bash", label: "Reading", detail: `opened ${refName}`, status: "done", output: summary });
+    }
+    return (
+        `Attached STEP model saved as ${refName}. It is existing geometry to design around (a motor, extrusion, board, enclosure or mating part). ` +
+        `In model.py: from panda import load_step, holes; ref = load_step("${refName}"), move it into the design's frame if needed, and export(ref, "<name>", reference=True). ` +
+        `Take mating dimensions (hole positions, bores, faces) from it with holes(ref) and bounding boxes, not from photos.` +
+        (summary ? `\nWhat it contains:\n${summary}` : "")
+    );
+}
+
 async function matView(dir, rel, ctx, signal, push) {
     if (!ctx.sandbox?.run) return null;
     let info = null;
