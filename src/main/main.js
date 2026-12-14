@@ -1,0 +1,592 @@
+import { app, BrowserWindow, WebContentsView, ipcMain, shell, session, dialog, nativeTheme } from "electron";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Store, resolveIn, DEFAULT_CANVAS } from "./store.js";
+import { Sandbox } from "./sandbox.js";
+import { AgentBrowser } from "./agent-browser.js";
+import { createAdblock } from "./adblock.js";
+import { runTurn } from "./agent.js";
+import { EFFORTS, MODELS, validModel } from "./llm.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const DEV_URL = process.env.VITE_DEV_URL;
+
+// Local .env for development (OPENROUTER_API_KEY). Never required in production.
+try {
+    for (const line of fs.readFileSync(path.join(ROOT, ".env"), "utf8").split("\n")) {
+        const m = line.match(/^\s*([A-Z_]+)\s*=\s*(.*)\s*$/);
+        if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+    }
+} catch {}
+
+if (process.env.PANDA_USER_DATA) app.setPath("userData", process.env.PANDA_USER_DATA);
+app.setName("Panda Build");
+// Wayland ignores BrowserWindow icon; the shell takes it from this desktop entry
+// (installed by npm run setup:desktop), matched by app id.
+if (process.platform === "linux") app.setDesktopName("panda-build.desktop");
+
+// One-time move from the app's earlier name, Panda Studio.
+function migrate() {
+    const config = app.getPath("appData");
+    const oldSettings = path.join(config, "Panda Studio", "settings.json");
+    if (!process.env.PANDA_USER_DATA && fs.existsSync(oldSettings) && !fs.existsSync(settingsFile())) {
+        fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+        fs.copyFileSync(oldSettings, settingsFile());
+    }
+    const docs = app.getPath("documents");
+    const oldRoot = path.join(docs, "Panda Studio"),
+        newRoot = path.join(docs, "Panda Build");
+    if (!process.env.PANDA_PROJECTS && fs.existsSync(oldRoot) && !fs.existsSync(newRoot)) fs.renameSync(oldRoot, newRoot);
+}
+
+const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
+function loadSettings() {
+    let s = {};
+    try {
+        s = JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
+    } catch {}
+    return { effort: "medium", budget: 8, apiKey: "", followAgent: true, theme: "system", adblock: true, ...s, model: validModel(s.model) };
+}
+function saveSettings(s) {
+    fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+    fs.writeFileSync(settingsFile(), JSON.stringify({ ...s, model: validModel(s.model) }, null, 1), { mode: 0o600 });
+}
+const apiKey = () => loadSettings().apiKey || process.env.OPENROUTER_API_KEY || "";
+
+let win, view, browser, store, sandbox, adblock;
+let adsBlocked = 0; // requests blocked on the current page
+const runs = new Map(); // projectId -> AbortController
+const watchers = new Map();
+let browserBounds = { x: 0, y: 0, width: 0, height: 0 };
+let browserVisible = false;
+
+const send = (channel, payload) => win && !win.isDestroyed() && win.webContents.send(channel, payload);
+
+function layoutBrowser() {
+    if (!view) return;
+    const visible = browserVisible && browserBounds.width > 10 && browserBounds.height > 10;
+    view.setVisible(visible);
+    // Keep a real size while hidden so pages lay out and screenshots work.
+    view.setBounds(
+        visible
+            ? browserBounds
+            : { x: 0, y: 0, width: Math.max(browserBounds.width, 1100), height: Math.max(browserBounds.height, 800) },
+    );
+}
+
+function createWindow() {
+    win = new BrowserWindow({
+        width: 1560,
+        height: 980,
+        minWidth: 1100,
+        minHeight: 700,
+        backgroundColor: nativeTheme.shouldUseDarkColors ? "#0e0e10" : "#ffffff",
+        title: "Panda Build",
+        icon: path.join(ROOT, "build/icon.png"),
+        autoHideMenuBar: true,
+        webPreferences: {
+            preload: path.join(ROOT, "src/main/preload.cjs"),
+            contextIsolation: true,
+            sandbox: true,
+            nodeIntegration: false,
+        },
+    });
+    win.removeMenu();
+
+    // The agent's browser: its own persistent profile, and Chrome's normal
+    // user agent without the Electron and app tokens.
+    const agentSession = session.fromPartition("persist:agent-browser");
+    agentSession.setUserAgent(agentSession.getUserAgent().replace(/\s(?:Electron|panda-studio|panda-build)\/\S+/g, ""));
+    agentSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+    agentSession.on("will-download", (event) => event.preventDefault());
+    view = new WebContentsView({
+        webPreferences: { session: agentSession, contextIsolation: true, sandbox: true, backgroundThrottling: false },
+    });
+    view.setBackgroundColor("#ffffff");
+    adblock = createAdblock({
+        session: agentSession,
+        cacheFile: path.join(app.getPath("userData"), "adblock-engine.bin"),
+        enabled: loadSettings().adblock,
+        onBlocked: (request) => {
+            if (request.tabId !== view.webContents.id) return;
+            adsBlocked++;
+            sendBlockedSoon();
+        },
+    });
+    // A new page starts a fresh count.
+    view.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+        if (isMainFrame && !isSameDocument) adsBlocked = 0;
+    });
+    win.contentView.addChildView(view);
+    view.setVisible(false);
+    browser = new AgentBrowser({
+        view,
+        onNavigate: (url) => send("browser:state", browserState(url)),
+    });
+    for (const evt of ["did-start-loading", "did-stop-loading", "page-title-updated"])
+        view.webContents.on(evt, () => send("browser:state", browserState()));
+
+    win.webContents.setWindowOpenHandler(({ url }) => {
+        if (/^https?:/.test(url)) shell.openExternal(url);
+        return { action: "deny" };
+    });
+    win.webContents.on("will-navigate", (e, url) => {
+        if (!DEV_URL || !url.startsWith(DEV_URL)) e.preventDefault();
+    });
+    if (DEV_URL) win.loadURL(DEV_URL);
+    else win.loadFile(path.join(ROOT, "dist/index.html"));
+    win.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+        if (isMainFrame && !isSameDocument) closeTerminal();
+    });
+    win.webContents.on("render-process-gone", closeTerminal);
+    win.on("closed", () => {
+        closeTerminal();
+        win = null;
+    });
+}
+
+function browserState(url) {
+    const wc = view.webContents;
+    return {
+        url: url || wc.getURL(),
+        title: wc.getTitle(),
+        loading: wc.isLoading(),
+        canBack: wc.navigationHistory.canGoBack(),
+        canForward: wc.navigationHistory.canGoForward(),
+        adblock: adblock.enabled,
+        adsBlocked: adblock.enabled ? adsBlocked : 0,
+    };
+}
+
+// Blocked requests come in bursts while a page loads; update the count at most every 300 ms.
+let blockedTimer = null;
+function sendBlockedSoon() {
+    if (blockedTimer) return;
+    blockedTimer = setTimeout(() => {
+        blockedTimer = null;
+        send("browser:state", browserState());
+    }, 300);
+}
+
+// Watch a project's out/ folder so the viewer updates when the model is rebuilt.
+function watchProject(id) {
+    if (watchers.has(id)) return;
+    const dir = store.dir(id);
+    let timer;
+    const notify = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => send("model:changed", { projectId: id, ...modelInfo(dir) }), 250);
+    };
+    const filesTimer = { t: null };
+    const w = fs.watch(dir, { recursive: true }, (_e, file) => {
+        if (!file || file.startsWith(".panda")) return;
+        if (file.startsWith("out")) notify();
+        clearTimeout(filesTimer.t);
+        filesTimer.t = setTimeout(() => send("files:changed", { projectId: id }), 300);
+    });
+    watchers.set(id, w);
+}
+
+function modelInfo(dir) {
+    let manifest = [];
+    try {
+        manifest = JSON.parse(fs.readFileSync(path.join(dir, "out/manifest.json"), "utf8"));
+    } catch {}
+    const exists = (p) => fs.existsSync(path.join(dir, p));
+    const parts = manifest.filter((p) => exists(`out/${p.name}.stl`));
+    let version = 0;
+    try {
+        version = fs.statSync(path.join(dir, "out/manifest.json")).mtimeMs;
+    } catch {}
+    return { parts, version };
+}
+
+function listFiles(dir) {
+    const out = [];
+    const walk = (rel, depth) => {
+        if (depth > 4 || out.length > 400) return;
+        for (const entry of fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+            if (entry.name.startsWith(".")) continue;
+            const p = rel ? `${rel}/${entry.name}` : entry.name;
+            if (entry.isDirectory()) {
+                out.push({ path: p, dir: true });
+                walk(p, depth + 1);
+            } else {
+                const st = fs.statSync(path.join(dir, p));
+                out.push({ path: p, size: st.size, mtime: st.mtimeMs });
+            }
+        }
+    };
+    walk("", 0);
+    return out;
+}
+
+// Ask the renderer to draw the exports; it owns the three.js scene.
+let renderSeq = 0;
+const renderWaiters = new Map();
+function requestRender(projectId, options) {
+    const id = ++renderSeq;
+    return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+            renderWaiters.delete(id);
+            resolve({ error: "Renderer timed out" });
+        }, 30000);
+        renderWaiters.set(id, (result) => {
+            clearTimeout(timer);
+            resolve(result);
+        });
+        const meta = store.meta(projectId);
+        send("render:request", { id, projectId, ...options, canvas: meta.canvas || DEFAULT_CANVAS, theme: meta.theme || null });
+    });
+}
+
+// The editor has one live interactive shell. A session id keeps late events
+// from a previous editor or a restarted shell out of the current terminal.
+let terminal = null;
+function closeTerminal() {
+    terminal?.shell.close();
+    terminal = null;
+}
+
+function registerIpc() {
+    ipcMain.handle("app:info", () => ({
+        efforts: EFFORTS,
+        effort: loadSettings().effort,
+        sandbox: sandbox.available(),
+        hasKey: !!apiKey(),
+        models: MODELS,
+        model: loadSettings().model,
+        root: store.root,
+    }));
+    ipcMain.handle("settings:get", () => {
+        const s = loadSettings();
+        return { ...s, apiKey: s.apiKey ? "•".repeat(8) + s.apiKey.slice(-4) : "", envKey: !!process.env.OPENROUTER_API_KEY };
+    });
+    ipcMain.handle("settings:set", (_e, patch) => {
+        const s = loadSettings();
+        const next = { ...s, ...patch };
+        if (patch.apiKey !== undefined && /^•/.test(patch.apiKey)) next.apiKey = s.apiKey;
+        if (patch.theme && ["system", "light", "dark"].includes(patch.theme)) nativeTheme.themeSource = patch.theme;
+        saveSettings(next);
+        return true;
+    });
+
+    ipcMain.handle("projects:list", () =>
+        store.list().map(({ dir, ...m }) => {
+            const thumb = store.thumb(m.id);
+            return { ...m, running: runs.has(m.id), thumb: thumb?.data || null, thumbAt: thumb?.at || 0, modelAt: modelInfo(dir).version };
+        }),
+    );
+    ipcMain.handle("projects:thumb", (_e, id, data) => {
+        if (!/^data:image\/png;base64,/.test(data)) return false;
+        fs.writeFileSync(path.join(store.dir(id), ".panda", "thumb.png"), Buffer.from(data.split(",")[1], "base64"));
+        return true;
+    });
+    ipcMain.handle("projects:canvas", (_e, id, canvas) => {
+        const n = (v, d) => Math.min(2000, Math.max(20, Math.round(Number(v) || d)));
+        const next = { w: n(canvas?.w, DEFAULT_CANVAS.w), d: n(canvas?.d, DEFAULT_CANVAS.d), h: n(canvas?.h, DEFAULT_CANVAS.h) };
+        const meta = store.meta(id);
+        store.writeMeta(meta.dir, { ...meta, canvas: next });
+        return next;
+    });
+    ipcMain.handle("projects:theme", (_e, id, theme) => {
+        if (!/^#[0-9a-f]{6}$/i.test(String(theme))) return false;
+        const meta = store.meta(id);
+        store.writeMeta(meta.dir, { ...meta, theme: theme.toLowerCase() });
+        // Parts change colour with the theme, so the Drive thumbnail is redrawn.
+        fs.rmSync(path.join(meta.dir, ".panda", "thumb.png"), { force: true });
+        return true;
+    });
+    ipcMain.handle("projects:star", (_e, id, starred) => {
+        const meta = store.meta(id);
+        store.writeMeta(meta.dir, { ...meta, starred: !!starred });
+        return true;
+    });
+    ipcMain.handle("projects:copy", (_e, id, vid) => {
+        const { dir, ...meta } = store.copy(id, vid || null);
+        return meta;
+    });
+
+    ipcMain.handle("versions:list", (_e, id) => store.versions(id).map(({ hash, ...v }) => v));
+    ipcMain.handle("versions:restore", (_e, id, vid) => {
+        if (runs.has(id)) return { error: "Stop the agent before restoring a version." };
+        const version = store.versions(id).find((v) => v.id === vid);
+        if (!version) return { error: "Version not found" };
+        if (terminal?.projectId === id) terminal.shell.close();
+        store.snapshot(id, "Before restoring an earlier version");
+        store.restore(id, vid);
+        const when = new Date(version.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+        const { history, timeline } = store.load(id);
+        timeline.push({ id: "restore" + Date.now(), kind: "note", text: `Restored the version from ${when}` });
+        history.push({ role: "user", content: `[Note: I restored an earlier version of the design (${when}: ${version.label}). The files in /work now match that version; read them again before changing anything.]` });
+        store.save(id, { history, timeline });
+        store.snapshot(id, `Restored version from ${when}`);
+        store.update(id, {});
+        send("model:changed", { projectId: id, ...modelInfo(store.dir(id)) });
+        send("files:changed", { projectId: id });
+        return { ok: true };
+    });
+    ipcMain.handle("projects:create", () => {
+        const { dir, ...meta } = store.create();
+        return meta;
+    });
+    ipcMain.handle("projects:open", (_e, id) => {
+        const { meta, timeline } = store.load(id);
+        // Designs made before version history start with their current state.
+        if (!store.versions(id).length && !runs.has(id)) store.snapshot(id, "Current design");
+        watchProject(id);
+        return { meta: { ...meta, canvas: meta.canvas || { ...DEFAULT_CANVAS }, dir: undefined, path: meta.dir }, timeline, running: runs.has(id), model: modelInfo(meta.dir) };
+    });
+    ipcMain.handle("projects:rename", (_e, id, title) => store.update(id, { title }));
+    ipcMain.handle("projects:delete", async (_e, id) => {
+        const { response } = await dialog.showMessageBox(win, {
+            type: "warning",
+            buttons: ["Move to Trash", "Cancel"],
+            defaultId: 1,
+            cancelId: 1,
+            message: "Move this design to the Trash?",
+            detail: "Its folder, references and exports go to the system Trash.",
+        });
+        if (response !== 0) return false;
+        runs.get(id)?.abort();
+        if (terminal?.projectId === id) closeTerminal();
+        watchers.get(id)?.close();
+        watchers.delete(id);
+        await shell.trashItem(store.dir(id));
+        return true;
+    });
+    ipcMain.handle("projects:reveal", (_e, id, rel) => {
+        const dir = store.dir(id);
+        if (rel) shell.showItemInFolder(resolveIn(dir, rel));
+        else shell.openPath(dir);
+    });
+
+    ipcMain.handle("files:list", (_e, id) => listFiles(store.dir(id)));
+    ipcMain.handle("files:read", (_e, id, rel) => {
+        const file = resolveIn(store.dir(id), rel);
+        if (!fs.existsSync(file)) return { kind: "missing" };
+        const st = fs.statSync(file);
+        if (/\.(png|jpe?g|webp|gif)$/i.test(file))
+            return { kind: "image", data: `data:image/${/png$/i.test(file) ? "png" : "jpeg"};base64,` + fs.readFileSync(file).toString("base64") };
+        if (st.size > 2_000_000 || /\.(stl|step|stp|pdf|3mf)$/i.test(file)) return { kind: "binary", size: st.size };
+        return { kind: "text", text: fs.readFileSync(file, "utf8") };
+    });
+    ipcMain.handle("files:binary", (_e, id, rel) => {
+        const file = resolveIn(store.dir(id), rel);
+        const buf = fs.readFileSync(file);
+        return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    });
+    ipcMain.handle("files:export", async (_e, id, kind) => {
+        const dir = store.dir(id);
+        const parts = modelInfo(dir).parts.filter((p) => !p.reference);
+        if (!parts.length) return false;
+        const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+            title: `Export ${kind.toUpperCase()} files`,
+            buttonLabel: "Export here",
+            properties: ["openDirectory", "createDirectory"],
+            defaultPath: app.getPath("downloads"),
+        });
+        if (canceled || !filePaths[0]) return false;
+        const meta = store.meta(id);
+        const base = meta.title.replace(/[^\w -]+/g, "").trim().replace(/\s+/g, "-").slice(0, 40) || "panda";
+        for (const p of parts) {
+            const src = kind === "step" ? `out/step/${p.name}.step` : `out/print/${p.name}.stl`;
+            if (fs.existsSync(path.join(dir, src)))
+                fs.copyFileSync(path.join(dir, src), path.join(filePaths[0], `${base}-${p.name}.${kind === "step" ? "step" : "stl"}`));
+        }
+        shell.openPath(filePaths[0]);
+        return true;
+    });
+
+    ipcMain.handle("agent:send", async (_e, { projectId, text, images }) => {
+        if (runs.has(projectId)) return { error: "Already running" };
+        const key = apiKey();
+        if (!key) return { error: "Add an OpenRouter API key in Settings." };
+        const settings = loadSettings();
+        const controller = new AbortController();
+        runs.set(projectId, controller);
+        const emit = (event) => send("agent:event", { projectId, ...event });
+        emit({ kind: "running", running: true });
+        const dir = store.dir(projectId);
+        const ctx = {
+            dir,
+            browser,
+            sandbox,
+            onOutput: data => send("terminal:data", { projectId, data }),
+            signal: controller.signal,
+            render: (options) => requestRender(projectId, options),
+        };
+        runTurn({ store, projectId, text, images, effort: settings.effort, model: settings.model, apiKey: key, ctx, emit, signal: controller.signal, budget: settings.budget })
+            .catch((error) => emit({ kind: "item", item: { id: "err" + Date.now(), kind: "error", text: error.message } }))
+            .finally(() => {
+                try {
+                    store.snapshot(projectId, String(text || "").split("\n")[0].trim() || "Design updated", String(text || "").trim());
+                } catch (error) {
+                    console.error("Snapshot failed:", error.message);
+                }
+                runs.delete(projectId);
+                emit({ kind: "running", running: false });
+            });
+        return { ok: true };
+    });
+    ipcMain.handle("agent:stop", (_e, projectId) => {
+        runs.get(projectId)?.abort();
+        sandbox.killAll();
+        return true;
+    });
+
+    ipcMain.on("render:result", (_e, { id, ...result }) => {
+        const done = renderWaiters.get(id);
+        if (!done) return;
+        renderWaiters.delete(id);
+        if (result.data) done({ buffer: Buffer.from(result.data.split(",")[1], "base64"), text: result.text, caption: result.caption });
+        else done({ error: result.error || "Render failed" });
+    });
+
+    ipcMain.on("browser:bounds", (_e, { bounds, visible }) => {
+        browserBounds = {
+            x: Math.round(bounds.x),
+            y: Math.round(bounds.y),
+            width: Math.round(bounds.width),
+            height: Math.round(bounds.height),
+        };
+        // Only start a search page when the panel first becomes visible.
+        // The agent may already be navigating before the tab opens.
+        const wc = view.webContents;
+        if (visible && !browserVisible && !wc.isLoading() && (!wc.getURL() || wc.getURL() === "about:blank")) {
+            wc.loadURL("https://duckduckgo.com/").catch(() => {});
+        }
+        browserVisible = visible;
+        layoutBrowser();
+    });
+    ipcMain.handle("browser:navigate", async (_e, url) => {
+        const target = /^https?:\/\//.test(url) ? url : /\.\w{2,}(\/|$)/.test(url) && !/\s/.test(url) ? "https://" + url : "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(url);
+        view.webContents.loadURL(target).catch(() => {});
+    });
+    ipcMain.handle("browser:control", (_e, action) => {
+        const wc = view.webContents;
+        if (action === "back" && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+        if (action === "forward" && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+        if (action === "reload") wc.reload();
+        if (action === "stop") wc.stop();
+        if (action === "external" && /^https?:/.test(wc.getURL())) shell.openExternal(wc.getURL());
+    });
+    ipcMain.handle("browser:state", () => browserState());
+    ipcMain.handle("browser:adblock", async (_e, enabled) => {
+        saveSettings({ ...loadSettings(), adblock: !!enabled });
+        await adblock.setEnabled(enabled);
+        adsBlocked = 0;
+        view.webContents.reload();
+        return browserState();
+    });
+
+    ipcMain.on("terminal:session", (event, { action, id, projectId, data, rows, cols }) => {
+        if (event.sender !== win?.webContents || !id) return;
+        if (action === "open" || action === "resize") {
+            if (![rows, cols].every(n => Number.isInteger(n) && n > 0 && n <= 65535)) return;
+        }
+        if (action === "open") {
+            closeTerminal();
+            const output = payload => send("terminal:data", { id, projectId, ...payload });
+            try {
+                if (!sandbox.available()) throw Error("CAD runtime unavailable. Run npm run setup:runtime.");
+                const shell = sandbox.openShell(store.dir(projectId), {
+                    rows, cols,
+                    onData: data => output({ data }),
+                    onExit: () => {
+                        if (terminal?.id !== id) return;
+                        terminal = null;
+                        output({ exited: true });
+                    },
+                });
+                terminal = { id, projectId, shell };
+            } catch (error) {
+                output({ data: error.message + "\r\n", exited: true });
+            }
+        } else if (terminal?.id === id) {
+            if (action === "close") closeTerminal();
+            if (action === "input" && typeof data === "string") terminal.shell.send({ data });
+            if (action === "resize") terminal.shell.send({ rows, cols });
+        }
+    });
+}
+
+// Receives pages shared from the user's own Chrome through the Send to Panda
+// extension (for sites that block the built-in browser). Loopback only, JSON
+// with a custom header, and only from extension origins, so ordinary web pages
+// cannot post to it. A capture becomes a draft; nothing runs until the user sends.
+export const CAPTURE_PORT = 7101;
+function startCaptureServer() {
+    const server = http.createServer((req, res) => {
+        const origin = req.headers.origin || "";
+        const fromExtension = /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
+        if (req.method === "OPTIONS" && fromExtension) {
+            res.writeHead(204, {
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Methods": "POST, GET",
+                "Access-Control-Allow-Headers": "Content-Type, X-Panda-Capture",
+            });
+            return res.end();
+        }
+        if (!fromExtension) return res.writeHead(403).end();
+        const cors = { "Access-Control-Allow-Origin": origin, "Content-Type": "application/json" };
+        if (req.method === "GET" && req.url === "/capture") return res.writeHead(200, cors).end(JSON.stringify({ app: "Panda Build" }));
+        if (req.method !== "POST" || req.url !== "/capture" || req.headers["x-panda-capture"] !== "1")
+            return res.writeHead(400, cors).end("{}");
+        let size = 0;
+        const chunks = [];
+        req.on("data", (c) => {
+            size += c.length;
+            if (size > 30_000_000) req.destroy();
+            else chunks.push(c);
+        });
+        req.on("end", () => {
+            try {
+                const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+                const images = [body.image, ...(Array.isArray(body.images) ? body.images : [])]
+                    .filter((im) => typeof im === "string" && /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(im) && im.length < 6_000_000)
+                    .slice(0, 6);
+                const ref = body.ref && typeof body.ref === "object" ? body.ref : {};
+                const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
+                const list = (v, n, m) => (Array.isArray(v) ? v.filter((x) => typeof x === "string").slice(0, n).map((x) => x.slice(0, m)) : []);
+                const page = {
+                    url: /^https?:\/\//.test(ref.url) ? str(ref.url, 1000) : "",
+                    title: str(ref.title, 200),
+                    specs: list(ref.specs, 60, 200),
+                    dims: list(ref.dimLines, 40, 200),
+                    imageLinks: list(ref.images, 6, 1000).filter((u) => /^https?:\/\//.test(u)),
+                };
+                if (!images.length && !page.url) throw Error("Empty capture");
+                send("capture:received", { page, images });
+                win?.show();
+                win?.focus();
+                res.writeHead(200, cors).end(JSON.stringify({ ok: true }));
+            } catch (error) {
+                res.writeHead(400, cors).end(JSON.stringify({ error: error.message }));
+            }
+        });
+    });
+    server.on("error", (e) => console.error("Capture server:", e.message));
+    server.listen(CAPTURE_PORT, "127.0.0.1");
+}
+
+app.whenReady().then(() => {
+    try {
+        migrate();
+    } catch (error) {
+        console.error("Migration skipped:", error.message);
+    }
+    nativeTheme.themeSource = loadSettings().theme;
+    store = new Store(process.env.PANDA_PROJECTS || path.join(app.getPath("documents"), "Panda Build"));
+    sandbox = new Sandbox({ runtimeDir: path.join(ROOT, "runtime") });
+    registerIpc();
+    createWindow();
+    startCaptureServer();
+});
+app.on("window-all-closed", () => {
+    for (const c of runs.values()) c.abort();
+    sandbox?.killAll();
+    app.quit();
+});

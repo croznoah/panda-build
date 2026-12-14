@@ -1,0 +1,320 @@
+<script>
+    const examples = [
+        { icon: Link2, label: "Recreate from a link", text: "https://www.homedepot.com/p/Everbilt-Black-Gate-Latch-24416/327599434 make a printable version of this latch" },
+        { icon: DraftingCompass, label: "Bracket from a description", text: "A wall mount for a 2-inch PVC pipe with two #8 screw holes and a snap-in clip" },
+        { icon: Cog, label: "Precise mechanical part", text: "A 20-tooth spur gear, module 1.5, 8 mm bore with a 3 mm keyway, 10 mm face width" },
+    ];
+    import { tick } from "svelte";
+    import { md } from "./markdown.js";
+    import { CircleAlert, MessageCircleQuestion, ArrowDown, Link2, DraftingCompass, Cog } from "@lucide/svelte";
+    import Composer from "./Composer.svelte";
+    import { chatBlocks } from "./chat-blocks.js";
+    import ToolGroup from "./ToolGroup.svelte";
+    import ProjectImage from "./ProjectImage.svelte";
+
+    let { meta, timeline, running, info, onsend, onstop, draft = $bindable(null) } = $props();
+    let scroller;
+    let pinned = $state(true);
+
+    const blocks = $derived(chatBlocks(timeline));
+
+    $effect(() => {
+        timeline.length;
+        const last = timeline.at(-1);
+        last?.text?.length;
+        last?.status;
+        if (pinned) tick().then(() => scroller && (scroller.scrollTop = scroller.scrollHeight));
+    });
+
+    function onscroll() {
+        pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+    }
+
+    const fmtClock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?([AP])M/i, (_, a) => a.toLowerCase() + "m");
+    const fmtTime = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
+</script>
+
+<section class="chat">
+
+    <div class="scroll" bind:this={scroller} {onscroll}>
+        <div class="col">
+            {#if !timeline.length}
+                <div class="empty">
+                    <h3>What are we building?</h3>
+                    <p>Share a link, attach a photo, or describe a part. Panda will model it on the canvas.</p>
+                    <div class="chips">
+                        {#each examples as ex, i}
+                            <div class="chip" style="animation-delay:{80 + i * 60}ms" title={ex.text}>
+                                <ex.icon size={16} />
+                                <span>{ex.label}</span>
+                            </div>
+                        {/each}
+                    </div>
+                </div>
+            {/if}
+            {#each blocks as block (block.id)}
+                {#if block.kind === "user"}
+                    <div class="user">
+                        {#if block.images?.length}
+                            <div class="uimgs">
+                                {#each block.images as rel}
+                                    <ProjectImage projectId={meta.id} {rel} class="uimg" />
+                                {/each}
+                            </div>
+                        {/if}
+                        {#if block.text}<div class="bubble selectable">{block.text}</div>{/if}
+                    </div>
+                {:else if block.kind === "assistant"}
+                    {#if block.text}
+                        <div class="assistant md">{@html md(block.text)}</div>
+                    {/if}
+                {:else if block.kind === "tools"}
+                    <ToolGroup items={block.items} projectId={meta.id} live={running && (block === blocks.at(-1) || (blocks.at(-1)?.streaming && block === blocks.at(-2)))} />
+                {:else if block.kind === "question"}
+                    <div class="question">
+                        <MessageCircleQuestion size={17} />
+                        <div class="md">{@html md(block.text)}</div>
+                    </div>
+                {:else if block.kind === "error"}
+                    <div class="error"><CircleAlert size={16} /> <span class="selectable">{block.text}</span></div>
+                {:else if block.kind === "note"}
+                    <div class="note">{block.text}</div>
+                {:else if block.kind === "turn"}
+                    <div class="turn">
+                        <span>Worked for {fmtTime(block.seconds)}</span>
+                        {#if block.time}<span class="dot">·</span><span>{fmtClock(block.time)}</span>{/if}
+                    </div>
+                {/if}
+            {/each}
+            {#if running && !(timeline.at(-1)?.kind === "assistant" && timeline.at(-1)?.text) && timeline.at(-1)?.kind !== "tool"}
+                <div class="thinking"><span></span><span></span><span></span></div>
+            {/if}
+        </div>
+    </div>
+
+    {#if !pinned}
+        <button class="jump" onclick={() => ((pinned = true), (scroller.scrollTop = scroller.scrollHeight))}><ArrowDown size={15} /></button>
+    {/if}
+
+    <div class="composer-wrap">
+        <Composer {onsend} {onstop} {running} bind:draft placeholder={running ? "Panda is working…" : !timeline.length ? "Describe a part or paste a link…" : "Ask for changes or paste a link…"} />
+    </div>
+</section>
+
+<style>
+    .empty h3 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 720;
+        letter-spacing: -0.4px;
+        color: var(--text);
+    }
+    .empty p {
+        margin: 6px 0 22px;
+        max-width: 310px;
+        text-wrap: balance;
+        color: var(--text-2);
+        font-size: 13.5px;
+    }
+    .chips {
+        display: grid;
+        width: min(100%, 270px);
+        gap: 8px;
+    }
+    .chip {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        min-height: 42px;
+        padding: 0 13px;
+        border-radius: 13px;
+        border: 1px solid var(--line);
+        box-shadow: var(--shadow-sm);
+        color: var(--text-2);
+        font-size: 13px;
+        font-weight: 560;
+        cursor: default;
+        animation: rise 0.45s var(--ease) both;
+    }
+    .chip span {
+        margin-right: auto;
+        color: var(--text);
+    }
+    .chat {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        position: relative;
+    }
+    .scroll {
+        flex: 1;
+        overflow-y: auto;
+        padding: 18px 18px 12px;
+    }
+    .col {
+        max-width: 780px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+    }
+    .col:has(.empty) {
+        min-height: 100%;
+        justify-content: safe center;
+        padding: 20px 0 5vh;
+    }
+    .empty {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+
+        text-align: center;
+        animation: rise 0.5s var(--ease);
+    }
+    .user {
+        align-self: flex-end;
+        max-width: 90%;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 8px;
+        animation: msg-in 0.4s var(--ease);
+        transform-origin: bottom right;
+    }
+    @keyframes msg-in {
+        from {
+            opacity: 0;
+            transform: translateY(10px) scale(0.97);
+        }
+    }
+    .bubble {
+        background: var(--accent);
+        color: var(--on-accent);
+        padding: 10px 16px;
+        border-radius: 22px;
+        font-size: 15px;
+        box-shadow: var(--shadow-sm);
+        line-height: 1.5;
+        font-weight: 480;
+        max-width: 100%;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
+    .uimgs {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+    .uimgs :global(.uimg) {
+        width: 112px;
+        height: 84px;
+    }
+    .assistant {
+        padding: 2px;
+        animation: rise 0.35s var(--ease);
+    }
+    .bubble::selection {
+        background: color-mix(in srgb, var(--on-accent) 28%, transparent);
+    }
+    .assistant :global(table) {
+        display: block;
+        overflow-x: auto;
+    }
+    .question {
+        display: flex;
+        gap: 10px;
+        padding: 13px 16px;
+        border-radius: 18px;
+        background: var(--warn-bg);
+        color: var(--warn);
+        animation: rise 0.35s var(--ease);
+    }
+    .question :global(svg) {
+        flex: none;
+        margin-top: 2px;
+    }
+    .question .md {
+        color: var(--text);
+    }
+    .error {
+        display: flex;
+        gap: 9px;
+        align-items: flex-start;
+        padding: 11px 16px;
+        border-radius: 18px;
+        background: var(--bad-bg);
+        color: var(--bad);
+        font-size: 13px;
+        animation: rise 0.35s var(--ease);
+    }
+    .error :global(svg) {
+        flex: none;
+        margin-top: 2px;
+    }
+    .error span {
+        color: var(--text);
+    }
+    .note,
+    .turn {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+        color: var(--muted);
+        margin: -2px 0 6px;
+    }
+    .thinking {
+        display: flex;
+        gap: 5px;
+        padding: 8px 4px;
+    }
+    .thinking span {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--muted);
+        animation: bounce 1.1s var(--ease) infinite;
+    }
+    .thinking span:nth-child(2) {
+        animation-delay: 0.14s;
+    }
+    .thinking span:nth-child(3) {
+        animation-delay: 0.28s;
+    }
+    @keyframes bounce {
+        0%,
+        60%,
+        100% {
+            transform: none;
+            opacity: 0.45;
+        }
+        30% {
+            transform: translateY(-4px);
+            opacity: 1;
+        }
+    }
+    .jump {
+        position: absolute;
+        left: 50%;
+        bottom: 130px;
+        width: 36px;
+        height: 36px;
+        margin-left: -18px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        background: var(--surface);
+        border: 1px solid var(--line-2);
+        box-shadow: var(--shadow);
+        animation: pop 0.3s var(--spring);
+    }
+    .composer-wrap {
+        padding: 6px 12px 12px;
+    }
+    .composer-wrap > :global(*) {
+        max-width: 780px;
+        margin: 0 auto;
+    }
+</style>

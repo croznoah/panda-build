@@ -1,0 +1,444 @@
+<script>
+    import { onMount, untrack } from "svelte";
+    import { ArrowLeft, MessageSquare, History as HistoryIcon, SlidersHorizontal, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon } from "@lucide/svelte";
+    import { designTitle } from "../../design-title.js";
+    import Chat from "./Chat.svelte";
+    import Panel from "./Panel.svelte";
+    import History from "./History.svelte";
+    import Properties from "./Properties.svelte";
+    import { themeOf } from "./theme-color.js";
+    import Tabs from "./Tabs.svelte";
+    import Menu from "./Menu.svelte";
+    import { ui } from "./ui.svelte.js";
+
+    let { meta, timeline, info, usage, modelVersion, filesVersion, view, following, onfollow, notify, running, draft = $bindable(null), onhome, onsend, onstop, onrename, oncopy, onrestored, oncanvas, ontheme } = $props();
+
+    let sideOpen = $state(localStorage.getItem("chatOpen") !== "0");
+    let sideWidth = $state(Number(localStorage.getItem("chatWidth")) || 420);
+    let side = $state("chat"); // chat | history | properties
+    let tab = $state("model");
+    let preview = $state(null); // a version being previewed
+    let titleDraft = $state(untrack(() => meta.title));
+    let menu = $state(null);
+    let versionsTick = $state(0);
+    let unread = $state(false);
+
+    $effect(() => localStorage.setItem("chatOpen", sideOpen ? "1" : "0"));
+    $effect(() => {
+        titleDraft = meta.title;
+    });
+    // New agent output while the chat is out of view lights the Chat tab.
+    let seen = untrack(() => timeline.length);
+    $effect(() => {
+        const n = timeline.length;
+        if (n > seen && !(sideOpen && side === "chat")) unread = true;
+        seen = n;
+    });
+    $effect(() => {
+        if (sideOpen && side === "chat") unread = false;
+    });
+    // A shared page arriving from Chrome needs the chat.
+    $effect(() => {
+        if (draft) {
+            sideOpen = true;
+            side = "chat";
+        }
+    });
+    const target = $derived(following && !preview ? view : null);
+    const tool = $derived(running ? timeline.at(-1) : null);
+    const action = $derived(tool?.kind === "tool" && tool.status === "running"
+        ? (tool.id === view?.id ? view.action : "Inspecting design") : "Working");
+    $effect(() => {
+        if (!target) return;
+        // Skip intermediate panels when several short calls arrive together.
+        const timer = setTimeout(() => tab = target.panel, 150);
+        return () => clearTimeout(timer);
+    });
+    // A finished turn saves a version.
+    let wasRunning = untrack(() => running);
+    $effect(() => {
+        if (wasRunning && !running) versionsTick++;
+        wasRunning = running;
+    });
+    // Leaving the History tab ends a preview.
+    $effect(() => {
+        if (side !== "history" || !sideOpen) untrack(() => preview && (preview = null));
+    });
+
+    onMount(() => {
+        const keys = (e) => {
+            if (ui.settings || e.target.closest?.(".xterm")) return;
+            if ((e.ctrlKey || e.metaKey) && e.key === "b") {
+                e.preventDefault();
+                sideOpen = !sideOpen;
+            }
+            if (e.key === "Escape" && preview && !ui.settings && !ui.menu) preview = null;
+        };
+        addEventListener("keydown", keys);
+        return () => removeEventListener("keydown", keys);
+    });
+
+    function drag(ev) {
+        ev.preventDefault();
+        const start = ev.clientX,
+            width = sideWidth;
+        ui.dragging = true;
+        const move = (e) => (sideWidth = Math.min(Math.max(340, width + (e.clientX - start)), Math.min(720, innerWidth - 560)));
+        const up = () => {
+            removeEventListener("pointermove", move);
+            removeEventListener("pointerup", up);
+            ui.dragging = false;
+            localStorage.setItem("chatWidth", String(sideWidth));
+        };
+        addEventListener("pointermove", move);
+        addEventListener("pointerup", up);
+    }
+
+    function commitTitle() {
+        titleDraft = designTitle(titleDraft) || meta.title;
+        if (titleDraft !== meta.title) onrename(titleDraft);
+    }
+
+    const fmtTime = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
+
+    function exportMenu(e) {
+        const r = e.currentTarget.getBoundingClientRect();
+        menu = {
+            x: r.right,
+            y: r.bottom + 8,
+            items: [
+                { label: "STL for printing", icon: Package, onclick: async () => (await window.panda.files.exportAll(meta.id, "stl")) && notify("Exported print-ready STL files.") },
+                { label: "STEP for CAD", icon: FileBox, onclick: async () => (await window.panda.files.exportAll(meta.id, "step")) && notify("Exported STEP files.") },
+            ],
+        };
+    }
+    function moreMenu(e) {
+        const r = e.currentTarget.getBoundingClientRect();
+        menu = {
+            x: r.right,
+            y: r.bottom + 8,
+            items: [
+                { label: "Make a copy", icon: Copy, onclick: () => oncopy() },
+                { label: "Show in folder", icon: FolderOpen, onclick: () => window.panda.projects.reveal(meta.id) },
+                "-",
+                { label: "Settings", icon: SettingsIcon, onclick: () => (ui.settings = true) },
+            ],
+        };
+    }
+
+    async function restore(version) {
+        const r = await window.panda.versions.restore(meta.id, version.id);
+        if (r?.error) return notify(r.error);
+        preview = null;
+        versionsTick++;
+        await onrestored();
+        notify("Version restored. The previous state was saved to history.");
+    }
+
+    const sideTabs = $derived([
+        { id: "chat", label: "Chat", icon: MessageSquare, badge: unread },
+        { id: "history", label: "History", icon: HistoryIcon },
+        { id: "properties", label: "Properties", icon: SlidersHorizontal },
+    ]);
+</script>
+
+<div class="editor">
+    <header>
+        <button class="icon-btn back" title="All designs" onclick={onhome}><ArrowLeft size={19} /></button>
+        <input
+            class="title"
+            bind:value={titleDraft}
+            spellcheck="false"
+            aria-label="Design name"
+            onblur={commitTitle}
+            onkeydown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                if (e.key === "Escape") {
+                    titleDraft = meta.title;
+                    e.currentTarget.blur();
+                }
+            }}
+        />
+        {#if running}
+            <span class="status live"><span class="dot"></span><span class="action">{action}</span>
+                {#if usage}<span class="metrics">{fmtTime(usage.seconds)} · ${usage.cost.toFixed(2)}</span>{/if}</span>
+        {/if}
+        <div class="actions">
+            <button class="icon-btn sidebar-toggle" aria-label="Sidebar" aria-expanded={sideOpen} aria-controls="sidebar"
+                title={sideOpen ? "Hide panel (Ctrl+B)" : "Show panel (Ctrl+B)"} onclick={() => (sideOpen = !sideOpen)}>
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                    <rect x="2.5" y="3.5" width="19" height="17" rx="3" />
+                    <path d="M9 4v16" />
+                    <path class="panel-fill" fill="currentColor" stroke="none" d="M9 4H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h3Z" />
+                </svg>
+            </button>
+            <button class="icon-btn" title="More" onclick={moreMenu}><MoreHorizontal size={18} /></button>
+            <button class="btn primary" onclick={exportMenu}><Download size={15} /> Export <ChevronDown size={14} /></button>
+        </div>
+    </header>
+
+    <div class="body">
+        <aside class="side" id="sidebar" inert={!sideOpen} style="width:{sideOpen ? sideWidth + 12 : 0}px">
+            <div class="side-inner" style="width:{sideWidth}px">
+                <div class="side-head">
+                    <Tabs options={sideTabs} bind:value={side} />
+                </div>
+                <div class="side-body">
+                    <div class="pane" class:shown={side === "chat"}>
+                        <Chat {meta} {timeline} {running} {info} {onsend} {onstop} bind:draft />
+                    </div>
+                    <div class="pane" class:shown={side === "history"}>
+                        <History
+                            projectId={meta.id}
+                            tick={versionsTick}
+                            selected={preview}
+                            onpreview={(v) => {
+                                preview = v;
+                                tab = "model";
+                            }}
+                        />
+                    </div>
+                    <div class="pane" class:shown={side === "properties"}>
+                        <Properties {meta} {oncanvas} {ontheme} />
+                    </div>
+                </div>
+            </div>
+            <div class="divider" role="separator" aria-orientation="vertical" onpointerdown={drag}></div>
+        </aside>
+
+        <main class="stage" style="view-transition-name: design-hero">
+            <Panel
+                projectId={meta.id}
+                canvas={meta.canvas}
+                theme={themeOf(meta)}
+                bind:tab
+                {modelVersion}
+                {filesVersion}
+                {running}
+                {following}
+                {onfollow}
+                {view}
+                {target}
+                {notify}
+                {preview}
+                onexitpreview={() => (preview = null)}
+                onrestore={restore}
+            />
+        </main>
+    </div>
+</div>
+
+{#if menu}
+    <Menu {...menu} align="right" onclose={() => (menu = null)} />
+{/if}
+
+<style>
+    .editor {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        background: var(--bg-1);
+    }
+    header {
+        height: 60px;
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 14px 0 12px;
+    }
+    .sidebar-toggle .panel-fill {
+        opacity: 0;
+        transition: opacity 0.18s var(--ease);
+    }
+    .sidebar-toggle[aria-expanded="true"] .panel-fill {
+        opacity: 1;
+    }
+    .back {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        box-shadow: var(--shadow-sm);
+        width: 38px;
+        height: 38px;
+        color: var(--text);
+    }
+    .title {
+        height: 38px;
+        width: min(420px, 40vw);
+        padding: 0 16px;
+        border-radius: 999px;
+        border: 1px solid transparent;
+        background: transparent;
+        font-weight: 500;
+        font-size: 14.5px;
+        color: var(--text);
+        outline: none;
+        text-overflow: ellipsis;
+        user-select: text;
+        transition:
+            background 0.18s var(--ease),
+            border-color 0.18s var(--ease),
+            box-shadow 0.18s var(--ease);
+    }
+    .title:hover {
+        background: var(--bg-2);
+    }
+    .title:focus {
+        background: var(--surface);
+        border-color: var(--line-2);
+        box-shadow: 0 0 0 4px var(--accent-bg);
+    }
+    .title:focus-visible {
+        outline: none;
+    }
+    .status {
+        font-size: 12.5px;
+        color: var(--muted);
+        white-space: nowrap;
+    }
+    .live {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 28px;
+        padding: 0 12px;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--line-2);
+        color: var(--text);
+        font-weight: 540;
+        animation: pop 0.3s var(--spring);
+    }
+    .action {
+        max-width: 16vw;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .metrics {
+        padding-left: 9px;
+        border-left: 1px solid var(--line-2);
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+    }
+    .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--ok);
+    }
+    .actions {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+    }
+    .actions .btn {
+        margin-left: 6px;
+    }
+    .body {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        padding: 0 12px 12px;
+    }
+    .side {
+        flex: none;
+        overflow: hidden;
+        display: flex;
+        justify-content: flex-end;
+        transition: width 0.28s var(--ease);
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .side { transition: none; }
+    }
+    :global(.app.dragging) .side {
+        transition: none;
+    }
+    .side-inner {
+        flex: none;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        border-radius: 20px;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        overflow: hidden;
+    }
+    .side-head {
+        height: 56px;
+        flex: none;
+        display: flex;
+        align-items: center;
+        padding: 0 12px;
+        border-bottom: 1px solid var(--line);
+    }
+    .side-body {
+        flex: 1;
+        min-height: 0;
+        position: relative;
+    }
+    .pane {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        visibility: hidden;
+        opacity: 0;
+        transform: translateY(6px);
+        transition:
+            opacity 0.22s var(--ease),
+            transform 0.3s var(--ease),
+            visibility 0s 0.22s;
+    }
+    .pane > :global(*) {
+        flex: 1;
+        min-height: 0;
+    }
+    .pane.shown {
+        visibility: visible;
+        opacity: 1;
+        transform: none;
+        transition:
+            opacity 0.22s var(--ease),
+            transform 0.3s var(--ease),
+            visibility 0s;
+    }
+    .divider {
+        width: 12px;
+        flex: none;
+        cursor: col-resize;
+        position: relative;
+    }
+    .divider::after {
+        content: "";
+        position: absolute;
+        top: 50%;
+        left: 4px;
+        width: 4px;
+        height: 40px;
+        margin-top: -20px;
+        border-radius: 4px;
+        background: var(--line-2);
+        opacity: 0;
+        transition:
+            opacity 0.2s,
+            height 0.2s var(--ease),
+            margin 0.2s var(--ease);
+    }
+    .divider:hover::after {
+        opacity: 1;
+        height: 64px;
+        margin-top: -32px;
+    }
+    .stage {
+        flex: 1;
+        min-width: 0;
+        position: relative;
+        display: flex;
+        border-radius: 20px;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        overflow: hidden;
+        box-shadow: var(--shadow-sm);
+    }
+</style>

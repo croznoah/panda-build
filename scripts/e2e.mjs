@@ -1,0 +1,232 @@
+// Drives the built app with Playwright. Usage:
+//   node scripts/e2e.mjs smoke
+//   node scripts/e2e.mjs run "<prompt>" [maxMinutes]
+import { _electron as electron } from "playwright-core";
+import fs from "node:fs";
+import path from "node:path";
+import { appWindow } from "./app-window.mjs";
+
+const [mode = "smoke", prompt = "", minutes = "25"] = process.argv.slice(2);
+const out = path.resolve("test-output", new Date().toISOString().replace(/[:.]/g, "-"));
+fs.mkdirSync(out, { recursive: true });
+const bench = mode === "bench";
+const profile = bench ? path.join(out, "profile") : path.resolve("test-output/userdata");
+const projects = bench ? path.join(out, "projects") : process.env.PANDA_PROJECTS || path.resolve("test-output/projects");
+if (bench) {
+    if (!prompt || process.argv[5]) throw Error('Usage: node scripts/e2e.mjs bench "prompt" minutes');
+    fs.mkdirSync(profile);
+    fs.writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ effort: "medium", budget: 1.5 }));
+}
+fs.mkdirSync(projects, { recursive: true });
+const app = await electron.launch({
+    args: ["."],
+    env: { ...process.env, PANDA_PROJECTS: projects, PANDA_USER_DATA: profile },
+});
+app.process().stdout.on("data", (d) => process.env.DEBUG && process.stdout.write("[main] " + d));
+app.process().stderr.on("data", (d) => /Error|error:/.test(String(d)) && !/ozone|portal|Vulkan|dbus/i.test(String(d)) && console.log("[main:err] " + String(d).trim().slice(0, 500)));
+const win = await appWindow(app);
+const errors = [];
+win.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+win.on("pageerror", (e) => errors.push(String(e)));
+await win.setViewportSize?.({ width: 1560, height: 980 }).catch(() => {});
+try {
+    await win.waitForSelector(".drive, .editor", { timeout: 40000 });
+} catch (error) {
+    console.log("UI DID NOT LOAD. url:", win.url(), "\nerrors:", errors.join("\n"));
+    console.log((await win.content().catch(() => "")).slice(0, 1500));
+    await app.close();
+    process.exit(1);
+}
+const setTheme = async (t) => {
+    await win.evaluate((t) => localStorage.setItem("theme", t), t);
+    await win.reload();
+    await win.waitForSelector(".drive, .editor", { timeout: 20000 });
+    await win.waitForTimeout(900);
+};
+if (process.env.THEME) await setTheme(process.env.THEME);
+let n = 0;
+const shot = async (name) => {
+    const file = path.join(out, `${String(++n).padStart(2, "0")}-${name}.png`);
+    await win.screenshot({ path: file });
+    console.log("shot", file);
+};
+const tabBtn = (name) => win.locator(".panel .bar button", { hasText: name }).first();
+await win.waitForTimeout(800);
+await shot("drive");
+
+if (mode === "smoke") {
+    await setTheme(process.env.THEME === "dark" ? "light" : "dark");
+    await shot("drive-other-theme");
+    await setTheme(process.env.THEME || "light");
+    await win.locator("button.blank").click();
+    await win.waitForSelector(".editor", { timeout: 10000 });
+    await win.waitForTimeout(700);
+    await shot("editor-empty");
+    await win.locator(".editor input.title").fill("Smoke test part");
+    await win.keyboard.press("Enter");
+    await tabBtn("Terminal").click();
+    const cmd = `python -c "from build123d import *; import panda; panda.export(Box(80,50,6) - Pos(25,0,0)*Cylinder(5,10) - Pos(-25,0,0)*Cylinder(5,10), 'base'); panda.export(Pos(0,0,23)*Cylinder(10,40) - Pos(0,0,23)*Cylinder(5,42), 'post')"`;
+    const terminal = win.locator(".term .xterm-rows").first();
+    await terminal.getByText("/work", { exact: false }).first().waitFor();
+    await win.locator(".term .xterm-helper-textarea").first().focus();
+    await win.keyboard.insertText(cmd);
+    await win.keyboard.press("Enter");
+    await win.waitForTimeout(9000);
+    await shot("terminal");
+    await tabBtn("Model").click();
+    await win.waitForTimeout(1500);
+    await shot("model");
+    const box = await win.locator(".model .canvas canvas, .canvas canvas").first().boundingBox();
+    const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+    await win.mouse.move(cx, cy);
+    await win.mouse.down();
+    for (let i = 1; i <= 20; i++) await win.mouse.move(cx + i * 15, cy, { steps: 1 });
+    await win.mouse.up();
+    await win.waitForTimeout(900);
+    await shot("orbit-drag");
+    const iso = win.getByRole("button", { name: "Isometric view" });
+    await iso.click();
+    await win.waitForTimeout(800);
+    await win.getByRole("button", { name: "Top view", exact: true }).click();
+    await win.waitForTimeout(900);
+    await shot("view-top");
+    await win.getByRole("switch", { name: "Show edges" }).click();
+    if (await win.getByRole("button", { name: "Fit to view" }).count()) throw Error("Unexpected fit button");
+    await win.waitForTimeout(800);
+    await iso.click();
+    await win.waitForTimeout(900);
+    await win.keyboard.press("Control+b");
+    await win.waitForTimeout(700);
+    await shot("chat-collapsed");
+    await win.keyboard.press("Control+b");
+    await win.waitForTimeout(700);
+    await win.locator("button.back").click();
+    await win.waitForSelector(".drive", { timeout: 10000 });
+    await win.waitForTimeout(2500);
+    await shot("drive-with-thumb");
+    await win.locator(".card").first().click();
+    await win.waitForSelector(".editor", { timeout: 10000 });
+    await win.waitForTimeout(800);
+    await win.locator(".side-head button", { hasText: "History" }).click();
+    await win.waitForTimeout(800);
+    await shot("history");
+    await win.locator(".side-head button", { hasText: "Properties" }).click();
+    await win.waitForTimeout(500);
+    const preview = win.locator(".model .part img").first();
+    const before = await preview.getAttribute("src");
+    await win.locator('.props button.swatch[aria-checked="false"]').first().click();
+    await win.waitForFunction(src => {
+        const image = document.querySelector(".model .part img");
+        return image?.naturalWidth > 0 && image.src !== src;
+    }, before);
+    await win.waitForTimeout(1500);
+    await shot("properties");
+    await win.locator(".side-head button", { hasText: "Chat" }).click();
+    await win.waitForTimeout(400);
+    await win.locator(".chat .composer .trigger").click();
+    await win.waitForTimeout(400);
+    await shot("model-menu");
+    const picker = win.locator(".picker");
+    const initial = await picker.boundingBox();
+    await picker.getByRole("menuitem").click();
+    await win.waitForTimeout(350);
+    const expanded = await picker.boundingBox();
+    if (expanded.height <= initial.height || Math.abs(expanded.y + expanded.height - initial.y - initial.height) > 1)
+        throw Error("Effort menu should expand upwards");
+    await shot("effort-menu");
+    await win.keyboard.press("Escape");
+    await win.waitForTimeout(300);
+    await win.keyboard.press("Escape");
+    await tabBtn("Files").click();
+    await win.waitForTimeout(800);
+    await shot("files");
+    await tabBtn("Browser").click();
+    await win.waitForTimeout(800);
+    await win.waitForFunction(async () => (await window.panda.browser.state()).url.startsWith("https://duckduckgo.com/"));
+    await shot("browser");
+    await win.locator('button[title="Settings"], .actions button[title="More"]').first().click();
+    await win.waitForTimeout(400);
+    await shot("menu");
+    await win.keyboard.press("Escape");
+    await win.locator("button.back").click();
+    await win.waitForSelector(".drive", { timeout: 10000 });
+    await win.locator("button.blank").click();
+    await win.waitForSelector(".editor", { timeout: 10000 });
+    await win.waitForTimeout(800);
+    await win.locator("button.back").click();
+    await win.waitForSelector(".drive", { timeout: 10000 });
+    await win.waitForTimeout(1200);
+    await shot("drive-blank-card");
+}
+
+if (bench || mode === "run" || mode === "followup") {
+    if (mode === "followup") {
+        await win.locator(".card").first().click();
+        await win.waitForSelector(".editor", { timeout: 20000 });
+        await win.waitForTimeout(800);
+        await win.locator(".chat textarea").fill(prompt);
+    } else {
+        await win.locator("button.blank").click();
+        await win.waitForSelector(".editor", { timeout: 20000 });
+        await win.waitForTimeout(800);
+        await win.locator(".chat textarea").fill(prompt);
+    }
+    await win.keyboard.press("Enter");
+    await win.waitForSelector(".editor", { timeout: 20000 });
+    const started = Date.now();
+    let last = 0;
+    for (;;) {
+        await win.waitForTimeout(5000);
+        const live = await win.locator(".status.live").count();
+        if (Date.now() - last > 60000) {
+            last = Date.now();
+            await shot("progress");
+        }
+        if (!live && Date.now() - started > 15000) break;
+        if (Date.now() - started > Number(minutes) * 60000) {
+            console.log("TIMEOUT: stopping");
+            await win.locator("button.send.stop").click().catch(() => {});
+            await win.waitForTimeout(3000);
+            break;
+        }
+    }
+    if (bench) {
+        await shot("complete");
+        const project = fs.readdirSync(projects).find(d => fs.existsSync(path.join(projects, d, ".panda/timeline.json")));
+        const timeline = JSON.parse(fs.readFileSync(path.join(projects, project, ".panda/timeline.json")));
+        const turn = timeline.findLast(x => x.kind === "turn");
+        const compares = timeline.filter(x => x.name === "compare").length;
+        const skills = timeline.filter(x => x.name === "skill").map(x => x.detail);
+        console.log(JSON.stringify({ turn, skills, compares, errors }));
+        if (!turn || errors.length || timeline.some(x => x.kind === "error")) process.exitCode = 1;
+        await app.close();
+        process.exit(process.exitCode || 0);
+    }
+    for (const tab of ["Model", "Browser", "Terminal", "Files"]) {
+        await tabBtn(tab).click();
+        await win.waitForTimeout(1200);
+        await shot("final-" + tab.toLowerCase());
+    }
+    await tabBtn("Model").click();
+    await win.locator(".side-head button", { hasText: "History" }).click();
+    await win.waitForTimeout(900);
+    await shot("final-history");
+    if (mode === "followup" && (await win.locator(".history .version").count()) > 1) {
+        await win.locator(".history .version").nth(1).locator(".entry").click();
+        await win.waitForTimeout(1500);
+        await shot("preview-old-version");
+        await win.locator(".history .version").nth(1).locator("button", { hasText: "Restore" }).click();
+        await win.waitForTimeout(2500);
+        await shot("restored");
+    }
+    const text = await win.locator(".chat .scroll").innerText();
+    fs.writeFileSync(path.join(out, "chat.txt"), text);
+    console.log("CHAT TAIL:\n" + text.slice(-3000));
+    await win.locator("button.back").click();
+    await win.waitForTimeout(2500);
+    await shot("final-drive");
+}
+if (errors.length) console.log("RENDERER ERRORS:\n" + errors.join("\n"));
+fs.writeFileSync(path.join(out, "errors.txt"), errors.join("\n"));
+await app.close();
+console.log("OUTPUT", out);

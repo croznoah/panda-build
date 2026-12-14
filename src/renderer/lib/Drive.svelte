@@ -1,0 +1,755 @@
+<script>
+    import {
+        Settings, Plus, Search, Star, LayoutGrid, List, MoreHorizontal, Pencil, Copy, FolderOpen, Trash2,
+        LoaderCircle, Box, ExternalLink, X, ArrowUpRight, ChevronDown, Clock3, CalendarPlus, ArrowDownAZ,
+    } from "@lucide/svelte";
+    import Logo from "./Logo.svelte";
+    import ObjectGlyph from "./ObjectGlyph.svelte";
+    import { designTitle } from "../../design-title.js";
+    import Segmented from "./Segmented.svelte";
+    import Menu from "./Menu.svelte";
+    import { ui } from "./ui.svelte.js";
+    import { themeOf } from "./theme-color.js";
+    import planter from "../assets/templates/planter.png";
+    import stand from "../assets/templates/stand.png";
+    import gear from "../assets/templates/gear.png";
+    import tray from "../assets/templates/tray.png";
+
+    let { projects, running, info, heroId, onopen, oncreate, onnew, onchanged, notify } = $props();
+    let query = $state("");
+    let view = $state(localStorage.getItem("driveView") || "grid");
+    let sort = $state(localStorage.getItem("driveSort") || "recent");
+    let starredOnly = $state(false);
+    let menu = $state(null);
+    let renaming = $state(null);
+    let nameDraft = $state("");
+    let creating = $state("");
+
+    // Starter designs: each card hands Panda a prompt for a new design.
+    const templates = [
+        { id: "planter", name: "Fluted planter", img: planter, tint: "#fce8da", hue: 0, theme: "#e8823a",
+          prompt: "Design a fluted cylindrical planter, about 80 mm in diameter and 70 mm tall, with 40 rounded vertical flutes around the outside, a 2.5 mm wall, a 3 mm floor and a 9 mm drainage hole." },
+        { id: "stand", name: "Phone stand", img: stand, tint: "#e2ebfa", hue: 195, theme: "#4f7fe0",
+          prompt: "Design a phone stand, 68 mm wide, with a reclined back about 90 mm tall, a front lip and a 15 mm slot that holds a phone in a case. Round all edges." },
+        { id: "gear", name: "Spur gear", img: gear, tint: "#e4f1e9", hue: 128, theme: "#33a36b",
+          prompt: "Design a spur gear with 20 teeth, about 84 mm across, 12 mm thick, with a raised hub, a 12 mm bore and six lightening holes." },
+        { id: "tray", name: "Desk organizer", img: tray, tint: "#eee7fa", hue: 240, theme: "#8b62d9",
+          prompt: "Design a desk organizer tray, 140 × 86 × 30 mm with rounded corners: one long compartment on the left and two smaller compartments stacked on the right." },
+    ];
+
+    const views = [
+        { id: "grid", title: "Grid view", icon: LayoutGrid },
+        { id: "list", title: "List view", icon: List },
+    ];
+    const sorts = [
+        { id: "recent", label: "Last modified", icon: Clock3 },
+        { id: "created", label: "Date created", icon: CalendarPlus },
+        { id: "name", label: "Name", icon: ArrowDownAZ },
+    ];
+    const sortLabel = $derived(sorts.find((s) => s.id === sort)?.label ?? "Last modified");
+
+    const shown = $derived.by(() => {
+        const q = query.trim().toLowerCase();
+        const list = projects.filter((p) => (!starredOnly || p.starred) && (!q || p.title.toLowerCase().includes(q)));
+        if (sort === "name") return [...list].sort((a, b) => a.title.localeCompare(b.title));
+        if (sort === "created") return [...list].sort((a, b) => (b.created || 0) - (a.created || 0));
+        return [...list].sort((a, b) => b.updated - a.updated);
+    });
+
+    $effect(() => localStorage.setItem("driveView", view));
+    $effect(() => localStorage.setItem("driveSort", sort));
+
+    function ago(t) {
+        const s = (Date.now() - t) / 1000;
+        if (s < 60) return "just now";
+        if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+        if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+        if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
+        return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", year: new Date(t).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+    }
+
+    async function useTemplate(t) {
+        if (creating) return;
+        creating = t.id;
+        try {
+            await oncreate(t.prompt, [], t.theme);
+        } catch (e) {
+            notify(e.message);
+        } finally {
+            creating = "";
+        }
+    }
+
+    async function star(p) {
+        p.starred = !p.starred;
+        await window.panda.projects.star(p.id, p.starred);
+    }
+
+    async function commitRename(p) {
+        const title = designTitle(nameDraft);
+        renaming = null;
+        if (title && title !== p.title) {
+            p.title = title;
+            await window.panda.projects.rename(p.id, title);
+            onchanged();
+        }
+    }
+
+    function openSort(e) {
+        if (menu?.anchor === e.currentTarget) {
+            menu = null;
+            return;
+        }
+        const r = e.currentTarget.getBoundingClientRect();
+        menu = {
+            x: r.right,
+            anchor: e.currentTarget,
+            y: r.bottom + 8,
+            items: [
+                ...sorts.map((s) => ({ label: s.label, icon: s.icon, role: "menuitemradio", checked: sort === s.id, onclick: () => (sort = s.id) })),
+                "-",
+                { label: "Starred only", icon: Star, role: "menuitemcheckbox", checked: starredOnly, onclick: () => (starredOnly = !starredOnly) },
+            ],
+        };
+    }
+
+    function openMenu(e, p) {
+        e.stopPropagation();
+        const r = e.currentTarget.getBoundingClientRect();
+        menu = {
+            x: r.right,
+            y: r.bottom + 6,
+            items: [
+                { label: "Open", icon: ExternalLink, onclick: () => onopen(p.id) },
+                { label: "Rename", icon: Pencil, onclick: () => ((renaming = p.id), (nameDraft = p.title)) },
+                { label: p.starred ? "Remove star" : "Add star", icon: Star, onclick: () => star(p) },
+                {
+                    label: "Make a copy",
+                    icon: Copy,
+                    onclick: async () => {
+                        const c = await window.panda.projects.copy(p.id);
+                        await onchanged();
+                        notify(`Created “${c.title}”.`);
+                    },
+                },
+                { label: "Show in folder", icon: FolderOpen, onclick: () => window.panda.projects.reveal(p.id) },
+                "-",
+                {
+                    label: "Move to Trash",
+                    icon: Trash2,
+                    danger: true,
+                    onclick: async () => {
+                        ui.menu = true;
+                        const removed = await window.panda.projects.remove(p.id);
+                        ui.menu = false;
+                        if (removed) onchanged(p.id);
+                    },
+                },
+            ],
+        };
+    }
+</script>
+
+{#snippet renameInput(p)}
+    <!-- svelte-ignore a11y_autofocus -->
+    <input
+        class="rename"
+        bind:value={nameDraft}
+        autofocus
+        onclick={(e) => e.stopPropagation()}
+        onblur={() => commitRename(p)}
+        onkeydown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") renaming = null;
+        }}
+    />
+{/snippet}
+
+<div class="drive">
+    <header>
+        <div class="brand"><Logo size={36} radius={56} /> Panda Build</div>
+        <label class="search">
+            <Search size={19} />
+            <input type="search" bind:value={query} placeholder="Search projects" aria-label="Search projects" spellcheck="false" />
+            {#if query}<button class="clear" title="Clear" onclick={() => (query = "")}><X size={15} /></button>{/if}
+        </label>
+        <div class="actions">
+            <button class="ghost" title="Settings (Ctrl+,)" aria-label="Settings" onclick={() => (ui.settings = true)}><Settings size={18} /></button>
+        </div>
+    </header>
+
+    <main>
+        {#if info && (!info.hasKey || !info.sandbox)}
+            <div class="notice">
+                {#if !info.hasKey}<button onclick={() => (ui.settings = true)}>Add an OpenRouter API key</button> to start building with Panda.{/if}
+                {#if !info.sandbox}The CAD runtime is missing. Run <code>npm run setup:runtime</code> in the app folder.{/if}
+            </div>
+        {/if}
+
+        {#if !query.trim()}
+            <h2>Start a design</h2>
+            <div class="gallery">
+                <button class="blank" disabled={!!creating} onclick={onnew}>
+                    <span class="plus"><Plus size={30} /></span>New design
+                </button>
+                {#each templates as t}
+                    <button class="tpl" style:--tint={t.tint} disabled={!!creating} onclick={() => useTemplate(t)}>
+                        <img src={t.img} alt="" style:--hue={t.hue + "deg"} />
+                        <span class="label">{creating === t.id ? "Creating…" : t.name}<ArrowUpRight size={16} /></span>
+                    </button>
+                {/each}
+            </div>
+        {/if}
+
+        <div class="toolbar">
+            <h1>{query.trim() ? "Search results" : "My designs"}</h1>
+            <button class="btn sort" aria-haspopup="menu" aria-expanded={!!menu?.anchor} onclick={openSort}>
+                {sortLabel}{starredOnly ? " · Starred" : ""}<ChevronDown size={15} />
+            </button>
+            <Segmented size="sm" options={views} bind:value={view} />
+        </div>
+
+        {#if !shown.length}
+            <div class="empty">
+                <Box size={35} strokeWidth={1.4} />
+                {#if query.trim() || starredOnly}
+                    <b>No matching projects</b>
+                    <button class="link" onclick={() => ((query = ""), (starredOnly = false))}>Clear filters</button>
+                {:else}
+                    <b>No projects yet</b>
+                    <span>Start from scratch or pick a template above.</span>
+                {/if}
+            </div>
+        {:else if view === "grid"}
+            <div class="grid">
+                {#each shown as p, i (p.id)}
+                    <div
+                        class="card"
+                        role="button"
+                        tabindex="0"
+                        style="animation-delay:{Math.min(i, 12) * 35}ms"
+                        style:--theme={themeOf(p)}
+                        onclick={() => renaming !== p.id && onopen(p.id)}
+                        onkeydown={(e) => e.key === "Enter" && renaming !== p.id && onopen(p.id)}
+                        oncontextmenu={(e) => (e.preventDefault(), openMenu(e, p))}
+                    >
+                        <div class="thumb" style={heroId === p.id ? "view-transition-name: design-hero" : ""}>
+                            {#if p.thumb}<img src={p.thumb} alt="" />{:else}<ObjectGlyph size={150} />{/if}
+                            {#if running[p.id]}<span class="working"><LoaderCircle size={12} class="spin" /> Working</span>{/if}
+                            <button class="star" class:on={p.starred} title={p.starred ? "Remove star" : "Add star"} onclick={(e) => (e.stopPropagation(), star(p))}>
+                                <Star size={16} fill={p.starred ? "currentColor" : "none"} />
+                            </button>
+                        </div>
+                        <div class="info">
+                            {#if renaming === p.id}
+                                {@render renameInput(p)}
+                            {:else}
+                                <div class="text">
+                                    <strong title={p.title}>{p.title}</strong>
+                                    <small>Edited {ago(p.updated)}{p.cost ? ` · $${p.cost.toFixed(2)}` : ""}</small>
+                                </div>
+                                <button class="ghost more" title="More" onclick={(e) => openMenu(e, p)}><MoreHorizontal size={17} /></button>
+                            {/if}
+                        </div>
+                    </div>
+                {/each}
+            </div>
+        {:else}
+            <div class="list">
+                {#each shown as p, i (p.id)}
+                    <div
+                        class="row"
+                        role="button"
+                        tabindex="0"
+                        style="animation-delay:{Math.min(i, 16) * 20}ms"
+                        onclick={() => renaming !== p.id && onopen(p.id)}
+                        onkeydown={(e) => e.key === "Enter" && renaming !== p.id && onopen(p.id)}
+                        oncontextmenu={(e) => (e.preventDefault(), openMenu(e, p))}
+                    >
+                        <span class="mini" style:--theme={themeOf(p)} style={heroId === p.id ? "view-transition-name: design-hero" : ""}>
+                            {#if p.thumb}<img src={p.thumb} alt="" />{:else}<ObjectGlyph size={30} />{/if}
+                        </span>
+                        <span class="text">
+                            {#if renaming === p.id}
+                                {@render renameInput(p)}
+                            {:else}
+                                <strong>{p.title}</strong>
+                                <small>Edited {ago(p.updated)}{p.cost ? ` · $${p.cost.toFixed(2)}` : ""}</small>
+                            {/if}
+                        </span>
+                        {#if running[p.id]}<span class="working inline"><LoaderCircle size={12} class="spin" /> Working</span>{/if}
+                        <button class="ghost star-inline" class:on={p.starred} title={p.starred ? "Remove star" : "Add star"} onclick={(e) => (e.stopPropagation(), star(p))}>
+                            <Star size={16} fill={p.starred ? "currentColor" : "none"} />
+                        </button>
+                        <button class="ghost" title="More" onclick={(e) => openMenu(e, p)}><MoreHorizontal size={17} /></button>
+                    </div>
+                {/each}
+            </div>
+        {/if}
+    </main>
+</div>
+
+{#if menu}
+    <Menu {...menu} align="right" onclose={() => (menu = null)} />
+{/if}
+
+<style>
+    /* Palette follows the Panda Design hub. */
+    .drive {
+        --h-bg: #ffffff;
+        --h-soft: #f5f6f8;
+        --h-line: #e4e6eb;
+        --h-ink: #1c2027;
+        --h-muted: #656c78;
+        --h-shadow: 0 4px 18px #2026360f, 0 1px 3px #2026360a;
+        height: 100%;
+        overflow-y: auto;
+        background: var(--h-bg);
+        color: var(--h-ink);
+        font-weight: 500;
+        font-size: 15px;
+    }
+    :global([data-theme="dark"]) .drive {
+        --h-bg: #1a1c20;
+        --h-soft: #25282d;
+        --h-line: #2e3137;
+        --h-ink: #f8f9fb;
+        --h-muted: #abb1bb;
+        --h-shadow: 0 8px 26px #0000004d;
+    }
+    button:where(:not(.btn)) {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 9px;
+        font: inherit;
+        color: inherit;
+        border: 0;
+        background: none;
+        cursor: pointer;
+    }
+    button:focus-visible,
+    .card:focus-visible,
+    .row:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+    }
+
+    /* Header */
+    header {
+        position: sticky;
+        top: 0;
+        z-index: 5;
+        display: grid;
+        grid-template-columns: 1fr minmax(220px, 520px) 1fr;
+        align-items: center;
+        gap: 26px;
+        height: 80px;
+        padding: 0 4%;
+        background: var(--h-bg);
+        border-bottom: 1px solid var(--h-line);
+    }
+    .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 21px;
+        font-weight: 500;
+        letter-spacing: -0.04em;
+        color: var(--h-muted);
+    }
+    .search {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        height: 46px;
+        padding: 0 10px 0 18px;
+        border-radius: 999px;
+        background: var(--h-soft);
+        color: var(--h-muted);
+        transition: box-shadow 0.18s var(--ease);
+    }
+    .search:focus-within {
+        box-shadow: 0 0 0 2px var(--accent);
+    }
+    .search input {
+        flex: 1;
+        min-width: 0;
+        border: 0;
+        outline: none;
+        background: none;
+        color: var(--h-ink);
+        font: inherit;
+        user-select: text;
+    }
+    .search input::placeholder {
+        color: var(--h-muted);
+    }
+    .search input::-webkit-search-cancel-button {
+        display: none;
+    }
+    .clear {
+        width: 28px;
+        height: 28px;
+        border-radius: 999px;
+        color: var(--h-muted);
+    }
+    .actions {
+        justify-self: end;
+    }
+    .ghost {
+        width: 36px;
+        height: 36px;
+        border-radius: 999px;
+        color: var(--h-muted);
+        transition: background 0.16s, color 0.16s;
+    }
+    .ghost:hover,
+    .clear:hover {
+        background: var(--h-soft);
+        color: var(--h-ink);
+    }
+
+    /* Body */
+    main {
+        width: min(1208px, 91%);
+        margin: 44px auto 0;
+        padding-bottom: 64px;
+    }
+    h1,
+    h2 {
+        margin: 0;
+        letter-spacing: -0.03em;
+        color: var(--h-ink);
+    }
+    h2 {
+        font-size: 21px;
+        font-weight: 700;
+    }
+    h1 {
+        font-size: 26px;
+        font-weight: 700;
+    }
+    .notice {
+        margin: 0 0 28px;
+        padding: 12px 18px;
+        border-radius: 16px;
+        background: var(--warn-bg);
+        color: var(--warn);
+        font-size: 13px;
+    }
+    .notice button {
+        display: inline;
+        font-weight: 650;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+    }
+
+    /* Template gallery */
+    .gallery {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 19px;
+        margin: 20px 0 50px;
+    }
+    .gallery button {
+        flex-direction: column;
+        gap: 5px;
+        aspect-ratio: 1.1;
+        padding: 12px 15px 14px;
+        border-radius: 17px;
+        transition: box-shadow 0.2s var(--ease);
+    }
+    .gallery button:hover:not(:disabled) {
+        box-shadow: var(--h-shadow);
+    }
+    .gallery button:disabled {
+        cursor: default;
+        opacity: 0.7;
+    }
+    .blank {
+        gap: 13px !important;
+        background: var(--h-soft);
+        border: 1px dashed color-mix(in srgb, var(--h-muted) 40%, transparent) !important;
+        color: var(--h-ink);
+        font-weight: 600;
+    }
+    .plus {
+        display: grid;
+        place-items: center;
+        width: 54px;
+        height: 54px;
+        border-radius: 50%;
+        background: var(--accent);
+        color: var(--on-accent);
+        box-shadow: var(--shadow-sm);
+    }
+    .tpl {
+        background: color-mix(in srgb, var(--tint) 86%, white);
+        color: #24252a;
+        font-weight: 600;
+    }
+    .tpl img {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        object-fit: contain;
+        filter: hue-rotate(var(--hue)) drop-shadow(0 9px 7px #231f3824);
+        transition: transform 0.22s var(--ease);
+    }
+    .tpl:hover img {
+        transform: scale(1.05);
+    }
+    .label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        padding: 0 2px;
+    }
+
+    /* Toolbar */
+    .toolbar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 22px;
+    }
+    .toolbar h1 {
+        margin-right: auto;
+    }
+    .sort {
+        padding: 0 12px 0 14px;
+        box-shadow: var(--shadow-sm);
+        font-size: 12.5px;
+    }
+    .sort :global(svg) {
+        color: var(--muted);
+        transition: transform 0.2s var(--ease);
+    }
+    .sort[aria-expanded="true"] {
+        background: var(--bg-2);
+    }
+    .sort[aria-expanded="true"] :global(svg) {
+        transform: rotate(180deg);
+    }
+
+    /* Empty state */
+    .empty {
+        display: grid;
+        justify-items: center;
+        text-align: center;
+        gap: 6px;
+        padding: 60px 18px;
+        border-radius: 18px;
+        background: var(--h-soft);
+        color: var(--h-muted);
+        animation: fade 0.4s var(--ease);
+    }
+    .empty b {
+        margin-top: 8px;
+        font-size: 18px;
+        color: var(--h-ink);
+    }
+    .link {
+        color: var(--accent);
+        font-weight: 600;
+    }
+
+    /* Grid: design cards share the template cards' look, tinted with each design's theme. */
+    .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+        gap: 19px;
+    }
+    .card {
+        --tint: color-mix(in srgb, var(--theme) 16%, white);
+        display: flex;
+        flex-direction: column;
+        padding: 12px 15px 12px;
+        border-radius: 17px;
+        background: var(--tint);
+        color: #24252a;
+        cursor: pointer;
+        outline: none;
+        animation: rise 0.45s var(--ease) both;
+        transition: box-shadow 0.2s var(--ease);
+    }
+    .card:hover {
+        box-shadow: var(--h-shadow);
+    }
+    .thumb {
+        /* Themed placeholder glyph for designs with no model yet. */
+        --surface: color-mix(in srgb, var(--theme) 6%, white);
+        --bg-3: color-mix(in srgb, var(--theme) 32%, white);
+        --muted: color-mix(in srgb, var(--theme) 80%, #24252a);
+        position: relative;
+        display: grid;
+        place-items: center;
+        height: 190px;
+        padding: 16px 12px 8px;
+    }
+    /* Thumbnails are cropped to the model, so contain fills the space. */
+    .thumb img {
+        width: 100%;
+        height: 100%;
+        min-height: 0;
+        object-fit: contain;
+        filter: drop-shadow(0 9px 7px #231f3824);
+        transition: transform 0.22s var(--ease);
+    }
+    .card:hover .thumb img {
+        transform: scale(1.04);
+    }
+    .star {
+        position: absolute;
+        top: -4px;
+        right: -7px;
+        width: 32px;
+        height: 32px;
+        border-radius: 999px;
+        color: #24252a99;
+        opacity: 0;
+        transition: opacity 0.18s, color 0.18s, background 0.18s;
+    }
+    .card:hover .star,
+    .star.on {
+        opacity: 1;
+    }
+    .star:hover {
+        color: #24252a;
+        background: #24252a0f;
+    }
+    .star.on {
+        color: color-mix(in srgb, var(--theme) 75%, #24252a);
+    }
+    .star-inline.on {
+        color: var(--accent);
+    }
+    .working {
+        position: absolute;
+        left: -3px;
+        top: -2px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 24px;
+        padding: 0 10px;
+        border-radius: 999px;
+        background: #24252a;
+        color: #fff;
+        font-size: 11.5px;
+        font-weight: 600;
+    }
+    .working.inline {
+        position: static;
+        background: var(--accent);
+        color: var(--on-accent);
+    }
+    .info {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 0 0 2px;
+    }
+    .text {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+    }
+    .text strong {
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .text small {
+        font-size: 12.5px;
+        color: var(--h-muted);
+    }
+    .card .text small {
+        color: #24252a99;
+    }
+    .card .more {
+        margin-right: -7px;
+        color: #24252a99;
+    }
+    .card .more:hover {
+        color: #24252a;
+        background: #24252a0f;
+    }
+    .rename {
+        width: 100%;
+        height: 34px;
+        padding: 0 12px;
+        border-radius: 10px;
+        border: 1px solid var(--accent);
+        background: var(--h-bg);
+        color: var(--h-ink);
+        font: inherit;
+        outline: none;
+        user-select: text;
+    }
+
+    /* List */
+    .list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+    .row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 6px 8px 6px 6px;
+        border: 1px solid var(--h-line);
+        border-radius: 16px;
+        cursor: pointer;
+        outline: none;
+        animation: rise 0.4s var(--ease) both;
+        transition: box-shadow 0.2s var(--ease), border-color 0.2s var(--ease);
+    }
+    .row:hover {
+        box-shadow: var(--h-shadow);
+        border-color: var(--h-muted);
+    }
+    .mini {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 58px;
+        height: 54px;
+        border-radius: 11px;
+        background: color-mix(in srgb, var(--theme) 16%, white);
+        overflow: hidden;
+        --surface: color-mix(in srgb, var(--theme) 6%, white);
+        --bg-3: color-mix(in srgb, var(--theme) 32%, white);
+        --muted: color-mix(in srgb, var(--theme) 80%, #24252a);
+    }
+    .mini img {
+        width: 100%;
+        height: 100%;
+        padding: 6px;
+        object-fit: contain;
+    }
+
+    @media (max-width: 940px) {
+        header {
+            grid-template-columns: auto 1fr auto;
+        }
+        .gallery {
+            display: flex;
+            overflow-x: auto;
+            gap: 12px;
+            padding: 5px 0 12px;
+            margin-bottom: 28px;
+        }
+        .gallery button {
+            flex: none;
+            width: 172px;
+            font-size: 14px;
+        }
+    }
+</style>

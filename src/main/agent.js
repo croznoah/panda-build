@@ -1,0 +1,266 @@
+// The agent loop: one user turn runs model steps and tools until the model
+// replies without a tool call, asks a question, is stopped, or hits a limit.
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import sharp from "sharp";
+import { chat, DEFAULT_MODEL } from "./llm.js";
+import { SYSTEM_PROMPT } from "./prompt.js";
+import { TOOLS, runTool, describe } from "./tools.js";
+
+const MAX_STEPS = 150;
+
+// The design's canvas is the user's build volume.
+function canvasNote(meta) {
+    const c = meta?.canvas || { w: 220, d: 220, h: 250 };
+    return `\n\n# Canvas\nThe user's printer build volume (the canvas in the viewer) is ${c.w} x ${c.d} x ${c.h} mm (X x Y x Z). Every printed part must fit inside it in its print pose. If a part cannot, split it into pieces that join (pins, dovetails or screws) and say so.`;
+}
+
+const uid = () => randomUUID().slice(0, 8);
+
+// Anchor trimming to a snapshot. Rewriting early browser results during a
+// build invalidates the provider's cache for every message that follows.
+export function materialize(dir, history, boundary = 0) {
+    const imageSlots = [];
+    history.slice(0, boundary).forEach((m, i) => {
+        if (Array.isArray(m.content)) m.content.forEach((p, j) => p.type === "image_url" && imageSlots.push([i, j]));
+    });
+    const total = imageSlots.length;
+    const drop = total > 18 ? Math.floor((total - 10) / 8) * 8 : 0;
+    const dropped = new Set(imageSlots.slice(0, drop).map(([i, j]) => i + ":" + j));
+    const toolBoundary = Math.max(0, Math.floor(boundary / 24) * 24 - 24);
+    return history.map((m, i) => {
+        if (m.role === "tool" && i < toolBoundary && m.content.length > 1800)
+            return { ...m, content: m.content.slice(0, 1200) + "\n... [older output trimmed]" };
+        if (!Array.isArray(m.content)) return m;
+        return {
+            ...m,
+            content: m.content.map((p, j) => {
+                if (p.type !== "image_url") return p;
+                if (dropped.has(i + ":" + j)) return { type: "text", text: "[older image omitted]" };
+                const url = p.image_url.url;
+                if (!url.startsWith("panda:")) return p;
+                try {
+                    const data = fs.readFileSync(path.join(dir, url.slice(6)));
+                    return { type: "image_url", image_url: { url: "data:image/jpeg;base64," + data.toString("base64") } };
+                } catch {
+                    return { type: "text", text: "[image missing]" };
+                }
+            }),
+        };
+    });
+}
+
+export async function runTurn({ store, projectId, text, images = [], effort = "medium", model = DEFAULT_MODEL, apiKey, ctx, emit, signal, budget = 8 }) {
+    const { meta, history, timeline } = store.load(projectId);
+    const dir = meta.dir;
+    const started = Date.now();
+    const totals = { cost: 0, prompt: 0, completion: 0, cached: 0, steps: 0 };
+    // Spend is added to the project as it happens, including final replies.
+    let savedCost = 0;
+    const persistCost = () => {
+        const delta = totals.cost - savedCost;
+        if (delta <= 0) return;
+        savedCost = totals.cost;
+        store.update(projectId, { cost: (store.meta(projectId).cost || 0) + delta });
+    };
+    const push = (item) => {
+        timeline.push(item);
+        emit({ kind: "item", item });
+        return item;
+    };
+    const patch = (item, change) => {
+        Object.assign(item, change);
+        emit({ kind: "update", id: item.id, patch: change });
+    };
+    const save = () => store.save(projectId, { history, timeline });
+
+    // User message: text plus any attached images (stored in the project).
+    const stored = [];
+    for (const url of images.slice(0, 6)) {
+        const buffer = await sharp(Buffer.from(url.split(",")[1], "base64"))
+            .flatten({ background: "#ffffff" })
+            .resize(1600, 1600, { fit: "inside", withoutEnlargement: true })
+            .jpeg({ quality: 88 })
+            .toBuffer();
+        const rel = store.saveImage(projectId, buffer);
+        // Also place a copy in refs/ so the agent can measure it with its tools.
+        const refName = `refs/user-${String(stored.length + 1).padStart(2, "0")}-${Date.now() % 100000}.jpg`;
+        fs.mkdirSync(path.join(dir, "refs"), { recursive: true });
+        fs.writeFileSync(path.join(dir, refName), buffer);
+        stored.push({ rel, refName });
+    }
+    const userContent = [{ type: "text", text: text || "(see attached images)" }];
+    for (const s of stored)
+        userContent.push({ type: "text", text: `Attached image saved as ${s.refName}` }, { type: "image_url", image_url: { url: "panda:" + s.rel } });
+    history.push({ role: "user", content: stored.length ? userContent : userContent[0].text });
+    push({ id: uid(), kind: "user", text, images: stored.map((s) => s.rel), time: Date.now() });
+    if (meta.title === "New design") {
+        const url = text.match(/https?:\/\/\S+/)?.[0];
+        const words = text.replace(/https?:\/\/\S+/g, "").trim();
+        const title = words ? words.slice(0, 60) : url ? new URL(url).hostname.replace(/^www\./, "") : "New design";
+        store.update(projectId, { title });
+        emit({ kind: "meta", meta: store.meta(projectId) });
+    }
+    save();
+
+    let boundary = history.length - 1;
+    const announced = new Set();
+    function announce(phase) {
+        if (!phase || announced.has(phase)) return;
+        announced.add(phase);
+        push({ id: uid(), kind: "assistant", progress: true, text: phase });
+    }
+    let pendingCalls = null;
+    try {
+        for (let step = 0; step < MAX_STEPS; step++) {
+            signal.throwIfAborted();
+            if (totals.cost > budget) {
+                push({ id: uid(), kind: "error", text: `Stopped at the $${budget.toFixed(2)} per-message budget. Send "continue" to keep going.` });
+                break;
+            }
+            const reply = push({ id: uid(), kind: "assistant", text: "", streaming: true });
+            const stream = (delta) => {
+                if (!delta) return;
+                reply.text += delta;
+                emit({ kind: "delta", id: reply.id, delta });
+            };
+            const { message, usage } = await chat({
+                apiKey,
+                messages: [{ role: "system", content: SYSTEM_PROMPT + canvasNote(store.meta(projectId)) }, ...materialize(dir, history, boundary)],
+                tools: TOOLS,
+                reasoning: effort,
+                model,
+                signal,
+                onText: stream,
+            });
+            // Bound large sessions while keeping ordinary builds append-only.
+            if (usage.prompt > 96000 && history.length - boundary >= 24) boundary = history.length;
+            totals.steps++;
+            for (const k of ["cost", "prompt", "completion", "cached"]) totals[k] += usage[k];
+            emit({ kind: "usage", totals: { ...totals }, seconds: (Date.now() - started) / 1000 });
+            if (!message.content?.trim()) {
+                timeline.splice(timeline.indexOf(reply), 1);
+                emit({ kind: "remove", id: reply.id });
+            } else {
+                patch(reply, { text: message.content, streaming: false, progress: !!message.tool_calls?.length });
+            }
+            history.push(message);
+            if (!message.tool_calls?.length) break;
+
+            pendingCalls = message.tool_calls.map((c) => c.id);
+            const images = [];
+            let question = null;
+            let failedEdit = false;
+            let failedBuild = false;
+            for (const call of message.tool_calls) {
+                let args = {};
+                try {
+                    args = JSON.parse(call.function.arguments || "{}") || {};
+                } catch {
+                    if (["write_file", "edit_file"].includes(call.function.name)) failedEdit = true;
+                    if (call.function.name === "bash") failedBuild = true;
+                    history.push({ role: "tool", tool_call_id: call.id, content: "Invalid JSON arguments. Retry with valid JSON." });
+                    pendingCalls = pendingCalls.filter((id) => id !== call.id);
+                    continue;
+                }
+                const name = call.function.name;
+                // A batched render must never present stale exports as the new build.
+                const building = name === "bash" && /\bmodel\.py\b/.test(args.command);
+                if ((failedEdit && building) || ((failedEdit || failedBuild) && name === "render")) {
+                    history.push({ role: "tool", tool_call_id: call.id, content: "Skipped because the preceding edit or build failed. Fix it and retry." });
+                    pendingCalls = pendingCalls.filter((id) => id !== call.id);
+                    continue;
+                }
+                const phase = phaseFor(name, args);
+                if (message.content?.trim()) announced.add(phase);
+                else announce(phase);
+                const info = describe(name, args);
+                const item = push({ id: uid(), kind: "tool", name, label: info.label, detail: info.detail, status: "running", args: summarizeArgs(name, args) });
+                let result;
+                try {
+                    result = await runTool(name, args, ctx);
+                } catch (error) {
+                    if (signal.aborted) throw error;
+                    result = { text: `Tool error: ${error.message}`, ok: false };
+                }
+                if (["write_file", "edit_file"].includes(name) && !result.ok) failedEdit = true;
+                if (building) failedBuild = !result.ok;
+                const shown = [];
+                for (const im of result.images || []) {
+                    const rel = store.saveImage(projectId, im.buffer);
+                    shown.push(rel);
+                    images.push({ rel, caption: im.caption });
+                }
+                patch(item, { status: result.ok ? "done" : "failed", output: result.text.slice(0, 6000), images: shown });
+                history.push({ role: "tool", tool_call_id: call.id, content: result.text });
+                pendingCalls = pendingCalls.filter((id) => id !== call.id);
+                if (result.question) question = result.question;
+                if (name === "browser_open" && store.meta(projectId).title.match(/^[\w.-]+\.\w+$/) && ctx.browser.lastDigest?.title) {
+                    store.update(projectId, { title: ctx.browser.lastDigest.title.replace(/\s*[-|–].*$/, "").slice(0, 60) || ctx.browser.lastDigest.title.slice(0, 60) });
+                    emit({ kind: "meta", meta: store.meta(projectId) });
+                }
+            }
+            pendingCalls = null;
+            if (images.length) {
+                const content = [{ type: "text", text: "Images from the tool results above:" }];
+                for (const im of images) content.push({ type: "text", text: im.caption }, { type: "image_url", image_url: { url: "panda:" + im.rel } });
+                history.push({ role: "user", content });
+            }
+            persistCost();
+            save();
+            if (question) {
+                push({ id: uid(), kind: "question", text: question });
+                break;
+            }
+        }
+    } catch (error) {
+        if (pendingCalls?.length)
+            for (const id of pendingCalls) history.push({ role: "tool", tool_call_id: id, content: "Cancelled by the user." });
+        for (const item of timeline) if (item.kind === "tool" && item.status === "running") patch(item, { status: "cancelled" });
+        for (const item of timeline) if (item.kind === "assistant" && item.streaming) patch(item, { streaming: false });
+        for (const item of timeline.filter((i) => i.kind === "assistant" && !i.text?.trim())) {
+            timeline.splice(timeline.indexOf(item), 1);
+            emit({ kind: "remove", id: item.id });
+        }
+        if (signal.aborted) push({ id: uid(), kind: "note", text: "Stopped." });
+        else push({ id: uid(), kind: "error", text: error.message });
+    }
+    const last = history.at(-1);
+    if (last?.role === "assistant" && last.tool_calls?.length) {
+        // A stop between the reply and its tools: close the calls so the next turn is valid.
+        for (const c of last.tool_calls) history.push({ role: "tool", tool_call_id: c.id, content: "Cancelled by the user." });
+    }
+    persistCost();
+    push({
+        id: uid(), kind: "turn", time: Date.now(), effort,
+        model, builder: model,
+        ...totals, seconds: Math.round((Date.now() - started) / 1000),
+    });
+    store.update(projectId, {});
+    save();
+    return totals;
+}
+
+function summarizeArgs(name, args) {
+    if (name === "write_file") return { path: args.path, content: String(args.content || "").slice(0, 20000) };
+    if (name === "edit_file") return { path: args.path, edits: (args.edits || []).slice(0, 10) };
+    if (name === "bash") return { command: args.command };
+    return args;
+}
+
+// Fallback for models that return bare tool calls. These lines stay out
+// of the model context and cost no extra round trips.
+function phaseFor(name, args) {
+    if (name === "web_search" || name.startsWith("browser_") || name === "download")
+        return "I’ll look for reference images and dimensions to guide the design.";
+    if (name === "skill") return "I’ll read the modeling guide for this kind of shape before building it.";
+    if (name === "view_image") return "I’ll inspect the image for details that affect the shape and fit.";
+    if (name === "write_file" || name === "edit_file") {
+        if (String(args.path).endsWith("notes.md")) return "I’ll record the dimensions and plan how the parts fit together.";
+        if (String(args.path).endsWith("model.py")) return name === "edit_file"
+            ? "I’ll adjust the model and check the result."
+            : "I’ll build the geometry from the design dimensions.";
+    }
+    if (name === "render") return "I’ll inspect the rendered views for shape and fit issues.";
+}

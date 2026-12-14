@@ -1,0 +1,11 @@
+{
+    "manifest_version": 3,
+    "name": "Send to Panda",
+    "version": "1.3.0",
+    "description": "Share the product or drawing in this tab, with its gallery images, with Panda Build or the local Panda editor.",
+    "permissions": ["activeTab", "scripting"],
+    "host_permissions": ["http://localhost/*"],
+    "optional_host_permissions": ["https://*/*"],
+    "icons": { "128": "icon.png" },
+    "action": { "default_popup": "popup.html", "default_title": "Send to Panda", "default_icon": "icon.png" }
+}

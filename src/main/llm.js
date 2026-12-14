@@ -1,0 +1,127 @@
+// Design and review requests go to the OpenRouter model picked in the composer.
+const ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
+export const DEFAULT_MODEL = "openai/gpt-6.2-sol";
+export const MODELS = [
+    { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "OpenAI" },
+    { id: "google/gemini-4-neon", label: "Gemini Neon", provider: "Google" },
+];
+export const validModel = (id) => (MODELS.some((m) => m.id === id) ? id : DEFAULT_MODEL);
+export const EFFORTS = [
+    { id: "low", label: "Low" },
+    { id: "medium", label: "Medium", note: "Recommended" },
+    { id: "high", label: "High" },
+    { id: "xhigh", label: "Extra" },
+];
+
+export async function chat({ apiKey, messages, tools, signal, onText, onToolStart, reasoning = "medium", model = DEFAULT_MODEL }) {
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            return await once();
+        } catch (error) {
+            lastError = error;
+            if (signal?.aborted || !error.retryable) throw error;
+            await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        }
+    }
+    throw lastError;
+
+    async function once() {
+        const response = await fetch(ENDPOINT, {
+            method: "POST",
+            signal,
+            headers: {
+                Authorization: `Bearer ${apiKey}`,
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://localhost/panda-build",
+                "X-Title": "Panda Build",
+            },
+            body: JSON.stringify({
+                model,
+                messages,
+                ...(tools ? { tools, tool_choice: "auto" } : {}),
+                stream: true,
+                usage: { include: true },
+                reasoning: { effort: reasoning },
+                max_tokens: 16000,
+            }),
+        });
+        if (!response.ok) {
+            const body = await response.text();
+            let message = body.slice(0, 500);
+            try {
+                const parsed = JSON.parse(body);
+                message = parsed.error?.metadata?.raw || parsed.error?.message || message;
+            } catch {}
+            const error = Error(
+                response.status === 402
+                    ? "Your OpenRouter account is out of credits for this request. Add credits at openrouter.ai/settings/credits, then send \"continue\"."
+                    : response.status === 401
+                      ? "OpenRouter rejected the API key. Check it in Settings."
+                      : `Model request failed (${response.status}): ${message}`,
+            );
+            error.retryable = response.status === 429 || response.status >= 500;
+            throw error;
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "",
+            content = "",
+            usage = null;
+        const calls = [];
+        for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let nl;
+            while ((nl = buffer.indexOf("\n")) >= 0) {
+                const line = buffer.slice(0, nl).trim();
+                buffer = buffer.slice(nl + 1);
+                if (!line.startsWith("data:")) continue;
+                const data = line.slice(5).trim();
+                if (data === "[DONE]") continue;
+                let chunk;
+                try {
+                    chunk = JSON.parse(data);
+                } catch {
+                    continue;
+                }
+                if (chunk.error) {
+                    const error = Error("Model stream error: " + (chunk.error.message || JSON.stringify(chunk.error)));
+                    error.retryable = !content && !calls.length;
+                    throw error;
+                }
+                if (chunk.usage) usage = chunk.usage;
+                const delta = chunk.choices?.[0]?.delta;
+                if (!delta) continue;
+                if (delta.content) {
+                    content += delta.content;
+                    onText?.(delta.content);
+                }
+                for (const tc of delta.tool_calls || []) {
+                    if (!calls.length) onToolStart?.(content);
+                    const slot = (calls[tc.index ?? calls.length] ||= {
+                        id: "",
+                        type: "function",
+                        function: { name: "", arguments: "" },
+                    });
+                    if (tc.id) slot.id = tc.id;
+                    if (tc.function?.name) slot.function.name += tc.function.name;
+                    if (tc.function?.arguments) slot.function.arguments += tc.function.arguments;
+                }
+            }
+        }
+        const tool_calls = calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${Date.now()}_${i}` }));
+        const message = { role: "assistant", content };
+        if (tool_calls.length) message.tool_calls = tool_calls;
+        return {
+            message,
+            usage: {
+                cost: usage?.cost || 0,
+                prompt: usage?.prompt_tokens || 0,
+                completion: usage?.completion_tokens || 0,
+                cached: usage?.prompt_tokens_details?.cached_tokens || 0,
+            },
+        };
+    }
+}
