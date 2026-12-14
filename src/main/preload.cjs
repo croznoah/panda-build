@@ -33,7 +33,9 @@ contextBridge.exposeInMainWorld("panda", {
         list: (id) => ipcRenderer.invoke("files:list", id),
         read: (id, rel) => ipcRenderer.invoke("files:read", id, rel),
         binary: (id, rel) => ipcRenderer.invoke("files:binary", id, rel),
-        exportAll: (id, kind) => ipcRenderer.invoke("files:export", id, kind),
+        exportDir: (id, kind) => ipcRenderer.invoke("files:exportDir", id, kind),
+        exportAll: (id, kind, dir) => ipcRenderer.invoke("files:export", id, kind, dir),
+        openExported: (target, mode) => ipcRenderer.invoke("files:openExported", target, mode),
     },
     params: {
         get: (id) => ipcRenderer.invoke("params:get", id),

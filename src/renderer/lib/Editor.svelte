@@ -1,6 +1,6 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, Palette, DraftingCompass } from "@lucide/svelte";
+    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, Palette, DraftingCompass, LoaderCircle } from "@lucide/svelte";
     import { designTitle } from "../../design-title.js";
     import Chat from "./Chat.svelte";
     import Composer from "./Composer.svelte";
@@ -110,23 +110,43 @@
 
     const fmtTime = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
 
+    // Export: pick a folder, then the button spins while files are written (drawings take a few seconds).
+    let exporting = $state(null); // kind being exported
+    const EXPORTS = {
+        stl: { done: (n) => `Exported ${n} print-ready STL file${n === 1 ? "" : "s"}.` },
+        step: { done: (n) => `Exported ${n} STEP file${n === 1 ? "" : "s"}.` },
+        drawings: { done: () => "Exported drawings (PDF) and 1:1 DXF views." },
+    };
+    async function runExport(kind) {
+        if (exporting) return;
+        const pick = await window.panda.files.exportDir(meta.id, kind);
+        if (pick?.error) return notify(pick.error);
+        if (!pick?.dir) return;
+        exporting = kind;
+        try {
+            const r = await window.panda.files.exportAll(meta.id, kind, pick.dir);
+            if (r?.error) return notify(r.error);
+            const actions = [];
+            if (r.primary) actions.push({ label: kind === "drawings" ? "Open PDF" : "Open", run: () => window.panda.files.openExported(r.primary, "open") });
+            actions.push({ label: "Show in folder", run: () => window.panda.files.openExported(r.files[0], "reveal") });
+            notify(EXPORTS[kind].done(r.files.length), actions);
+        } catch {
+            notify("Export failed. Try again.");
+        } finally {
+            exporting = null;
+        }
+    }
+
     function exportMenu(e) {
+        if (exporting) return;
         const r = e.currentTarget.getBoundingClientRect();
         menu = {
             x: r.right,
             y: r.bottom + 8,
             items: [
-                { label: "STL for printing", icon: Package, onclick: async () => (await window.panda.files.exportAll(meta.id, "stl")) && notify("Exported print-ready STL files.") },
-                { label: "STEP for CAD", icon: FileBox, onclick: async () => (await window.panda.files.exportAll(meta.id, "step")) && notify("Exported STEP files.") },
-                {
-                    label: "Drawings (PDF + DXF)",
-                    icon: DraftingCompass,
-                    onclick: async () => {
-                        const r = await window.panda.files.exportAll(meta.id, "drawings");
-                        if (r?.error) notify(r.error);
-                        else if (r) notify("Exported dimensioned drawings (PDF) and 1:1 DXF views.");
-                    },
-                },
+                { label: "STL for printing", icon: Package, onclick: () => runExport("stl") },
+                { label: "STEP for CAD", icon: FileBox, onclick: () => runExport("step") },
+                { label: "Drawings (PDF + DXF)", icon: DraftingCompass, onclick: () => runExport("drawings") },
             ],
         };
     }
@@ -191,7 +211,9 @@
                 </svg>
             </button>
             <button class="icon-btn" title="More" onclick={moreMenu}><MoreHorizontal size={18} /></button>
-            <button class="btn primary" onclick={exportMenu}><Download size={15} /> Export <ChevronDown size={14} /></button>
+            <button class="btn primary export" onclick={exportMenu} disabled={!!exporting} aria-busy={!!exporting}>
+                {#if exporting}<LoaderCircle size={15} class="spin" /> Exporting…{:else}<Download size={15} /> Export <ChevronDown size={14} />{/if}
+            </button>
         </div>
     </header>
 

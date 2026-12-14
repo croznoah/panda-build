@@ -471,41 +471,65 @@ function registerIpc() {
         const buf = fs.readFileSync(file);
         return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     });
-    ipcMain.handle("files:export", async (_e, id, kind) => {
-        const dir = store.dir(id);
-        const parts = modelInfo(dir).parts.filter((p) => !p.reference);
-        if (!parts.length) return false;
+    // Export runs in two steps so the UI can show progress only while files are written:
+    // the user picks a folder (files:exportDir), then files:export writes into it.
+    // Only folders picked here and files written here can be opened afterwards.
+    const exportDirs = new Set();
+    const exported = new Set();
+    ipcMain.handle("files:exportDir", async (_e, id, kind) => {
+        if (!modelInfo(store.dir(id)).parts.some((p) => !p.reference)) return { error: "Build the model first: there are no parts to export." };
+        const label = kind === "drawings" ? "drawings" : `${String(kind).toUpperCase()} files`;
         const { canceled, filePaths } = await dialog.showOpenDialog(win, {
-            title: `Export ${kind.toUpperCase()} files`,
+            title: `Export ${label}`,
             buttonLabel: "Export here",
             properties: ["openDirectory", "createDirectory"],
             defaultPath: app.getPath("downloads"),
         });
-        if (canceled || !filePaths[0]) return false;
+        if (canceled || !filePaths[0]) return { canceled: true };
+        exportDirs.add(filePaths[0]);
+        return { dir: filePaths[0] };
+    });
+    ipcMain.handle("files:export", async (_e, id, kind, target) => {
+        if (!exportDirs.has(target)) return { error: "Choose a folder to export to." };
+        const dir = store.dir(id);
+        const parts = modelInfo(dir).parts.filter((p) => !p.reference);
+        if (!parts.length) return { error: "Build the model first: there are no parts to export." };
         const meta = store.meta(id);
         const base = meta.title.replace(/[^\w -]+/g, "").trim().replace(/\s+/g, "-").slice(0, 40) || "panda";
-        if (kind === "drawings") {
-            const r = await makeDrawings(id);
-            if (r.error) return { error: r.error };
-            const folder = path.join(dir, "out", "drawings");
-            fs.copyFileSync(path.join(folder, "drawings.pdf"), path.join(filePaths[0], `${base}-drawings.pdf`));
-            for (const p of parts) {
-                const dxf = path.join(folder, `${p.name}.dxf`);
-                if (fs.existsSync(dxf)) fs.copyFileSync(dxf, path.join(filePaths[0], `${base}-${p.name}.dxf`));
+        const written = [];
+        const copy = (src, name) => {
+            if (!fs.existsSync(src)) return;
+            const out = path.join(target, name);
+            fs.copyFileSync(src, out);
+            written.push(out);
+        };
+        try {
+            if (kind === "drawings") {
+                const r = await makeDrawings(id);
+                if (r.error) return { error: r.error };
+                const folder = path.join(dir, "out", "drawings");
+                copy(path.join(folder, "drawings.pdf"), `${base}-drawings.pdf`);
+                for (const p of parts) copy(path.join(folder, `${p.name}.dxf`), `${base}-${p.name}.dxf`);
+            } else {
+                const ext = kind === "step" ? "step" : "stl";
+                for (const p of parts) copy(path.join(dir, kind === "step" ? `out/step/${p.name}.step` : `out/print/${p.name}.stl`), `${base}-${p.name}.${ext}`);
             }
-            shell.openPath(filePaths[0]);
-            return true;
+        } catch (error) {
+            return { error: "Export failed: " + error.message };
         }
-        for (const p of parts) {
-            const src = kind === "step" ? `out/step/${p.name}.step` : `out/print/${p.name}.stl`;
-            if (fs.existsSync(path.join(dir, src)))
-                fs.copyFileSync(path.join(dir, src), path.join(filePaths[0], `${base}-${p.name}.${kind === "step" ? "step" : "stl"}`));
-        }
-        shell.openPath(filePaths[0]);
+        if (!written.length) return { error: "Nothing was exported. Rebuild the model and try again." };
+        for (const f of written) exported.add(f);
+        exported.add(target);
+        // The drawings PDF is the file people want to look at; otherwise one file or the folder.
+        const primary = kind === "drawings" ? written[0] : written.length === 1 ? written[0] : null;
+        return { ok: true, folder: target, files: written, primary };
+    });
+    ipcMain.handle("files:openExported", (_e, target, mode) => {
+        if (!exported.has(target)) return false;
+        if (mode === "reveal") shell.showItemInFolder(target);
+        else shell.openPath(target);
         return true;
     });
-
-    ipcMain.handle("drawings:make", (_e, id) => makeDrawings(id));
 
     // The printable measuring mat (runtime/assets), saved where the user picks and opened for printing.
     ipcMain.handle("mat:save", async (_e, paper) => {

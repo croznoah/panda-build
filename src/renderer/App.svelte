@@ -25,11 +25,16 @@
     let overrides = $state({});
     let toastTimer;
 
-    const notify = (text) => {
-        toast = { text, id: Date.now() };
-        clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => (toast = null), 4200);
+    // notify(text) or notify(text, [{ label, run }]): toasts with actions stay longer
+    // and don't vanish while the pointer is over them.
+    const notify = (text, actions = []) => {
+        toast = { text, actions, id: Date.now() };
+        armToast();
     };
+    function armToast() {
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => (toast = null), toast?.actions?.length ? 9000 : 4200);
+    }
 
     async function refreshProjects() {
         projects = await window.panda.projects.list();
@@ -284,7 +289,12 @@
 {/if}
 {#if toast}
     {#key toast.id}
-        <div class="toast" role="status">{toast.text}</div>
+        <div class="toast" class:actions={toast.actions?.length} role="status" onpointerenter={() => clearTimeout(toastTimer)} onpointerleave={armToast}>
+            <span>{toast.text}</span>
+            {#each toast.actions || [] as a}
+                <button onclick={() => { a.run(); toast = null; }}>{a.label}</button>
+            {/each}
+        </div>
     {/key}
 {/if}
 
@@ -310,6 +320,31 @@
         z-index: 90;
         max-width: min(640px, 90vw);
         animation: toast 0.45s var(--spring);
+    }
+    .toast.actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 6px 6px 20px;
+    }
+    .toast span {
+        margin-right: 6px;
+    }
+    .toast button {
+        height: 30px;
+        padding: 0 14px;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        color: inherit;
+        white-space: nowrap;
+        background: color-mix(in srgb, currentColor 16%, transparent);
+        border: 0;
+        border-radius: 999px;
+        cursor: pointer;
+    }
+    .toast button:hover {
+        background: color-mix(in srgb, currentColor 26%, transparent);
     }
     @keyframes toast {
         from {
