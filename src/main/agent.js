@@ -1,10 +1,10 @@
 // The agent loop: one user turn runs model steps and tools until the model
-// replies without a tool call, asks a question, is stopped, or hits a limit.
+// replies without a tool call, is stopped, or hits a limit.
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
-import { chat, DEFAULT_MODEL } from "./llm.js";
+import { chat, DEFAULT_MODEL, designName } from "./llm.js";
 import { SYSTEM_PROMPT } from "./prompt.js";
 import { TOOLS, runTool, describe } from "./tools.js";
 
@@ -51,7 +51,7 @@ export function materialize(dir, history, boundary = 0) {
     });
 }
 
-export async function runTurn({ store, projectId, text, images = [], effort = "medium", model = DEFAULT_MODEL, apiKey, ctx, emit, signal, budget = 8 }) {
+export async function runTurn({ store, projectId, text, images = [], context = "", picks = [], effort = "medium", model = DEFAULT_MODEL, apiKey, ctx, emit, signal, budget = 8 }) {
     const { meta, history, timeline } = store.load(projectId);
     const dir = meta.dir;
     const started = Date.now();
@@ -90,17 +90,44 @@ export async function runTurn({ store, projectId, text, images = [], effort = "m
         fs.writeFileSync(path.join(dir, refName), buffer);
         stored.push({ rel, refName });
     }
-    const userContent = [{ type: "text", text: text || "(see attached images)" }];
+    // What the user selected on the model, shown on their message as tiles.
+    const shownPicks = picks.map((p) => {
+        if (typeof p === "string") return { label: p };
+        let image = null;
+        if (p.thumb) {
+            try {
+                image = store.saveImage(projectId, Buffer.from(p.thumb.split(",")[1], "base64"), "png");
+            } catch {}
+        }
+        return { label: p.label, part: p.part, image, ...(p.color ? { color: p.color } : {}) };
+    });
+    push({ id: uid(), kind: "user", text, images: stored.map((s) => s.rel), ...(shownPicks.length ? { picks: shownPicks } : {}), time: Date.now() });
+    // Photos taken on the measuring mat become true-scale top views right away.
+    for (const s of stored) s.mat = await matView(dir, s.refName, ctx, signal, push);
+    const userContent = [{ type: "text", text: (text || "(see attached images)") + (context ? "\n\n" + context : "") }];
     for (const s of stored)
-        userContent.push({ type: "text", text: `Attached image saved as ${s.refName}` }, { type: "image_url", image_url: { url: "panda:" + s.rel } });
+        userContent.push(
+            { type: "text", text: `Attached image saved as ${s.refName}` + (s.mat ? `\n${s.mat}` : "") },
+            { type: "image_url", image_url: { url: "panda:" + s.rel } },
+        );
     history.push({ role: "user", content: stored.length ? userContent : userContent[0].text });
-    push({ id: uid(), kind: "user", text, images: stored.map((s) => s.rel), time: Date.now() });
     if (meta.title === "New design") {
         const url = text.match(/https?:\/\/\S+/)?.[0];
         const words = text.replace(/https?:\/\/\S+/g, "").trim();
         const title = words ? words.slice(0, 60) : url ? new URL(url).hostname.replace(/^www\./, "") : "New design";
         store.update(projectId, { title });
         emit({ kind: "meta", meta: store.meta(projectId) });
+        // A proper name follows from a small model; the placeholder stays
+        // if it fails or the design was renamed meanwhile.
+        const placeholder = store.meta(projectId).title;
+        if (text.trim())
+            designName({ apiKey, text })
+                .then((name) => {
+                    if (!name || store.meta(projectId).title !== placeholder) return;
+                    store.update(projectId, { title: name });
+                    emit({ kind: "meta", meta: store.meta(projectId) });
+                })
+                .catch(() => {});
     }
     save();
 
@@ -150,7 +177,6 @@ export async function runTurn({ store, projectId, text, images = [], effort = "m
 
             pendingCalls = message.tool_calls.map((c) => c.id);
             const images = [];
-            let question = null;
             let failedEdit = false;
             let failedBuild = false;
             for (const call of message.tool_calls) {
@@ -195,7 +221,6 @@ export async function runTurn({ store, projectId, text, images = [], effort = "m
                 patch(item, { status: result.ok ? "done" : "failed", output: result.text.slice(0, 6000), images: shown });
                 history.push({ role: "tool", tool_call_id: call.id, content: result.text });
                 pendingCalls = pendingCalls.filter((id) => id !== call.id);
-                if (result.question) question = result.question;
                 if (name === "browser_open" && store.meta(projectId).title.match(/^[\w.-]+\.\w+$/) && ctx.browser.lastDigest?.title) {
                     store.update(projectId, { title: ctx.browser.lastDigest.title.replace(/\s*[-|–].*$/, "").slice(0, 60) || ctx.browser.lastDigest.title.slice(0, 60) });
                     emit({ kind: "meta", meta: store.meta(projectId) });
@@ -209,10 +234,6 @@ export async function runTurn({ store, projectId, text, images = [], effort = "m
             }
             persistCost();
             save();
-            if (question) {
-                push({ id: uid(), kind: "question", text: question });
-                break;
-            }
         }
     } catch (error) {
         if (pendingCalls?.length)
@@ -242,6 +263,24 @@ export async function runTurn({ store, projectId, text, images = [], effort = "m
     return totals;
 }
 
+// If an attached photo shows the Panda measuring mat, rectify it and return a
+// note for the agent (null when there is no mat or no sandbox).
+async function matView(dir, rel, ctx, signal, push) {
+    if (!ctx.sandbox?.run) return null;
+    let info = null;
+    try {
+        const r = await ctx.sandbox.run(dir, `python -W ignore -m mat rectify --image '${rel}'`, { timeoutMs: 60000, signal, onOutput: null });
+        info = JSON.parse(r.output.trim().split("\n").reverse().find((l) => l.startsWith("{")) || "null");
+    } catch {}
+    if (!info?.ok) return null;
+    const note =
+        `It shows the measuring mat (${info.markers} of 4 corner markers, fit ${info.fit_error_mm} mm). A true-scale top view is at ${info.out}: ` +
+        `${info.px_per_mm} px/mm, origin at ${info.origin}, x right, y down. Measure the outline there and overlay it with compare.` +
+        (info.warnings?.length ? " " + info.warnings.join(" ") : "");
+    push({ id: uid(), kind: "tool", name: "rectify", label: "Measuring", detail: `found the measuring mat in ${rel}`, status: "done", output: note });
+    return note;
+}
+
 function summarizeArgs(name, args) {
     if (name === "write_file") return { path: args.path, content: String(args.content || "").slice(0, 20000) };
     if (name === "edit_file") return { path: args.path, edits: (args.edits || []).slice(0, 10) };
@@ -255,6 +294,7 @@ function phaseFor(name, args) {
     if (name === "web_search" || name.startsWith("browser_") || name === "download")
         return "I’ll look for reference images and dimensions to guide the design.";
     if (name === "skill") return "I’ll read the modeling guide for this kind of shape before building it.";
+    if (name === "rectify" || name === "compare") return "I’ll measure the photos at true scale and check the model against them.";
     if (name === "view_image") return "I’ll inspect the image for details that affect the shape and fit.";
     if (name === "write_file" || name === "edit_file") {
         if (String(args.path).endsWith("notes.md")) return "I’ll record the dimensions and plan how the parts fit together.";

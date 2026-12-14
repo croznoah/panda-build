@@ -159,11 +159,30 @@ export const TOOLS = [
               ),
           ]
         : []),
-    fn("ask_user", "Ask the user one concise question, or ask them to act in the Browser panel. Ends your turn.", { question: { type: "string" } }, ["question"]),
+    fn(
+        "rectify",
+        "Turn a photo into a true-scale, top-down image (default 10 px/mm) so you can measure it in mm and use it with compare. Without corners it finds the Panda measuring mat (printed sheet with four corner squares) in the photo. Otherwise give the four image-pixel corners (top-left, top-right, bottom-right, bottom-left) of a rectangle of known size lying in the plane you want to measure, such as a credit card (85.6 x 53.98 mm), a sheet of paper, or a ruler segment. Only things in that plane are true scale.",
+        {
+            image: { type: "string", description: "Workspace image path." },
+            corners: {
+                type: "array",
+                minItems: 4,
+                maxItems: 4,
+                items: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2 },
+                description: "Four [x, y] image pixels: top-left, top-right, bottom-right, bottom-left of the known rectangle.",
+            },
+            size_mm: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2, description: "Known rectangle [width, height] in mm (width = top edge)." },
+            px_per_mm: { type: "number", description: "Output resolution, default 10." },
+            mat_scale: { type: "number", description: "If the user says the mat's 100 mm check bar printed at another length, that length / 100." },
+        },
+        ["image"],
+    ),
 ];
 
 const clip = (text, head = 2500, tail = 9000) =>
     text.length > head + tail ? text.slice(0, head) + `\n... [${text.length - head - tail} chars omitted] ...\n` + text.slice(-tail) : text;
+
+const shellQuote = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
 
 async function cropImage(buffer, [x, y, w, h]) {
     const img = sharp(buffer);
@@ -239,14 +258,14 @@ export function describe(name, args) {
             return { label: "Reading skill", detail: args.name };
         case "compare":
             return { label: "Comparing", detail: `${args.view || ""} overlay on ${args.image || ""}${args.crop ? " (zoomed)" : ""}` };
-        case "ask_user":
-            return { label: "Question", detail: "" };
+        case "rectify":
+            return { label: "Measuring", detail: `true-scale view of ${args.image || ""}` };
         default:
             return { label: name, detail: "" };
     }
 }
 
-/** Execute one tool. Returns { text, images: [{buffer, caption}], ok, question }. */
+/** Execute one tool. Returns { text, images: [{buffer, caption}], ok }. */
 export async function runTool(name, args, ctx) {
     const { dir, browser, sandbox, signal } = ctx;
     switch (name) {
@@ -396,8 +415,39 @@ export async function runTool(name, args, ctx) {
             if (!k) return { text: `No skill named ${args.name}. Available: ${SKILLS.map((x) => x.name).join(", ")}`, ok: false };
             return { text: fs.readFileSync(k.file, "utf8").replace(/^---\n[\s\S]*?\n---\n/, ""), ok: true };
         }
-        case "ask_user":
-            return { text: "Asked the user.", ok: true, question: String(args.question || "") };
+        case "rectify": {
+            const rel = String(args.image || "");
+            const file = resolveIn(dir, rel);
+            if (!fs.existsSync(file)) return { text: `No such image: ${rel}`, ok: false };
+            const parts = ["python -W ignore -m mat rectify", "--image", shellQuote(path.relative(dir, file))];
+            if (args.corners?.length === 4) {
+                if (args.size_mm?.length !== 2) return { text: "corners need size_mm [width, height].", ok: false };
+                parts.push("--corners", ...args.corners.map((c) => `${Number(c[0])},${Number(c[1])}`), "--size", Number(args.size_mm[0]), Number(args.size_mm[1]));
+            }
+            if (args.px_per_mm) parts.push("--ppm", Math.min(40, Math.max(1, Number(args.px_per_mm))));
+            if (args.mat_scale) parts.push("--scale", Number(args.mat_scale));
+            const r = await sandbox.run(dir, parts.join(" "), { timeoutMs: 120000, signal, onOutput: ctx.onOutput });
+            const line = r.output.trim().split("\n").reverse().find((l) => l.startsWith("{"));
+            let info = null;
+            try {
+                info = JSON.parse(line);
+            } catch {}
+            if (!info?.ok) return { text: "Rectify failed: " + (info?.error || r.output.slice(-600)), ok: false };
+            const out = resolveIn(dir, info.out);
+            const meta = await sharp(out).metadata();
+            return {
+                text:
+                    `True-scale top view saved as ${info.out} (${meta.width} x ${meta.height} px, ${info.px_per_mm} px/mm, ${info.method}). ` +
+                    (info.origin_px?.some((v) => v)
+                        ? `Pixel (u, v) = ((u - ${info.origin_px[0]}) / ${info.px_per_mm}, (v - ${info.origin_px[1]}) / ${info.px_per_mm}) mm from ${info.origin}; x right, y down. `
+                        : `Pixel (u, v) = (u / ${info.px_per_mm}, v / ${info.px_per_mm}) mm from ${info.origin}; x right, y down. `) +
+                    (info.fit_error_mm != null ? `Marker fit ${info.fit_error_mm} mm. ` : "") +
+                    `Measure it with view_image (grid) or opencv, and overlay the model on it with compare (points: px from this image, at: model mm).` +
+                    (info.warnings?.length ? "\nNotes: " + info.warnings.join(" ") : ""),
+                images: [{ buffer: await forModel(fs.readFileSync(out), 1200), caption: `${info.out} (true scale, ${info.px_per_mm} px/mm)` }],
+                ok: true,
+            };
+        }
         default:
             return { text: `Unknown tool ${name}`, ok: false };
     }

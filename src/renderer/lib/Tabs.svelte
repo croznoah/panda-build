@@ -1,6 +1,7 @@
 <script>
     // Text-only page tabs: no track, just a pill that slides to the selected tab.
-    let { options, value = $bindable(), onchange = null } = $props();
+    // compact: tabs other than the selected one show only their icon.
+    let { options, value = $bindable(), onchange = null, compact = false } = $props();
     let buttons = $state([]);
     let thumb = $state({ x: 0, w: 0, ready: false });
 
@@ -11,6 +12,7 @@
     $effect(() => {
         value;
         options.length;
+        compact;
         requestAnimationFrame(measure);
     });
     $effect(() => {
@@ -29,13 +31,16 @@
             bind:this={buttons[i]}
             aria-selected={value === o.id}
             class:on={value === o.id}
+            class:iconic={compact && o.icon && value !== o.id}
+            title={compact && value !== o.id ? o.label : undefined}
+            aria-label={o.label}
             onclick={() => {
                 value = o.id;
                 onchange?.(o.id);
             }}
         >
             {#if o.icon}<o.icon size={15} />{/if}
-            <span>{o.label}</span>
+            {#if !(compact && o.icon && value !== o.id)}<span>{o.label}</span>{/if}
             {#if o.badge}<i class="badge"></i>{/if}
         </button>
     {/each}
@@ -76,6 +81,9 @@
         font-weight: 560;
         color: var(--muted);
         transition: color 0.2s var(--ease);
+    }
+    button.iconic {
+        padding: 0 11px;
     }
     button:hover,
     button.on {

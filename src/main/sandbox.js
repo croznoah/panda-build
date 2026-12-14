@@ -115,6 +115,68 @@ export class Sandbox {
         });
     }
 
+    /**
+     * A long-lived Python helper in the sandbox that answers one JSON request
+     * per line (see runtime/lib/pick.py). Keeps heavy imports and caches warm.
+     * Returns { request(obj) -> Promise<obj>, close() }.
+     */
+    worker(workspace, script) {
+        const child = spawn("/usr/bin/bwrap", [...this.args(workspace, false), "/opt/py/bin/python", "-u", `/opt/lib/${script}`], {
+            stdio: ["pipe", "pipe", "pipe"],
+        });
+        const waiting = new Map();
+        let buffer = "", errors = "", dead = false, seq = 0;
+        const fail = (message) => {
+            dead = true;
+            for (const done of waiting.values()) done({ error: message });
+            waiting.clear();
+        };
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk) => {
+            buffer += chunk;
+            let i;
+            while ((i = buffer.indexOf("\n")) >= 0) {
+                const line = buffer.slice(0, i);
+                buffer = buffer.slice(i + 1);
+                if (!line.trim()) continue;
+                let reply;
+                try {
+                    reply = JSON.parse(line);
+                } catch {
+                    continue; // stray print from a library
+                }
+                const done = waiting.get(reply.id);
+                waiting.delete(reply.id);
+                done?.(reply);
+            }
+        });
+        child.stderr.on("data", (d) => (errors = (errors + d).slice(-2000)));
+        child.on("close", () => fail(errors.trim().split("\n").at(-1) || "helper exited"));
+        child.on("error", (e) => fail(e.message));
+        child.stdin.on("error", () => {});
+        return {
+            get alive() {
+                return !dead;
+            },
+            request(obj, timeoutMs = 30000) {
+                if (dead) return Promise.resolve({ error: "helper exited" });
+                const id = ++seq;
+                return new Promise((resolve) => {
+                    const timer = setTimeout(() => {
+                        waiting.delete(id);
+                        resolve({ error: "timed out" });
+                    }, timeoutMs);
+                    waiting.set(id, (v) => (clearTimeout(timer), resolve(v)));
+                    child.stdin.write(JSON.stringify({ ...obj, id }) + "\n");
+                });
+            },
+            close() {
+                dead = true;
+                child.kill("SIGKILL");
+            },
+        };
+    }
+
     killAll() {
         for (const child of this.running) child.kill("SIGKILL");
     }

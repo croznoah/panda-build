@@ -35,6 +35,12 @@ contextBridge.exposeInMainWorld("panda", {
         binary: (id, rel) => ipcRenderer.invoke("files:binary", id, rel),
         exportAll: (id, kind) => ipcRenderer.invoke("files:export", id, kind),
     },
+    params: {
+        get: (id) => ipcRenderer.invoke("params:get", id),
+        set: (id, changes) => ipcRenderer.invoke("params:set", id, changes),
+    },
+    pick: (id, request) => ipcRenderer.invoke("pick:query", id, request),
+    saveMat: (paper) => ipcRenderer.invoke("mat:save", paper),
     agent: {
         send: (payload) => ipcRenderer.invoke("agent:send", payload),
         stop: (id) => ipcRenderer.invoke("agent:stop", id),

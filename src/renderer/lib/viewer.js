@@ -1,6 +1,7 @@
 // three.js viewer for the Model panel, plus an offscreen renderer that draws
 // labeled view sheets for the agent. Z is up, units are mm, as in build123d.
 import * as THREE from "three";
+import { pickColorFor, pickInk } from "./pick-color.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
@@ -165,6 +166,76 @@ const DIRS = {
     bottom: [0, 0, -1],
 };
 
+// Edges of a triangle set that belong to one triangle only: the face's outline.
+function boundarySegments(tris) {
+    const key = (p) => p.map((v) => Math.round(v * 1000)).join(",");
+    const count = new Map();
+    for (let i = 0; i + 2 < tris.length; i += 3) {
+        for (const [p, q] of [[tris[i], tris[i + 1]], [tris[i + 1], tris[i + 2]], [tris[i + 2], tris[i]]]) {
+            const kp = key(p), kq = key(q);
+            const k = kp < kq ? kp + "|" + kq : kq + "|" + kp;
+            const e = count.get(k);
+            if (e) e.n++;
+            else count.set(k, { n: 1, p, q });
+        }
+    }
+    return [...count.values()].filter((e) => e.n === 1).map((e) => [e.p, e.q]);
+}
+
+// Thick lines as one instanced mesh of cylinders, one per segment.
+function segmentTubes(segments, radius, material) {
+    const geo = new THREE.CylinderGeometry(radius, radius, 1, 6, 1, true);
+    const mesh = new THREE.InstancedMesh(geo, material, segments.length);
+    const m = new THREE.Matrix4(), up = new THREE.Vector3(0, 1, 0), quat = new THREE.Quaternion();
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), dir = new THREE.Vector3(), mid = new THREE.Vector3();
+    segments.forEach(([p, q], i) => {
+        a.set(...p);
+        b.set(...q);
+        dir.subVectors(b, a);
+        const len = dir.length() || 1e-6;
+        quat.setFromUnitVectors(up, dir.normalize());
+        m.compose(mid.addVectors(a, b).multiplyScalar(0.5), quat, new THREE.Vector3(1, len, 1));
+        mesh.setMatrixAt(i, m);
+    });
+    mesh.frustumCulled = false;
+    return mesh;
+}
+
+// The overlay for one picked face (triangles) or edge (polyline), in the
+// part's own coordinates, coloured to contrast with the part. A face gets a
+// strong fill plus a solid outline; an edge gets a tube with a dark or light
+// rim. Returns a group with matrixAutoUpdate off, or null.
+function highlightMesh(highlight, tube, { color = "#1f6bff", opacity = 0.72 } = {}) {
+    const rim = pickInk(color);
+    const group = new THREE.Group();
+    if (highlight?.triangles?.length) {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.Float32BufferAttribute(highlight.triangles.flat(), 3));
+        group.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+            color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false,
+            polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+        })));
+        const outline = boundarySegments(highlight.triangles);
+        if (outline.length) {
+            group.add(segmentTubes(outline, tube * 0.7, new THREE.MeshBasicMaterial({ color })));
+            // A wider back-face copy draws a dark or light rim, so a pick
+            // nested inside another (a hole in a picked face) stays separate.
+            group.add(segmentTubes(outline, tube * 1.15, new THREE.MeshBasicMaterial({ color: rim, side: THREE.BackSide })));
+        }
+    } else if (highlight?.polyline?.length > 1) {
+        const curve = new THREE.CatmullRomCurve3(highlight.polyline.map((p) => new THREE.Vector3(...p)), false, "centripetal");
+        const steps = Math.min(200, highlight.polyline.length * 2);
+        group.add(new THREE.Mesh(new THREE.TubeGeometry(curve, steps, tube, 8, false), new THREE.MeshBasicMaterial({ color })));
+        // A slightly wider back-face tube draws a rim around it.
+        group.add(new THREE.Mesh(new THREE.TubeGeometry(curve, steps, tube * 1.6, 8, false), new THREE.MeshBasicMaterial({ color: rim, side: THREE.BackSide })));
+    }
+    if (!group.children.length) return null;
+    group.traverse((o) => (o.renderOrder = 5));
+    group.matrixAutoUpdate = false;
+    group.userData.color = color;
+    return group;
+}
+
 /** Interactive viewer bound to a container element. */
 export class Viewer {
     constructor(container, { dark = true, canvas = { w: 220, d: 220, h: 250 } } = {}) {
@@ -253,6 +324,7 @@ export class Viewer {
         this.hadParts = !box.isEmpty();
         if (first || this.autoFrame || (this.hadParts && !hadParts)) this.frameAll(box, DIRS.iso, { animate: !first });
         this.autoFrame = false;
+        if (this.highlights?.length) this.setHighlights(this.highlights);
     }
 
     startMorph(old, from, oldBed) {
@@ -399,6 +471,132 @@ export class Viewer {
         return renderThumb([{ geometry: part.geometry, color }], {
             size: 128, margin: 0.05, renderer: this.previewRenderer, edges: false,
         });
+    }
+
+    /**
+     * Pick mode: a click (not an orbit drag) on a part calls onPick with the
+     * part name, the hit point in the part's own (model) coordinates, a
+     * tolerance in mm of about 8 screen pixels at that depth, and shift.
+     */
+    setPicking(on, onPick) {
+        const el = this.renderer.domElement;
+        if (this.pickHandlers) {
+            el.removeEventListener("pointerdown", this.pickHandlers.down);
+            el.removeEventListener("pointerup", this.pickHandlers.up);
+            this.pickHandlers = null;
+        }
+        this.controls.cursorStyle = on ? "crosshair" : "grab";
+        el.style.cursor = on ? "crosshair" : "";
+        if (!on) return;
+        let start = null;
+        const down = (e) => (start = e.button === 0 ? { x: e.clientX, y: e.clientY } : null);
+        const up = (e) => {
+            if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5 || !this.group) return;
+            start = null;
+            const rect = el.getBoundingClientRect();
+            const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+            const ray = new THREE.Raycaster();
+            ray.setFromCamera(ndc, this.camera);
+            const meshes = this.group.children.filter((o) => o.isMesh && o.visible && o.material.side !== THREE.BackSide);
+            const hit = ray.intersectObjects(meshes, false)[0];
+            if (!hit) return;
+            const local = hit.object.worldToLocal(hit.point.clone());
+            const dist = hit.distance;
+            const perPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / rect.height;
+            onPick({ part: hit.object.name, point: [local.x, local.y, local.z], tol: Math.max(0.15, perPx * 8), shift: e.shiftKey || e.ctrlKey || e.metaKey });
+        };
+        el.addEventListener("pointerdown", down);
+        el.addEventListener("pointerup", up);
+        this.pickHandlers = { down, up };
+    }
+
+    /** Draw picked faces (triangles) and edges (polylines) over their parts. */
+    setHighlights(items = []) {
+        this.highlights = items;
+        if (this.highlightGroup) {
+            this.scene.remove(this.highlightGroup);
+            this.highlightGroup.traverse((o) => (o.geometry?.dispose(), o.material?.dispose()));
+        }
+        this.highlightGroup = null;
+        if (!items.length || !this.group) return;
+        const group = new THREE.Group();
+        const box = new THREE.Box3().setFromObject(this.group);
+        const tube = Math.max(0.15, box.getSize(new THREE.Vector3()).length() / 320);
+        for (const item of items) {
+            const host = this.group.children.find((o) => o.isMesh && o.name === item.part);
+            const obj = host && highlightMesh(item.highlight, tube, { color: item.color || this.pickColor(item.part) });
+            if (!obj) continue;
+            host.updateMatrixWorld();
+            obj.matrix.copy(host.matrixWorld);
+            group.add(obj);
+        }
+        this.highlightGroup = group;
+        this.scene.add(group);
+    }
+
+    /**
+     * A small transparent picture of one pick: its part seen from the current
+     * view direction, framed on the picked feature with the part around it,
+     * the feature in the highlight colour. Returns a PNG data URL.
+     */
+    /** The highlight colour for the nth pick on this part. */
+    pickColor(partName, n = 0) {
+        const host = this.group?.children.find((o) => o.isMesh && o.name === partName);
+        return pickColorFor(host ? "#" + host.material.color.getHexString() : null, n);
+    }
+
+    pickThumb(item, size = 192) {
+        const host = this.group?.children.find((o) => o.isMesh && o.name === item.part);
+        if (!host) return null;
+        this.previewRenderer ??= new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        const r = this.previewRenderer;
+        r.setPixelRatio(1);
+        r.setSize(size, size);
+        r.setClearColor(0x000000, 0);
+        host.updateMatrixWorld();
+        const scene = new THREE.Scene();
+        lights(scene);
+        const mesh = new THREE.Mesh(host.geometry, new THREE.MeshStandardMaterial({
+            color: host.material.color.clone(), roughness: 0.55, metalness: 0.05,
+            polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+        }));
+        mesh.matrixAutoUpdate = false;
+        mesh.matrix.copy(host.matrixWorld);
+        scene.add(mesh);
+        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(host.geometry, 28), new THREE.LineBasicMaterial({ color: "#1a1410", transparent: true, opacity: 0.35 }));
+        edges.matrixAutoUpdate = false;
+        edges.matrix.copy(host.matrixWorld);
+        scene.add(edges);
+        const partBox = new THREE.Box3().setFromObject(mesh);
+        const partCenter = partBox.getCenter(new THREE.Vector3());
+        const partRadius = Math.max(1, partBox.getSize(new THREE.Vector3()).length() / 2);
+        const glow = highlightMesh(item.highlight, Math.max(0.2, partRadius / 70), { color: item.color || this.pickColor(item.part), opacity: 0.8 });
+        let center = partCenter, radius = partRadius;
+        if (glow) {
+            glow.matrix.copy(host.matrixWorld);
+            scene.add(glow);
+            glow.updateMatrixWorld(true);
+            glow.traverse((o) => o.isInstancedMesh && o.computeBoundingBox());
+            const fb = new THREE.Box3().setFromObject(glow);
+            const fc = fb.getCenter(new THREE.Vector3());
+            const fr = Math.max(0.5, fb.getSize(new THREE.Vector3()).length() / 2);
+            // Zoom toward a small feature, but keep enough of the part to read where it is.
+            radius = Math.min(partRadius, Math.max(fr * 2.2, partRadius * 0.32));
+            center = fc.clone().lerp(partCenter, Math.min(1, radius / partRadius) ** 2);
+        }
+        const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+        const cam = new THREE.OrthographicCamera(-radius * 1.08, radius * 1.08, radius * 1.08, -radius * 1.08, 0.1, partRadius * 40 + radius * 10);
+        cam.up.copy(this.camera.up);
+        cam.position.copy(center).addScaledVector(dir, partRadius * 10 + radius * 4);
+        cam.lookAt(center);
+        cam.updateProjectionMatrix();
+        r.render(scene, cam);
+        const url = r.domElement.toDataURL("image/png");
+        mesh.material.dispose();
+        edges.geometry.dispose();
+        edges.material.dispose();
+        glow?.traverse((o) => (o.geometry?.dispose(), o.material?.dispose()));
+        return url;
     }
 
     snapshot() {

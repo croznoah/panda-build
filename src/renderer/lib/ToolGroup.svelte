@@ -1,7 +1,7 @@
 <script>
     import {
         Globe, Search, MousePointerClick, Download, Eye, SquareTerminal, FilePen, FileText, Box,
-        MessageCircleQuestion, LoaderCircle, BookOpen, ScanSearch, ChevronRight, ShieldCheck, Activity, MessageSquareText, CircleAlert,
+        MessageCircleQuestion, LoaderCircle, BookOpen, ScanSearch, Ruler, ChevronRight, ShieldCheck, Activity, MessageSquareText, CircleAlert,
     } from "@lucide/svelte";
     import { slide } from "svelte/transition";
     import { cubicOut } from "svelte/easing";
@@ -25,17 +25,18 @@
         read_file: [FileText, "Read"],
         render: [Box, "Rendered"],
         compare: [ScanSearch, "Compared"],
+        rectify: [Ruler, "Measured"],
         skill: [BookOpen, "Read skill"],
-        ask_user: [MessageCircleQuestion, "Asked a question"],
+        ask_user: [MessageCircleQuestion, "Asked a question"], // saved conversations from before ask_user was removed
         review: [ShieldCheck, "Design review"], // saved conversations from before the reviewer was removed
     };
     const plurals = {
         web_search: "searches", browser_open: "pages opened", browser_read: "page reads",
         browser_action: "browser actions", download: "downloads", view_image: "image checks",
-        bash: "commands", render: "renders", compare: "comparisons", write_file: "file writes", edit_file: "edits", read_file: "file reads", skill: "skills",
+        bash: "commands", render: "renders", compare: "comparisons", rectify: "measurements", write_file: "file writes", edit_file: "edits", read_file: "file reads", skill: "skills",
     };
     const categories = [
-        ["Research", Globe, ["web_search", "browser_open", "browser_read", "browser_action", "download", "view_image"]],
+        ["Research", Globe, ["web_search", "browser_open", "browser_read", "browser_action", "download", "view_image", "rectify"]],
         ["Files", FilePen, ["write_file", "read_file", "edit_file", "skill"]],
         ["Terminal", SquareTerminal, ["bash"]],
         ["Renders", Box, ["render", "compare"]],

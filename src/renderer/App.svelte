@@ -6,7 +6,7 @@
     import Settings from "./lib/Settings.svelte";
     import Lightbox from "./lib/Lightbox.svelte";
     import { startRenderService, makeThumb } from "./lib/render-service.js";
-    import { ui, transition } from "./lib/ui.svelte.js";
+    import { ui, transition, clearPicks } from "./lib/ui.svelte.js";
 
     let info = $state(null);
     let projects = $state([]);
@@ -107,12 +107,17 @@
         let id = projectId;
         if (!id) id = await create();
         // Plain values only: Svelte state proxies cannot cross IPC.
-        const r = await window.panda.agent.send({ projectId: id, text: String(text), images: Array.from(images || [], String) });
+        const selections = ui.picks.projectId === id
+            ? ui.picks.items.map((p) => ({ label: p.label, partLabel: p.partLabel || "", description: p.description, point: p.point ? [...p.point] : null, thumb: p.thumb || null, color: p.color || null }))
+            : [];
+        const r = await window.panda.agent.send({ projectId: id, text: String(text), images: Array.from(images || [], String), selections });
         if (r?.error) {
             notify(r.error);
             if (/API key/.test(r.error)) ui.settings = true;
             return false;
         }
+        if (selections.length) clearPicks();
+        ui.picking = false;
         return true;
     }
 

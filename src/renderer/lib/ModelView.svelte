@@ -1,13 +1,13 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { Eye, EyeOff, Layers } from "@lucide/svelte";
+    import { Eye, EyeOff, Layers, LoaderCircle, X } from "@lucide/svelte";
     import { Viewer, printMove, placement } from "./viewer.js";
     import { loadParts } from "./render-service.js";
     import { applyTheme } from "./theme-color.js";
     import { partLabel } from "./part-label.js";
     import ViewCube from "./ViewCube.svelte";
     import Segmented from "./Segmented.svelte";
-    import { ui } from "./ui.svelte.js";
+    import { ui, addPick, clearPicks } from "./ui.svelte.js";
 
     let { projectId, version, active, root = "", canvas = { w: 220, d: 220, h: 250 }, theme } = $props();
     let host;
@@ -20,6 +20,65 @@
     let loaded = $state(false);
     let loadedFor = "";
     let seq = 0;
+    let pickBusy = $state(false);
+    let pickNote = $state("");
+
+    // Picking: click a face or edge to point the agent at it.
+    const canPick = $derived(!root);
+    const myPicks = $derived(ui.picks.projectId === projectId ? ui.picks.items : []);
+    $effect(() => {
+        const show = layout === "assembled" && !root ? myPicks : [];
+        viewer?.setHighlights(show);
+    });
+    $effect(() => {
+        const on = ui.picking && active && canPick && layout === "assembled";
+        viewer?.setPicking(on, onPick);
+    });
+    // A rebuilt model makes old picks point at geometry that may be gone.
+    let pickedVersion = untrack(() => version);
+    $effect(() => {
+        if (version === pickedVersion) return;
+        pickedVersion = version;
+        if (untrack(() => myPicks.length)) clearPicks();
+    });
+    $effect(() => {
+        if (!ui.picking) return;
+        const key = (e) => e.key === "Escape" && !ui.menu && !ui.lightbox && (ui.picking = false);
+        addEventListener("keydown", key);
+        return () => removeEventListener("keydown", key);
+    });
+
+    // Selecting starts from the composer; switch to the assembled view and
+    // start the picker so the first click answers quickly.
+    $effect(() => {
+        if (!ui.picking || !active || !canPick) return;
+        untrack(() => {
+            pickNote = "";
+            layout = "assembled";
+            window.panda.pick(projectId, { warm: true, parts: parts.map((p) => p.name) });
+        });
+    });
+    $effect(() => {
+        if (!parts.length && ui.picking && loaded) ui.picking = false;
+    });
+
+    async function onPick({ part, point, tol, shift }) {
+        if (pickBusy) return;
+        pickBusy = true;
+        pickNote = "";
+        const id = projectId;
+        const r = await window.panda.pick(id, { part, point, tol });
+        pickBusy = false;
+        if (id !== projectId) return;
+        if (r?.error) {
+            pickNote = /no STEP export/.test(r.error) ? "This part has no STEP export to pick from." : "Could not identify that spot. Try again.";
+            return;
+        }
+        // Each further pick on the same part gets the next contrasting colour.
+        const color = viewer.pickColor(part, shift ? myPicks.filter((p) => p.part === part).length : 0);
+        const thumb = viewer.pickThumb({ part, highlight: r.highlight, color });
+        addPick(id, { part, point, kind: r.kind, label: r.label, partLabel: partLabel(parts.find((p) => p.name === part) || { name: part, info: {} }), description: r.description, highlight: r.highlight, thumb, color }, shift);
+    }
 
     onMount(() => {
         viewer = new Viewer(host, { dark: ui.dark, canvas: { ...canvas } });
@@ -58,6 +117,7 @@
             viewer.autoFrame = true;
         }
         viewer.show(parts, { hidden, edges, from });
+        if (!root) ui.shown = { projectId, parts: parts.length };
         // The outgoing meshes stay on screen while they animate away.
         setTimeout(() => old.forEach((p) => p.geometry?.dispose?.()), from ? 900 : 0);
         loading = false;
@@ -137,6 +197,15 @@
                 <ViewCube {viewer} />
             </div>
         </div>
+
+        {#if ui.picking && canPick}
+            <div class="pick-hint" role="status">
+                {#if pickBusy}<LoaderCircle size={13} class="spin" /> Identifying…
+                {:else if pickNote}{pickNote}
+                {:else}{`Click a face or edge to select it · Shift-click to add more${myPicks.length ? ` · ${myPicks.length} selected` : ""}`}{/if}
+                <button class="done" onclick={() => (ui.picking = false)} title="Stop selecting (Esc)">Done</button>
+            </div>
+        {/if}
 
         <div class="parts">
             <div class="parts-head"><Layers size={13} /> {printed} part{printed === 1 ? "" : "s"}{refs ? ` · ${refs} reference` : ""}</div>
@@ -271,6 +340,35 @@
     .pill.on i::after {
         transform: translateX(10px);
         background: var(--on-accent);
+    }
+    .pick-hint {
+        position: absolute;
+        left: 50%;
+        top: 62px;
+        transform: translateX(-50%);
+        height: 30px;
+        padding: 0 14px;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        border-radius: 999px;
+        background: var(--raised);
+        backdrop-filter: blur(12px);
+        border: 1px solid var(--line);
+        box-shadow: var(--shadow-sm);
+        color: var(--text-2);
+        font-size: 12.5px;
+        white-space: nowrap;
+        animation: rise 0.3s var(--ease);
+    }
+    .pick-hint .done {
+        margin: 0 -8px 0 4px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: var(--accent);
+        color: var(--on-accent);
+        font-size: 12px;
+        font-weight: 560;
     }
     .parts {
         position: absolute;

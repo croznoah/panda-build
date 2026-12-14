@@ -247,7 +247,7 @@
                             {:else}
                                 <div class="text">
                                     <strong title={p.title}>{p.title}</strong>
-                                    <small>Edited {ago(p.updated)}{p.cost ? ` · $${p.cost.toFixed(2)}` : ""}</small>
+                                    <small>Edited {ago(p.updated)}</small>
                                 </div>
                                 <button class="ghost more" title="More" onclick={(e) => openMenu(e, p)}><MoreHorizontal size={17} /></button>
                             {/if}
@@ -275,7 +275,7 @@
                                 {@render renameInput(p)}
                             {:else}
                                 <strong>{p.title}</strong>
-                                <small>Edited {ago(p.updated)}{p.cost ? ` · $${p.cost.toFixed(2)}` : ""}</small>
+                                <small>Edited {ago(p.updated)}</small>
                             {/if}
                         </span>
                         {#if running[p.id]}<span class="working inline"><LoaderCircle size={12} class="spin" /> Working</span>{/if}

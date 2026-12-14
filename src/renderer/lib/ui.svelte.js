@@ -1,6 +1,24 @@
 // Shared UI state. Overlays hide the native browser view, which would
 // otherwise draw over them.
-export const ui = $state({ models: [], model: "", efforts: [], effort: "medium", settings: false, lightbox: null, dragging: false, menu: false, theme: localStorage.getItem("theme") || "system", dark: false });
+export const ui = $state({ models: [], model: "", efforts: [], effort: "medium", settings: false, lightbox: null, dragging: false, menu: false, theme: localStorage.getItem("theme") || "system", dark: false, picks: { projectId: null, items: [] }, picking: false, shown: { projectId: null, parts: 0 } });
+
+/** Faces and edges the user picked on the model, sent with their next message. */
+export function addPick(projectId, item, append) {
+    if (ui.picks.projectId !== projectId) ui.picks = { projectId, items: [] };
+    const same = ui.picks.items.findIndex((p) => p.description === item.description);
+    if (same >= 0) {
+        // Clicking the same feature again deselects it.
+        ui.picks.items = ui.picks.items.filter((_, i) => i !== same);
+        return;
+    }
+    ui.picks.items = append ? [...ui.picks.items, item].slice(-12) : [item];
+}
+export function removePick(index) {
+    ui.picks.items = ui.picks.items.filter((_, i) => i !== index);
+}
+export function clearPicks() {
+    ui.picks = { projectId: ui.picks.projectId, items: [] };
+}
 
 export const overlayOpen = () => ui.settings || !!ui.lightbox || ui.menu;
 

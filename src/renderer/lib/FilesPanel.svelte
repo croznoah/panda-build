@@ -1,6 +1,9 @@
 <script>
     import { Folder, FileText, FileImage, FileCode, File, FolderOpen } from "@lucide/svelte";
     import Segmented from "./Segmented.svelte";
+    import PdfIcon from "./PdfIcon.svelte";
+    // pdf.js is large; load it the first time a PDF is opened.
+    const pdfView = () => import("./PdfView.svelte");
     import { md } from "./markdown.js";
     import { loadImage } from "./ProjectImage.svelte";
     import { ui } from "./ui.svelte.js";
@@ -62,7 +65,7 @@
         preview = null;
     });
 
-    const icon = (f) => (f.dir ? Folder : /\.(png|jpe?g|webp)$/i.test(f.path) ? FileImage : /\.(py|js|json|md|txt)$/i.test(f.path) ? FileCode : /\.(stl|step)$/i.test(f.path) ? File : FileText);
+    const icon = (f) => (f.dir ? Folder : /\.pdf$/i.test(f.path) ? PdfIcon : /\.(png|jpe?g|webp)$/i.test(f.path) ? FileImage : /\.(py|js|json|md|txt)$/i.test(f.path) ? FileCode : /\.(stl|step)$/i.test(f.path) ? File : FileText);
     const size = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : n > 1e3 ? Math.round(n / 1e3) + " KB" : n + " B");
 </script>
 
@@ -96,13 +99,17 @@
             <div class="format"><Segmented size="sm" options={modes} bind:value={mode} /></div>
         {/if}
         {#key selected}
-            <div class="document">
+            <div class="document" class:full={preview?.kind === "pdf"}>
                 {#if markdown && mode === "rendered"}
                     {#await html then content}
                         <article class="md">{@html content}</article>
                     {/await}
                 {:else if preview?.kind === "text"}
                     <pre class="selectable">{#each preview.text.split("\n") as line, i}<span class="ln">{i + 1}</span>{line}{"\n"}{/each}</pre>
+                {:else if preview?.kind === "pdf"}
+                    {#await pdfView() then { default: PdfView }}
+                        <PdfView {projectId} path={selected} {version} />
+                    {/await}
                 {:else if preview?.kind === "image"}
                     <button class="img" onclick={() => (ui.lightbox = preview.data)}><img src={preview.data} alt={selected} /></button>
                 {:else if !selected}
@@ -197,6 +204,11 @@
     .document {
         flex: 1;
         overflow: auto;
+    }
+    .document.full {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
     }
     article {
         max-width: 820px;

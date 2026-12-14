@@ -1,9 +1,13 @@
 <script>
-    import { ArrowUp, Square, Plus, X } from "@lucide/svelte";
+    import { pickInk } from "./pick-color.js";
+    import { ArrowUp, Square, Plus, X, MousePointer2, Ruler } from "@lucide/svelte";
     import ModelPicker from "./ModelPicker.svelte";
-    import { ui } from "./ui.svelte.js";
+    import { ui, removePick } from "./ui.svelte.js";
 
-    let { onsend, onstop = null, running = false, placeholder = "Describe a part or paste a product link…", autofocus = false, large = false, draft = $bindable(null) } = $props();
+    let { onsend, onstop = null, running = false, placeholder = "Describe a part or paste a product link…", autofocus = false, large = false, draft = $bindable(null), projectId = null, floating = false } = $props();
+    const picks = $derived(projectId && ui.picks.projectId === projectId ? ui.picks.items : []);
+    // Selecting on the model is offered only when this design has one.
+    const canSelect = $derived(!!projectId && ui.shown.projectId === projectId && ui.shown.parts > 0);
     let text = $state("");
     let images = $state([]);
     let shared = $state(null); // a page shared from the user's Chrome
@@ -62,6 +66,7 @@
 <div
     class="composer"
     class:large
+    class:floating
     class:drag={dragOver}
     role="group"
     ondragover={(e) => {
@@ -83,7 +88,23 @@
         </div>
     {/if}
     {#if images.length}
+        <div class="mat-tip">
+            <Ruler size={13} />
+            <span>For true size, photograph the part from above on the measuring mat:</span>
+            <button onclick={() => window.panda.saveMat("a4")}>A4</button>
+            <button onclick={() => window.panda.saveMat("letter")}>Letter</button>
+        </div>
+    {/if}
+    {#if picks.length || images.length}
         <div class="thumbs">
+            {#each picks as p, i (p.description)}
+                <div class="thumb pick" title={p.description} style:--pick={p.color || "#1f6bff"} style:--pick-ink={pickInk(p.color || "#1f6bff")}>
+                    {#if p.thumb}<img src={p.thumb} alt="" draggable="false" />{/if}
+                    <span class="badge"><MousePointer2 size={10} strokeWidth={2.4} /></span>
+                    <span class="caption">{p.label}</span>
+                    <button title="Remove selection" aria-label="Remove selection: {p.label}" onclick={() => removePick(i)}><X size={12} /></button>
+                </div>
+            {/each}
             {#each images as src, i (i + src.slice(-24))}
                 <div class="thumb">
                     <img {src} alt="Attachment {i + 1}" />
@@ -124,9 +145,21 @@
                 e.currentTarget.value = "";
             }}
         />
-        <button class="attach" title="Attach images" aria-label="Attach images" onclick={() => fileInput.click()}>
+        <button class="attach" class:solo={!canSelect} title="Attach images" aria-label="Attach images" onclick={() => fileInput.click()}>
             <Plus size={22} strokeWidth={1.8} />
         </button>
+        {#if canSelect}
+            <button
+                class="select"
+                class:active={ui.picking}
+                aria-pressed={ui.picking}
+                title={ui.picking ? "Stop selecting (Esc)" : "Select a face or edge on the model"}
+                aria-label="Select on the model"
+                onclick={() => (ui.picking = !ui.picking)}
+            >
+                <MousePointer2 size={18} strokeWidth={1.9} />
+            </button>
+        {/if}
         {#if ui.efforts.length}
             <ModelPicker />
         {/if}
@@ -146,6 +179,15 @@
         padding: 10px 8px 8px;
         box-shadow: 0 2px 8px rgb(0 0 0 / 0.04), 0 4px 24px rgb(0 0 0 / 0.035);
         transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease);
+    }
+    /* Its own card in the editor sidebar, matching the panel above it. */
+    .composer.floating {
+        flex: none;
+        border-radius: 20px;
+        background: var(--bg);
+        border-color: var(--line);
+        box-shadow: none;
+        padding: 12px 10px 10px;
     }
     .composer:focus-within {
         border-color: var(--line-2);
@@ -184,7 +226,7 @@
         gap: 8px;
         margin-top: 12px;
     }
-    .attach, .send {
+    .attach, .send, .select {
         flex-shrink: 0;
         display: grid;
         place-items: center;
@@ -193,8 +235,21 @@
         border-radius: 50%;
         transition: background 0.2s var(--ease), transform 0.25s var(--spring);
     }
-    .attach {
+    .attach.solo, .select {
         margin-right: auto;
+    }
+    .select {
+        color: var(--text);
+        animation: pop 0.3s var(--spring);
+    }
+    .select:hover {
+        background: var(--bg-3);
+    }
+    .select.active {
+        background: var(--accent);
+        color: var(--on-accent);
+    }
+    .attach {
         color: var(--text);
     }
     .attach:hover {
@@ -243,6 +298,24 @@
         text-overflow: ellipsis;
         flex: 1;
     }
+    .mat-tip {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 2px 8px 6px;
+        font-size: 12px;
+        color: var(--muted);
+    }
+    .mat-tip button {
+        padding: 1px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--line-2);
+        font-size: 11.5px;
+        font-weight: 560;
+        color: var(--text-2);
+    }
+    .mat-tip button:hover { background: var(--bg-2); color: var(--text); }
     .thumbs {
         display: flex;
         gap: 8px;
@@ -263,6 +336,45 @@
         width: 100%;
         height: 100%;
         object-fit: cover;
+    }
+    .thumb.pick {
+        width: 76px;
+        height: 76px;
+        background: var(--bg-2);
+        border: 1.5px solid var(--pick);
+    }
+    .thumb.pick img {
+        object-fit: contain;
+        padding: 2px 2px 14px;
+    }
+    .thumb .badge {
+        position: absolute;
+        top: 4px;
+        left: 4px;
+        display: grid;
+        place-items: center;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: var(--pick);
+        color: var(--pick-ink);
+        box-shadow: 0 0 0 1.5px var(--surface);
+    }
+    .thumb .caption {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        padding: 2px 5px 3px;
+        font-size: 10px;
+        font-weight: 600;
+        line-height: 1.2;
+        text-align: center;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: var(--text);
+        background: color-mix(in srgb, var(--surface) 88%, transparent);
     }
     .thumb button {
         position: absolute;

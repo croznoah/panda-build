@@ -8,6 +8,7 @@ import { Sandbox } from "./sandbox.js";
 import { AgentBrowser } from "./agent-browser.js";
 import { createAdblock } from "./adblock.js";
 import { runTurn } from "./agent.js";
+import { parseParams, applyParams } from "./params.js";
 import { EFFORTS, MODELS, validModel } from "./llm.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -58,6 +59,9 @@ const apiKey = () => loadSettings().apiKey || process.env.OPENROUTER_API_KEY || 
 let win, view, browser, store, sandbox, adblock;
 let adsBlocked = 0; // requests blocked on the current page
 const runs = new Map(); // projectId -> AbortController
+const pickers = new Map(); // projectId -> sandboxed face/edge picker (runtime/lib/pick.py)
+const paramQueue = new Map(); // projectId -> promise of the running parameter rebuild
+const userEdits = new Map(); // projectId -> Map(name -> { from, to }) of parameter edits the agent has not seen
 const watchers = new Map();
 let browserBounds = { x: 0, y: 0, width: 0, height: 0 };
 let browserVisible = false;
@@ -168,6 +172,65 @@ function sendBlockedSoon() {
         blockedTimer = null;
         send("browser:state", browserState());
     }, 300);
+}
+
+// Write new parameter values into model.py and re-run it. A failed run puts
+// the old file back so the model never stays broken.
+async function rebuildWithParams(id, changes) {
+    if (runs.has(id)) return { error: "Panda is working on this design. Try again when it finishes." };
+    const dir = store.dir(id);
+    const file = path.join(dir, "model.py");
+    let before;
+    try {
+        before = fs.readFileSync(file, "utf8");
+    } catch {
+        return { error: "This design has no model.py yet." };
+    }
+    const old = new Map(parseParams(before).map((p) => [p.name, p.text]));
+    let after;
+    try {
+        after = applyParams(before, changes);
+    } catch (error) {
+        return { error: error.message };
+    }
+    if (after === before) return { ok: true, params: parseParams(before) };
+    fs.writeFileSync(file, after);
+    const r = await sandbox.run(dir, "python model.py", { timeoutMs: 180000, onOutput: (data) => send("terminal:data", { projectId: id, data }) });
+    const tail = r.output.trim().split("\n").slice(-12).join("\n");
+    if (r.code !== 0 || r.timedOut) {
+        // The failed run may have cleared out/ before it broke: rebuild the old model.
+        fs.writeFileSync(file, before);
+        await sandbox.run(dir, "python model.py", { timeoutMs: 180000, onOutput: (data) => send("terminal:data", { projectId: id, data }) });
+        return { error: r.timedOut ? "The model took too long to rebuild." : "The model failed with these values, so they were put back.", output: tail };
+    }
+    const now = parseParams(after);
+    const edits = userEdits.get(id) || new Map();
+    for (const p of now) {
+        if (!(p.name in changes)) continue;
+        const from = edits.get(p.name)?.from ?? old.get(p.name);
+        if (from === p.text) edits.delete(p.name);
+        else edits.set(p.name, { from, to: p.text });
+    }
+    userEdits.set(id, edits);
+    return { ok: true, params: now, output: r.output.split("\n").filter((l) => l.startsWith("[")).slice(-12).join("\n") };
+}
+
+// Extra context for the agent's next turn: what the user pointed at and the
+// parameters they changed themselves.
+function turnContext(id, selections) {
+    const lines = [];
+    const edits = userEdits.get(id);
+    if (edits?.size) {
+        lines.push("The user changed these parameters in model.py with the Parameters tab (already rebuilt, keep them unless asked):");
+        for (const [name, e] of edits) lines.push(`- ${name}: ${e.from} -> ${e.to}`);
+        userEdits.delete(id);
+    }
+    const picked = (selections || []).filter((s) => s?.description).slice(0, 12);
+    if (picked.length) {
+        lines.push("The user selected these on the model (\"this\", \"here\" and \"these\" in the message refer to them). Coordinates are model.py coordinates in mm:");
+        for (const s of picked) lines.push(`- ${String(s.description).slice(0, 400)}${s.point ? ` (clicked at ${s.point.map((v) => Number(v).toFixed(1)).join(", ")})` : ""}`);
+    }
+    return lines.join("\n");
 }
 
 // Watch a project's out/ folder so the viewer updates when the model is rebuilt.
@@ -354,6 +417,8 @@ function registerIpc() {
         if (terminal?.projectId === id) closeTerminal();
         watchers.get(id)?.close();
         watchers.delete(id);
+        pickers.get(id)?.close();
+        pickers.delete(id);
         await shell.trashItem(store.dir(id));
         return true;
     });
@@ -370,7 +435,8 @@ function registerIpc() {
         const st = fs.statSync(file);
         if (/\.(png|jpe?g|webp|gif)$/i.test(file))
             return { kind: "image", data: `data:image/${/png$/i.test(file) ? "png" : "jpeg"};base64,` + fs.readFileSync(file).toString("base64") };
-        if (st.size > 2_000_000 || /\.(stl|step|stp|pdf|3mf)$/i.test(file)) return { kind: "binary", size: st.size };
+        if (/\.pdf$/i.test(file)) return st.size > 100_000_000 ? { kind: "binary", size: st.size } : { kind: "pdf", size: st.size };
+        if (st.size > 2_000_000 || /\.(stl|step|stp|3mf)$/i.test(file)) return { kind: "binary", size: st.size };
         return { kind: "text", text: fs.readFileSync(file, "utf8") };
     });
     ipcMain.handle("files:binary", (_e, id, rel) => {
@@ -400,8 +466,50 @@ function registerIpc() {
         return true;
     });
 
-    ipcMain.handle("agent:send", async (_e, { projectId, text, images }) => {
+    // The printable measuring mat (runtime/assets), saved where the user picks and opened for printing.
+    ipcMain.handle("mat:save", async (_e, paper) => {
+        const name = `measuring-mat-${paper === "letter" ? "letter" : "a4"}.pdf`;
+        const src = path.join(ROOT, "runtime", "assets", name);
+        if (!fs.existsSync(src)) return false;
+        const { canceled, filePath } = await dialog.showSaveDialog(win, {
+            title: "Save the Panda measuring mat",
+            defaultPath: path.join(app.getPath("downloads"), "panda-" + name),
+            filters: [{ name: "PDF", extensions: ["pdf"] }],
+        });
+        if (canceled || !filePath) return false;
+        fs.copyFileSync(src, filePath);
+        shell.openPath(filePath);
+        return true;
+    });
+
+    // Parameters tab: read and edit the numeric constants at the top of model.py.
+    ipcMain.handle("params:get", (_e, id) => {
+        try {
+            return parseParams(fs.readFileSync(path.join(store.dir(id), "model.py"), "utf8"));
+        } catch {
+            return [];
+        }
+    });
+    ipcMain.handle("params:set", (_e, id, changes) => {
+        const job = (paramQueue.get(id) || Promise.resolve()).then(() => rebuildWithParams(id, changes));
+        paramQueue.set(id, job.catch(() => {}));
+        return job;
+    });
+
+    // Point at the model: name the B-rep face or edge under a clicked point.
+    ipcMain.handle("pick:query", async (_e, id, request) => {
+        let worker = pickers.get(id);
+        if (!worker?.alive) {
+            for (const [other, w] of pickers) if (other !== id) (w.close(), pickers.delete(other));
+            worker = sandbox.worker(store.dir(id), "pick.py");
+            pickers.set(id, worker);
+        }
+        return worker.request(request, 60000);
+    });
+
+    ipcMain.handle("agent:send", async (_e, { projectId, text, images, selections }) => {
         if (runs.has(projectId)) return { error: "Already running" };
+        await paramQueue.get(projectId);
         const key = apiKey();
         if (!key) return { error: "Add an OpenRouter API key in Settings." };
         const settings = loadSettings();
@@ -418,7 +526,9 @@ function registerIpc() {
             signal: controller.signal,
             render: (options) => requestRender(projectId, options),
         };
-        runTurn({ store, projectId, text, images, effort: settings.effort, model: settings.model, apiKey: key, ctx, emit, signal: controller.signal, budget: settings.budget })
+        const context = turnContext(projectId, selections);
+        const picks = (selections || []).slice(0, 12).map((s) => ({ label: String(s.label || "").slice(0, 60), part: String(s.partLabel || "").slice(0, 60), thumb: typeof s.thumb === "string" && s.thumb.startsWith("data:image/png;base64,") ? s.thumb : null, color: /^#[0-9a-f]{6}$/i.test(s.color || "") ? s.color : null }));
+        runTurn({ store, projectId, text, images, context, picks, effort: settings.effort, model: settings.model, apiKey: key, ctx, emit, signal: controller.signal, budget: settings.budget })
             .catch((error) => emit({ kind: "item", item: { id: "err" + Date.now(), kind: "error", text: error.message } }))
             .finally(() => {
                 try {

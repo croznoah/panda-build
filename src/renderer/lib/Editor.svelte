@@ -1,8 +1,9 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { ArrowLeft, MessageSquare, History as HistoryIcon, SlidersHorizontal, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon } from "@lucide/svelte";
+    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, Palette } from "@lucide/svelte";
     import { designTitle } from "../../design-title.js";
     import Chat from "./Chat.svelte";
+    import Composer from "./Composer.svelte";
     import Panel from "./Panel.svelte";
     import History from "./History.svelte";
     import Properties from "./Properties.svelte";
@@ -81,9 +82,17 @@
     function drag(ev) {
         ev.preventDefault();
         const start = ev.clientX,
-            width = sideWidth;
+            width = sideOpen ? sideWidth : 0;
         ui.dragging = true;
-        const move = (e) => (sideWidth = Math.min(Math.max(340, width + (e.clientX - start)), Math.min(720, innerWidth - 560)));
+        const move = (e) => {
+            const want = width + (e.clientX - start);
+            // From hidden, a short drag right brings the panel back.
+            if (!sideOpen) {
+                if (want < 60) return;
+                sideOpen = true;
+            }
+            sideWidth = Math.min(Math.max(340, want), Math.min(720, innerWidth - 560));
+        };
         const up = () => {
             removeEventListener("pointermove", move);
             removeEventListener("pointerup", up);
@@ -138,7 +147,7 @@
     const sideTabs = $derived([
         { id: "chat", label: "Chat", icon: MessageSquare, badge: unread },
         { id: "history", label: "History", icon: HistoryIcon },
-        { id: "properties", label: "Properties", icon: SlidersHorizontal },
+        { id: "properties", label: "Properties", icon: Palette },
     ]);
 </script>
 
@@ -178,10 +187,12 @@
     </header>
 
     <div class="body">
-        <aside class="side" id="sidebar" inert={!sideOpen} style="width:{sideOpen ? sideWidth + 12 : 0}px">
+        <aside class="side" id="sidebar" inert={!sideOpen} style="width:{sideOpen ? sideWidth : 0}px">
             <div class="side-inner" style="width:{sideWidth}px">
+                <div class="side-card">
                 <div class="side-head">
-                    <Tabs options={sideTabs} bind:value={side} />
+                    <!-- Labels for every tab need about 115px each; narrower, show icons. -->
+                    <Tabs options={sideTabs} bind:value={side} compact={sideTabs.length * 115 > sideWidth - 24} />
                 </div>
                 <div class="side-body">
                     <div class="pane" class:shown={side === "chat"}>
@@ -202,9 +213,21 @@
                         <Properties {meta} {oncanvas} {ontheme} />
                     </div>
                 </div>
+                </div>
+                <!-- The composer floats as its own card under the panel. -->
+                <Composer
+                    floating
+                    {onstop}
+                    {running}
+                    bind:draft
+                    projectId={meta.id}
+                    onsend={(...args) => ((side = "chat"), onsend(...args))}
+                    placeholder={running ? "Panda is working…" : !timeline.length ? "Describe a part or paste a link…" : "Ask for changes or paste a link…"}
+                />
             </div>
-            <div class="divider" role="separator" aria-orientation="vertical" onpointerdown={drag}></div>
         </aside>
+        <!-- Always shown, also with the panel hidden: dragging it out reopens the panel. -->
+        <div class="divider" role="separator" aria-orientation="vertical" aria-controls="sidebar" title="Drag to resize" onpointerdown={drag}></div>
 
         <main class="stage" style="view-transition-name: design-hero">
             <Panel
@@ -340,6 +363,7 @@
         min-height: 0;
         display: flex;
         padding: 0 12px 12px;
+        --gap: 16px;
     }
     .side {
         flex: none;
@@ -357,6 +381,13 @@
     .side-inner {
         flex: none;
         height: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+    .side-card {
+        flex: 1;
+        min-height: 0;
         display: flex;
         flex-direction: column;
         border-radius: 20px;
@@ -404,7 +435,7 @@
             visibility 0s;
     }
     .divider {
-        width: 12px;
+        width: var(--gap);
         flex: none;
         cursor: col-resize;
         position: relative;
@@ -413,22 +444,24 @@
         content: "";
         position: absolute;
         top: 50%;
-        left: 4px;
+        left: calc(50% - 2px);
         width: 4px;
         height: 40px;
         margin-top: -20px;
         border-radius: 4px;
-        background: var(--line-2);
-        opacity: 0;
+        background: color-mix(in srgb, var(--muted) 55%, transparent);
+        opacity: 1;
         transition:
             opacity 0.2s,
             height 0.2s var(--ease),
             margin 0.2s var(--ease);
     }
-    .divider:hover::after {
+    .divider:hover::after,
+    :global(.app.dragging) .divider::after {
         opacity: 1;
         height: 64px;
         margin-top: -32px;
+        background: var(--muted);
     }
     .stage {
         flex: 1;

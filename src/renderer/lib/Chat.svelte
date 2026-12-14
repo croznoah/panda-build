@@ -1,4 +1,5 @@
 <script>
+    import { pickInk } from "./pick-color.js";
     const examples = [
         { icon: Link2, label: "Recreate from a link", text: "https://www.homedepot.com/p/Everbilt-Black-Gate-Latch-24416/327599434 make a printable version of this latch" },
         { icon: DraftingCompass, label: "Bracket from a description", text: "A wall mount for a 2-inch PVC pipe with two #8 screw holes and a snap-in clip" },
@@ -6,8 +7,7 @@
     ];
     import { tick } from "svelte";
     import { md } from "./markdown.js";
-    import { CircleAlert, MessageCircleQuestion, ArrowDown, Link2, DraftingCompass, Cog } from "@lucide/svelte";
-    import Composer from "./Composer.svelte";
+    import { CircleAlert, MessageCircleQuestion, ArrowDown, Link2, DraftingCompass, Cog, MousePointer2 } from "@lucide/svelte";
     import { chatBlocks } from "./chat-blocks.js";
     import ToolGroup from "./ToolGroup.svelte";
     import ProjectImage from "./ProjectImage.svelte";
@@ -62,6 +62,18 @@
                                 {/each}
                             </div>
                         {/if}
+                        {#if block.picks?.length}
+                            <div class="upicks" aria-label="Selected on the model">
+                                {#each block.picks as p}
+                                    {@const label = typeof p === "string" ? p : p.label}
+                                    <span class="upick" style:--pick={p.color || "#1f6bff"} style:--pick-ink={pickInk(p.color || "#1f6bff")} title={typeof p === "string" ? p : [p.part, p.label].filter(Boolean).join(": ")}>
+                                        {#if p.image}<ProjectImage projectId={meta.id} rel={p.image} alt={label} class="upick-img" />{:else}<span class="noimg"><MousePointer2 size={22} /></span>{/if}
+                                        <span class="badge"><MousePointer2 size={10} strokeWidth={2.4} /></span>
+                                        <span class="caption">{label}</span>
+                                    </span>
+                                {/each}
+                            </div>
+                        {/if}
                         {#if block.text}<div class="bubble selectable">{block.text}</div>{/if}
                     </div>
                 {:else if block.kind === "assistant"}
@@ -95,10 +107,6 @@
     {#if !pinned}
         <button class="jump" onclick={() => ((pinned = true), (scroller.scrollTop = scroller.scrollHeight))}><ArrowDown size={15} /></button>
     {/if}
-
-    <div class="composer-wrap">
-        <Composer {onsend} {onstop} {running} bind:draft placeholder={running ? "Panda is working…" : !timeline.length ? "Describe a part or paste a link…" : "Ask for changes or paste a link…"} />
-    </div>
 </section>
 
 <style>
@@ -171,6 +179,69 @@
 
         text-align: center;
         animation: rise 0.5s var(--ease);
+    }
+    .upicks {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 6px;
+        margin-bottom: 6px;
+    }
+    .upick {
+        position: relative;
+        width: 84px;
+        height: 84px;
+        border-radius: 14px;
+        overflow: hidden;
+        border: 1.5px solid var(--pick);
+        background: var(--bg-2);
+    }
+    .upick :global(.upick-img) {
+        width: 100%;
+        height: 100%;
+        padding: 2px 2px 15px;
+        background: transparent;
+        border: 0;
+        border-radius: 0;
+    }
+    .upick :global(.upick-img img) {
+        object-fit: contain;
+    }
+    .upick .noimg {
+        display: grid;
+        place-items: center;
+        height: 100%;
+        padding-bottom: 14px;
+        color: var(--muted);
+    }
+    .upick .badge {
+        position: absolute;
+        top: 4px;
+        left: 4px;
+        display: grid;
+        place-items: center;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: var(--pick);
+        color: var(--pick-ink);
+        box-shadow: 0 0 0 1.5px var(--surface);
+        pointer-events: none;
+    }
+    .upick .caption {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        padding: 2px 5px 3px;
+        font-size: 10px;
+        font-weight: 600;
+        text-align: center;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        background: color-mix(in srgb, var(--surface) 88%, transparent);
+        pointer-events: none;
     }
     .user {
         align-self: flex-end;
@@ -298,7 +369,7 @@
     .jump {
         position: absolute;
         left: 50%;
-        bottom: 130px;
+        bottom: 14px;
         width: 36px;
         height: 36px;
         margin-left: -18px;
@@ -309,12 +380,5 @@
         border: 1px solid var(--line-2);
         box-shadow: var(--shadow);
         animation: pop 0.3s var(--spring);
-    }
-    .composer-wrap {
-        padding: 6px 12px 12px;
-    }
-    .composer-wrap > :global(*) {
-        max-width: 780px;
-        margin: 0 auto;
     }
 </style>

@@ -1,14 +1,41 @@
 <script>
-    import { Box, Globe, SquareTerminal, Folder, Eye, RotateCcw, X } from "@lucide/svelte";
+    import { Box, Globe, SquareTerminal, Folder, Eye, RotateCcw, X, SlidersHorizontal } from "@lucide/svelte";
     import { untrack } from "svelte";
     import ModelView from "./ModelView.svelte";
     import BrowserPanel from "./BrowserPanel.svelte";
     import TerminalPanel from "./TerminalPanel.svelte";
     import FilesPanel from "./FilesPanel.svelte";
+    import ParamsPanel from "./ParamsPanel.svelte";
     import Tabs from "./Tabs.svelte";
+    import { ui } from "./ui.svelte.js";
 
     let { projectId, canvas, theme, tab = $bindable(), modelVersion, filesVersion, running, notify, preview, onexitpreview, onrestore } = $props();
     let activity = $state({});
+
+    // The Parameters tab appears once model.py has named numeric constants,
+    // and hides while an old version is previewed.
+    let params = $state([]);
+    let paramSeq = 0;
+    $effect(() => {
+        projectId;
+        modelVersion;
+        filesVersion;
+        running;
+        const mine = ++paramSeq;
+        window.panda.params.get(projectId).then((list) => mine === paramSeq && (params = list || []));
+    });
+    const showParams = $derived(params.length > 0 && !preview);
+    $effect(() => {
+        if (tab === "params" && !showParams) untrack(() => (tab = "model"));
+    });
+
+    // Selecting on the model needs the model in view; leaving it stops selecting.
+    $effect(() => {
+        if (ui.picking) untrack(() => tab !== "model" && (tab = "model"));
+    });
+    $effect(() => {
+        if (tab !== "model") untrack(() => ui.picking && (ui.picking = false));
+    });
 
     // A dot on tabs that changed while hidden.
     let lastModel = untrack(() => modelVersion);
@@ -22,6 +49,7 @@
 
     const tabs = $derived([
         { id: "model", label: "Model", icon: Box, badge: activity.model && tab !== "model" },
+        ...(showParams ? [{ id: "params", label: "Parameters", icon: SlidersHorizontal }] : []),
         { id: "browser", label: "Browser", icon: Globe },
         { id: "terminal", label: "Terminal", icon: SquareTerminal },
         { id: "files", label: "Files", icon: Folder },
@@ -46,6 +74,11 @@
         <div class="pane" class:shown={tab === "model"}>
             <ModelView {projectId} {canvas} {theme} version={modelVersion} active={tab === "model"} root={preview ? `.panda/versions/${preview.id}/files/` : ""} />
         </div>
+        {#if showParams}
+            <div class="pane" class:shown={tab === "params"}>
+                <ParamsPanel {projectId} {params} {running} onchanged={(list) => (params = list)} />
+            </div>
+        {/if}
         <div class="pane" class:shown={tab === "browser"}><BrowserPanel active={tab === "browser"} /></div>
         <div class="pane" class:shown={tab === "terminal"}>{#key projectId}<TerminalPanel {projectId} active={tab === "terminal"} />{/key}</div>
         <div class="pane" class:shown={tab === "files"}><FilesPanel {projectId} version={filesVersion} active={tab === "files"} /></div>

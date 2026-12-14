@@ -125,3 +125,49 @@ export async function chat({ apiKey, messages, tools, signal, onText, onToolStar
         };
     }
 }
+
+// Short names for designs come from a small, cheap model with reasoning off.
+export const TITLE_MODEL = "openai/gpt-6-luna";
+
+/**
+ * Name a design from the user's first message: 2 to 5 words, title case,
+ * no quotes. Returns null when the request fails or the reply is unusable;
+ * callers keep their placeholder then.
+ */
+export async function designName({ apiKey, text, signal }) {
+    const request = String(text || "").trim().slice(0, 2000);
+    if (!apiKey || !request) return null;
+    const response = await fetch(ENDPOINT, {
+        method: "POST",
+        signal: signal ?? AbortSignal.timeout(15000),
+        headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://localhost/panda-build",
+            "X-Title": "Panda Build",
+        },
+        body: JSON.stringify({
+            model: TITLE_MODEL,
+            messages: [
+                {
+                    role: "system",
+                    content:
+                        "You name CAD design projects. Reply with only the name: 2 to 5 words in Title Case naming the object being designed, " +
+                        "with key specs only if they identify it (\"M8 Hex Bolt\", \"GoPro Handlebar Mount\"). No quotes, no punctuation at the end, no explanation. " +
+                        "For a product link, name the product from the URL.",
+                },
+                { role: "user", content: request },
+            ],
+            reasoning: { effort: "none" },
+            max_tokens: 24,
+        }),
+    }).catch(() => null);
+    if (!response?.ok) return null;
+    const data = await response.json().catch(() => null);
+    const name = String(data?.choices?.[0]?.message?.content || "")
+        .split("\n")[0]
+        .replace(/^["'“”‘’`*#\s]+|["'“”‘’`*.\s]+$/g, "")
+        .replace(/^(Title|Name):\s*/i, "")
+        .trim();
+    return name && name.length <= 60 ? name : null;
+}

@@ -148,7 +148,7 @@ export class AgentBrowser {
         if (this.status) out.push(`HTTP ${this.status}`);
         if (blocked)
             out.push(
-                "POSSIBLY BLOCKED: the page looks like a bot check or access-denied page. Do not try to solve challenges. Use ask_user to have the user complete it in the Browser panel, or find the same information elsewhere (manufacturer site, other retailers, search).",
+                "POSSIBLY BLOCKED: the page looks like a bot check or access-denied page. Do not try to solve challenges. Find the same information elsewhere (manufacturer site, other retailers, search). Only if it exists nowhere else, end your turn with a reply asking the user to complete the check in the Browser panel.",
             );
         if (d.product) out.push("PRODUCT DATA: " + JSON.stringify(d.product));
         if (d.specs?.length) out.push("SPECS:\n" + d.specs.join("\n"));
