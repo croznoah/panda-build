@@ -9,12 +9,14 @@
     import { md } from "./markdown.js";
     import { Timer, CircleAlert, MessageCircleQuestion, ArrowDown, Link2, DraftingCompass, Cog, MousePointer2, CornerDownRight } from "@lucide/svelte";
     import { chatBlocks } from "./chat-blocks.js";
+    import { formatDuration } from "./duration.js";
     import ToolGroup from "./ToolGroup.svelte";
     import ProjectImage from "./ProjectImage.svelte";
     import Thinking from "./Thinking.svelte";
 
     // running: the agent is working in this chat (not another of the design's chats).
-    let { meta, timeline, running, info, onsend, onstop, draft = $bindable(null) } = $props();
+    // focus: the id of a message to scroll to and highlight, cleared once shown.
+    let { meta, timeline, running, info, onsend, onstop, draft = $bindable(null), focus = $bindable(null) } = $props();
     let scroller;
     let pinned = $state(true);
 
@@ -27,6 +29,27 @@
         last?.status;
         running;
         if (pinned) tick().then(() => scroller && (scroller.scrollTop = scroller.scrollHeight));
+    });
+
+    $effect(() => {
+        const id = focus;
+        if (!id || !timeline.some((i) => i.id === id)) return;
+        // After the jump to the newest message that opening a chat makes.
+        const timer = setTimeout(() => {
+            const el = scroller?.querySelector(`[data-item="${CSS.escape(id)}"]`);
+            focus = null;
+            if (!el) return;
+            // Scroll only the chat itself, not the panels around it. A jump, not
+            // a glide: while gliding the chat still reads as pinned to the bottom
+            // and would snap back there.
+            const r = el.getBoundingClientRect(), box = scroller.getBoundingClientRect();
+            scroller.scrollTop += r.top - box.top - Math.max(16, (box.height - r.height) / 3);
+            pinned = false;
+            el.classList.remove("flash");
+            void el.offsetWidth;
+            el.classList.add("flash");
+        }, 80);
+        return () => clearTimeout(timer);
     });
 
     function onscroll() {
@@ -47,7 +70,7 @@
     });
     const steerNote = { pending: "Steering · read at Panda’s next step", delivered: "Steered", held: "Not read yet · goes with your next message" };
 
-    const fmtTime = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
+
 </script>
 
 <section class="chat">
@@ -70,7 +93,7 @@
             {/if}
             {#each blocks as block (block.id)}
                 {#if block.kind === "user"}
-                    <div class="user" class:steer={block.steer}>
+                    <div class="user" class:steer={block.steer} data-item={block.id}>
                         {#if block.steer}
                             <span class="steer-tag" class:pending={block.steer === "pending"}><CornerDownRight size={12} strokeWidth={2.2} />{steerNote[block.steer] || "Steered"}</span>
                         {/if}
@@ -122,7 +145,7 @@
                 {:else if block.kind === "turn"}
                     <div class="turn">
                         <span class="duration" title="Time spent on this reply">
-                            <Timer size={14} aria-hidden="true" />{fmtTime(block.seconds)}
+                            <Timer size={14} aria-hidden="true" />{formatDuration(block.seconds)}
                         </span>
                         {#if block.time}
                             <time datetime={new Date(block.time).toISOString()} title={new Date(block.time).toLocaleString()}>
@@ -411,6 +434,14 @@
         flex: 1;
         height: 1px;
         background: var(--line-2);
+    }
+    /* A message opened from History glows briefly. */
+    .user:global(.flash) .bubble {
+        animation: flash 1.8s var(--ease);
+    }
+    @keyframes flash {
+        0%, 35% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--text) 22%, transparent); }
+        100% { box-shadow: 0 0 0 4px transparent; }
     }
     .user.steer .bubble {
         background: var(--surface);

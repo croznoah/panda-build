@@ -12,10 +12,12 @@
     import Tabs from "./Tabs.svelte";
     import Menu from "./Menu.svelte";
     import { ui } from "./ui.svelte.js";
+    import { formatDuration } from "./duration.js";
+    import WorkingDots from "./WorkingDots.svelte";
 
     // running: the agent is working on this design; runningThread: in which chat.
     let {
-        meta, timeline, info, usage, modelVersion, filesVersion, view, following, onfollow, notify, running, draft = $bindable(null),
+        meta, timeline, info, usage, runStarted = null, modelVersion, filesVersion, view, following, onfollow, notify, running, draft = $bindable(null),
         chatList = $bindable(false), threads = [], threadId = null, runningThread = null, threadUnread = {}, context = null, onthread, onnewthread, ondeletethread,
         onhome, onsend, onstop, onrename, oncopy, onrestored, oncanvas, ontheme,
     } = $props();
@@ -28,6 +30,8 @@
     let edges = $state(true);
     let tab = $state("model");
     let preview = $state(null); // a version being previewed
+    let compare = $state("version"); // while previewing: version | current | overlay
+    let chatFocus = $state(null); // a chat message to scroll to
     let titleDraft = $state(untrack(() => meta.title));
     let menu = $state(null);
     let versionsTick = $state(0);
@@ -123,7 +127,15 @@
         if (titleDraft !== meta.title) onrename(titleDraft);
     }
 
-    const fmtTime = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
+    // The run's clock ticks every second, not only when Panda reports usage.
+    let now = $state(Date.now());
+    $effect(() => {
+        if (!running) return;
+        now = Date.now();
+        const timer = setInterval(() => (now = Date.now()), 1000);
+        return () => clearInterval(timer);
+    });
+    const elapsed = $derived(runStarted ? (now - runStarted) / 1000 : usage?.seconds ?? null);
 
     // Export: pick a folder, then the button spins while files are written (drawings take a few seconds).
     let exporting = $state(null); // kind being exported
@@ -203,6 +215,15 @@
         notify("Version restored. The previous state was saved to history.");
     }
 
+    // From History: show the chat a version came from, at the message that started it.
+    async function openChatAt(tid, turnId) {
+        chatList = false;
+        side = "chat";
+        sideOpen = true;
+        await onthread(tid);
+        chatFocus = turnId || null;
+    }
+
     const sideTabs = $derived([
         { id: "chat", label: "Chat", icon: MessageSquare, badge: unread },
         { id: "history", label: "History", icon: HistoryIcon },
@@ -230,8 +251,8 @@
             />
         </div>
         {#if running}
-            <span class="status live"><span class="dot"></span><span class="action">{action}</span>
-                {#if usage}<span class="metrics">{fmtTime(usage.seconds)} · ${usage.cost.toFixed(2)}</span>{/if}</span>
+            <span class="status live"><WorkingDots size={10} /><span class="action">{action}</span>
+                {#if elapsed != null}<span class="metrics">{formatDuration(elapsed)}{#if usage} · ${usage.cost.toFixed(2)}{/if}</span>{/if}</span>
         {/if}
         <div class="actions">
             <button class="icon-btn sidebar-toggle" aria-label="Sidebar" aria-expanded={sideOpen} aria-controls="sidebar"
@@ -262,7 +283,7 @@
                         <div class="chat-col" class:overview={chatList}>
                             <ThreadBar bind:chatList {threads} {threadId} {runningThread} unread={threadUnread} onselect={onthread} onnew={onnewthread} ondelete={ondeletethread} />
                             {#if !chatList}
-                                <Chat {meta} {timeline} running={liveHere} {info} {onsend} {onstop} bind:draft />
+                                <Chat {meta} {timeline} running={liveHere} {info} {onsend} {onstop} bind:draft bind:focus={chatFocus} />
                             {/if}
                         </div>
                     </div>
@@ -271,10 +292,14 @@
                             projectId={meta.id}
                             tick={versionsTick}
                             selected={preview}
-                            onpreview={(v) => {
+                            theme={themeOf(meta)}
+                            chats={threads}
+                            onpreview={(v, mode = "version") => {
                                 preview = v;
+                                compare = mode;
                                 tab = "model";
                             }}
+                            onopenchat={openChatAt}
                         />
                     </div>
                     <div class="pane" class:shown={side === "properties"}>
@@ -320,6 +345,7 @@
                 {view}
                 {target}
                 {preview}
+                bind:compare
                 onexitpreview={() => (preview = null)}
                 onrestore={restore}
             />
@@ -433,12 +459,6 @@
         border-left: 1px solid var(--line-2);
         color: var(--muted);
         font-variant-numeric: tabular-nums;
-    }
-    .dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: var(--ok);
     }
     .actions {
         flex: none;

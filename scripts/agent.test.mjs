@@ -97,7 +97,7 @@ test("designs keep separate chat threads, migrate the old single chat and never 
     fs.writeFileSync(path.join(dir, ".panda", "timeline.json"), JSON.stringify([{ id: "a", kind: "user", text: "https://www.example.com/p/latch make this" }]));
     fs.writeFileSync(path.join(dir, ".panda", "history.json"), JSON.stringify([{ role: "user", content: "old" }]));
     const [migrated] = store.threads(id);
-    assert.equal(migrated.title, "example.com make this");
+    assert.equal(migrated.title, "Example.com make this");
     assert.equal(store.load(id).history[0].content, "old");
     assert.equal(fs.existsSync(path.join(dir, ".panda", "history.json")), false);
 });

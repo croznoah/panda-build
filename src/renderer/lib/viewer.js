@@ -62,14 +62,16 @@ export function layoutPrint(parsed, canvas = { w: 220, d: 220 }, gap = 8) {
 function buildMeshes(parsed, { edges = true, clipping = null, monochrome = false } = {}) {
     const group = new THREE.Group();
     for (const p of parsed) {
-        const color = new THREE.Color(p.reference ? "#9aa0aa" : monochrome ? "#e8823a" : p.color);
+        // A ghost is another version drawn over this one when comparing them.
+        const see = p.reference || p.ghost;
+        const color = new THREE.Color(p.ghost ? p.color : p.reference ? "#9aa0aa" : monochrome ? "#e8823a" : p.color);
         const front = new THREE.MeshStandardMaterial({
             color,
             roughness: 0.55,
             metalness: 0.05,
-            transparent: !!p.reference,
-            opacity: p.reference ? 0.28 : 1,
-            depthWrite: !p.reference,
+            transparent: !!see,
+            opacity: p.ghost ? 0.16 : p.reference ? 0.28 : 1,
+            depthWrite: !see,
             side: THREE.FrontSide,
             clippingPlanes: clipping,
             polygonOffset: true,
@@ -81,8 +83,18 @@ function buildMeshes(parsed, { edges = true, clipping = null, monochrome = false
         mesh.rotation.z = p.rotation || 0;
         mesh.name = p.name;
         group.add(mesh);
-        if (p.reference) {
-            mesh.renderOrder = 2;
+        if (see) {
+            mesh.renderOrder = p.ghost ? 3 : 2;
+            // A ghost's outline shows where its shape departs from the solid one.
+            if (p.ghost) {
+                const lines = new THREE.LineSegments(
+                    new THREE.EdgesGeometry(p.geometry, 28),
+                    new THREE.LineBasicMaterial({ color: p.color, transparent: true, opacity: 0.85, depthWrite: false }),
+                );
+                lines.renderOrder = 4;
+                lines.name = p.name;
+                group.add(lines);
+            }
             continue;
         }
         if (clipping) {

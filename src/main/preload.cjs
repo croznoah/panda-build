@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("panda", {
     versions: {
         list: (id) => ipcRenderer.invoke("versions:list", id),
         restore: (id, versionId) => ipcRenderer.invoke("versions:restore", id, versionId),
+        thumb: (id, versionId, data) => ipcRenderer.invoke("versions:thumb", id, versionId, data),
     },
     files: {
         list: (id) => ipcRenderer.invoke("files:list", id),

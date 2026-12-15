@@ -1,7 +1,8 @@
 <script>
+    import WorkingDots from "./WorkingDots.svelte";
     import {
         Settings, Plus, Search, Star, LayoutGrid, List, MoreHorizontal, Pencil, Copy, FolderOpen, Trash2,
-        LoaderCircle, Box, ExternalLink, X, ArrowUpRight, ChevronDown, Clock3, CalendarPlus, ArrowDownAZ,
+        Box, ExternalLink, X, ArrowUpRight, ChevronDown, Clock3, CalendarPlus, ArrowDownAZ,
     } from "@lucide/svelte";
     import Logo from "./Logo.svelte";
     import ObjectGlyph from "./ObjectGlyph.svelte";
@@ -236,7 +237,7 @@
                     >
                         <div class="thumb" style={heroId === p.id ? "view-transition-name: design-hero" : ""}>
                             {#if p.thumb}<img src={p.thumb} alt="" />{:else}<ObjectGlyph size={150} />{/if}
-                            {#if running[p.id]}<span class="working"><LoaderCircle size={12} class="spin" /> Working</span>{/if}
+                            {#if running[p.id]}<span class="working"><WorkingDots size={10} /> Working</span>{/if}
                             <button class="star" class:on={p.starred} title={p.starred ? "Remove star" : "Add star"} onclick={(e) => (e.stopPropagation(), star(p))}>
                                 <Star size={16} fill={p.starred ? "currentColor" : "none"} />
                             </button>
@@ -278,7 +279,7 @@
                                 <small>Edited {ago(p.updated)}</small>
                             {/if}
                         </span>
-                        {#if running[p.id]}<span class="working inline"><LoaderCircle size={12} class="spin" /> Working</span>{/if}
+                        {#if running[p.id]}<span class="working inline"><WorkingDots size={10} /> Working</span>{/if}
                         <button class="ghost star-inline" class:on={p.starred} title={p.starred ? "Remove star" : "Add star"} onclick={(e) => (e.stopPropagation(), star(p))}>
                             <Star size={16} fill={p.starred ? "currentColor" : "none"} />
                         </button>

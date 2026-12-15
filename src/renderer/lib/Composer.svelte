@@ -1,9 +1,10 @@
 <script>
+    import WorkingDots from "./WorkingDots.svelte";
     import { flip } from "svelte/animate";
     import { prefersReducedMotion } from "svelte/motion";
     import { scale, slide } from "svelte/transition";
     import { pickInk } from "./pick-color.js";
-    import { ArrowUp, Square, Plus, X, MousePointer2, Ruler, Box, FileText, CornerDownRight, LoaderCircle } from "@lucide/svelte";
+    import { ArrowUp, Square, Plus, X, MousePointer2, Ruler, Box, FileText, CornerDownRight } from "@lucide/svelte";
     import ModelPicker from "./ModelPicker.svelte";
     import ContextMeter from "./ContextMeter.svelte";
     import { ui, removePick } from "./ui.svelte.js";
@@ -105,7 +106,7 @@
 >
     {#if busyElsewhere}
         <div class="elsewhere" role="status">
-            <LoaderCircle size={13} class="spin" />
+            <WorkingDots size={11} />
             <span>Panda is working in <strong>{busyElsewhere}</strong></span>
             {#if onshowbusy}<button onclick={onshowbusy}>Go to chat</button>{/if}
         </div>
@@ -310,12 +311,18 @@
     textarea::placeholder {
         color: color-mix(in srgb, var(--muted) 32%, var(--text-2));
     }
+    /* Attach and select sit close together, as do the model picker and the
+       context meter; the send controls keep more room. */
     .row {
         --control-size: 36px;
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 2px;
         margin-top: 12px;
+    }
+    .row > .steer,
+    .row > .send {
+        margin-left: 6px;
     }
     .attach, .send, .select {
         flex-shrink: 0;

@@ -22,6 +22,7 @@
     let context = $state(null);
     let running = $state({});
     let usage = $state(null);
+    let runStarted = $state(null); // when the open design's current run began
     let modelVersion = $state(0);
     let filesVersion = $state(0);
     let toast = $state(null);
@@ -81,6 +82,7 @@
         context = data.context;
         threadUnread = {};
         usage = null;
+        runStarted = data.runStarted || null;
         if (data.running) running = { ...running, [id]: data.running };
         modelVersion++;
         filesVersion++;
@@ -186,7 +188,10 @@
         if (e.kind === "running") {
             delete views[e.projectId];
             delete overrides[e.projectId];
-            if (here) usage = null;
+            if (here) {
+                usage = null;
+                runStarted = e.running ? e.started || Date.now() : null;
+            }
             running = { ...running, [e.projectId]: e.running ? e.threadId || true : false };
             if (!e.running) {
                 // A chat that finished out of view gets a dot in the chat list.
@@ -290,6 +295,7 @@
             {timeline}
             {info}
             {usage}
+            {runStarted}
             {modelVersion}
             {filesVersion}
             view={views[currentId]}

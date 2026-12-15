@@ -33,6 +33,12 @@ function toHsl(hex) {
     return [h / 6, s, l];
 }
 
+/** The colour another version is ghosted in when comparing: blue, or orange on blue-ish designs. */
+export function ghostColor(theme) {
+    const [h, s] = toHsl(HEX.test(theme || "") ? theme : "#e8823a");
+    return s > 0.15 && h > 0.45 && h < 0.75 ? "#f97316" : "#2563eb";
+}
+
 function toHex(h, s, l) {
     const f = (n) => {
         const k = (n + h * 12) % 12;

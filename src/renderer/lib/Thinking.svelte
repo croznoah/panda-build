@@ -1,4 +1,5 @@
 <script>
+    import { formatDuration } from "./duration.js";
     // A model's reasoning trace. While it streams, the last few lines show in a
     // clipped window that fades out at the top; once done it folds into a
     // "Thought for Ns" line that opens the full trace.
@@ -28,7 +29,7 @@
             .trim(),
     );
     const elapsed = $derived(item?.started ? Math.max(0, Math.round((now - item.started) / 1000)) : 0);
-    const fmt = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`);
+    const fmt = formatDuration;
 
     $effect(() => {
         if (!live) return;

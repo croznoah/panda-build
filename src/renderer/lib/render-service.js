@@ -1,5 +1,6 @@
 // Loads a project's exported parts and answers the agent's render requests.
 import { parseParts, layoutPrint, renderSheet, renderThumb, renderOverlay } from "./viewer.js";
+import * as THREE from "three";
 import { applyTheme, themeOf } from "./theme-color.js";
 
 // root: "" for the working files, or a version's folder such as
@@ -83,4 +84,27 @@ export async function makeThumb(projectId, theme) {
     await window.panda.projects.thumb(projectId, data);
     for (const p of parts) p.geometry.dispose();
     return data;
+}
+
+// One offscreen renderer draws every version thumbnail, one at a time.
+let versionRenderer = null;
+let versionQueue = Promise.resolve();
+
+/** Draw and save the thumbnail of a saved version. Returns the data URL or null. */
+export function makeVersionThumb(projectId, versionId, theme) {
+    const job = versionQueue.then(async () => {
+        const all = await loadParts(projectId, "assembled", null, `.panda/versions/${versionId}/files/`, undefined, theme);
+        const parts = all.filter((p) => !p.reference);
+        try {
+            if (!parts.length) return null;
+            versionRenderer ??= new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            const data = renderThumb(parts, { size: 192, margin: 0.06, renderer: versionRenderer, edges: false });
+            await window.panda.versions.thumb(projectId, versionId, data);
+            return data;
+        } finally {
+            for (const p of all) p.geometry.dispose();
+        }
+    });
+    versionQueue = job.catch(() => null);
+    return job;
 }

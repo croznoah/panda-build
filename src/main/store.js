@@ -4,6 +4,7 @@ import { designTitle } from "../design-title.js";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
+import { summarize, turnsOf, kindOf, simVerdict } from "./versions.js";
 
 /** Default canvas: the build volume of a common 220 mm printer. */
 export const DEFAULT_CANVAS = { w: 220, d: 220, h: 250 };
@@ -39,8 +40,11 @@ export function threadTitle(text) {
         .find(Boolean);
     if (!line) return "";
     const clean = line.replace(/https?:\/\/(?:www\.)?([^/\s]+)\S*/g, "$1").replace(/\s+/g, " ").trim();
-    return clean.length > 48 ? clean.slice(0, 47).replace(/\s+\S*$/, "") + "…" : clean;
+    return capitalize(clean.length > 48 ? clean.slice(0, 47).replace(/\s+\S*$/, "") + "…" : clean);
 }
+
+/** Chat names start with a capital letter, also ones saved before this rule. */
+const capitalize = (text) => String(text || "").replace(/^\p{Ll}/u, (c) => c.toUpperCase());
 
 export class Store {
     constructor(root) {
@@ -108,7 +112,10 @@ export class Store {
         const dir = this.dir(id);
         try {
             const list = JSON.parse(fs.readFileSync(this.threadsFile(dir), "utf8"));
-            if (Array.isArray(list) && list.length) return list;
+            if (Array.isArray(list) && list.length) {
+                for (const t of list) if (t.title) t.title = capitalize(t.title);
+                return list;
+            }
         } catch {}
         const tid = newThreadId();
         const folder = path.join(dir, ".panda", "threads", tid);
@@ -239,8 +246,11 @@ export class Store {
         return h.digest("hex");
     }
 
-    /** Snapshot the working files if they changed since the last version. */
-    snapshot(id, label, prompt) {
+    /**
+     * Snapshot the working files if they changed since the last version.
+     * extra: { kind, prompt, summary, threadId, turnId, from } describes where it came from.
+     */
+    snapshot(id, label, extra = {}) {
         const dir = this.dir(id);
         const files = walkFiles(dir);
         if (!files.some((f) => f.startsWith("out/") || f === "model.py")) return null;
@@ -257,10 +267,82 @@ export class Store {
         try {
             parts = JSON.parse(fs.readFileSync(path.join(dir, "out/manifest.json"), "utf8")).length;
         } catch {}
-        const version = { id: vid, createdAt: Date.now(), label: String(label || "Design updated").slice(0, 140), hash, parts, ...(prompt ? { prompt: String(prompt) } : {}) };
+        const version = { id: vid, createdAt: Date.now(), label: String(label || "Design updated").slice(0, 140), hash, parts, kind: extra.kind || "turn" };
+        for (const key of ["prompt", "summary", "threadId", "turnId", "from"]) if (extra[key]) version[key] = String(extra[key]);
         list.push(version);
         fs.writeFileSync(path.join(dir, ".panda", "versions", "index.json"), JSON.stringify(list, null, 1));
         return version;
+    }
+
+    /**
+     * Versions with what the History tab shows about each: the simulation
+     * first saved with it and its thumbnail. Versions saved before summaries existed are matched to their
+     * chat turn once, and the result is kept.
+     */
+    versionDetails(id) {
+        const dir = this.dir(id);
+        const root = path.join(dir, ".panda", "versions");
+        const list = this.versions(id);
+        if (this.backfillVersions(id, list)) fs.writeFileSync(path.join(root, "index.json"), JSON.stringify(list, null, 1));
+        const json = (vid, rel) => {
+            try {
+                return JSON.parse(fs.readFileSync(path.join(root, vid, "files", rel), "utf8"));
+            } catch {
+                return null;
+            }
+        };
+        let prevSim = null;
+        return list.map(({ hash, backfilled, ...v }) => {
+            const sim = simVerdict(json(v.id, "simulation/summary.json"));
+            const thumbFile = path.join(root, v.id, "thumb.png");
+            const out = {
+                ...v,
+                kind: kindOf(v),
+                // Only a simulation first saved with this version belongs to it.
+                sim: sim && sim.id !== prevSim?.id ? sim : null,
+                thumb: fs.existsSync(thumbFile) ? "data:image/png;base64," + fs.readFileSync(thumbFile).toString("base64") : null,
+            };
+            if (sim) prevSim = sim;
+            return out;
+        });
+    }
+
+    /** Find the chat turn, and Panda's reply, behind versions saved without them. */
+    backfillVersions(id, list) {
+        const todo = list.filter((v) => !v.backfilled && !v.summary && kindOf(v) === "turn");
+        if (!todo.length) return false;
+        const turns = [];
+        for (const t of this.threads(id)) {
+            const timeline = readJson(path.join(this.dir(id), ".panda", "threads", t.id, "timeline.json"));
+            for (const turn of turnsOf(timeline)) turns.push({ ...turn, threadId: t.id });
+        }
+        for (const v of todo) {
+            v.backfilled = 1;
+            const first = String(v.prompt || v.label).split("\n")[0].trim().slice(0, 140);
+            // The latest message with this text sent before the version was saved.
+            const turn = turns
+                .filter((t) => t.time <= v.createdAt && t.text.split("\n")[0].trim().slice(0, 140) === first)
+                .sort((a, b) => b.time - a.time)[0];
+            if (!turn) continue;
+            v.threadId = turn.threadId;
+            v.turnId = turn.userId;
+            const summary = summarize(turn.reply);
+            if (summary) v.summary = summary;
+        }
+        return true;
+    }
+
+    saveVersionThumb(id, vid, data) {
+        const dir = path.join(this.dir(id), ".panda", "versions", String(vid));
+        if (!/^\d+$/.test(String(vid)) || !fs.existsSync(dir) || !String(data).startsWith("data:image/png;base64,")) return false;
+        fs.writeFileSync(path.join(dir, "thumb.png"), Buffer.from(data.split(",")[1], "base64"));
+        return true;
+    }
+
+    /** Version thumbnails are drawn in the design's colours: drop them when those change. */
+    clearVersionThumbs(id) {
+        const root = path.join(this.dir(id), ".panda", "versions");
+        for (const v of this.versions(id)) fs.rmSync(path.join(root, v.id, "thumb.png"), { force: true });
     }
 
     /** Replace the working files with a version's files. */
@@ -289,7 +371,7 @@ export class Store {
         });
         if (vid) this.restore(id, vid, created.id);
         this.writeMeta(created.dir, { ...created, cost: from.cost || 0, updated: Date.now() });
-        this.snapshot(created.id, vid ? "Copied from an earlier version" : "Copied from " + from.title);
+        this.snapshot(created.id, vid ? "Copied from an earlier version" : "Copied from " + from.title, { kind: "copy" });
         return this.meta(created.id);
     }
 

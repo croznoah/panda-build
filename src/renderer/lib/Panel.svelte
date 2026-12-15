@@ -7,9 +7,11 @@
     import TerminalPanel from "./TerminalPanel.svelte";
     import FilesPanel from "./FilesPanel.svelte";
     import Tabs from "./Tabs.svelte";
+    import Segmented from "./Segmented.svelte";
+    import { ghostColor } from "./theme-color.js";
     import { ui } from "./ui.svelte.js";
 
-    let { askPanda, projectId, canvas, theme, edges, tab = $bindable(), modelVersion, filesVersion, running, preview, onexitpreview, onrestore } = $props();
+    let { askPanda, projectId, canvas, theme, edges, tab = $bindable(), modelVersion, filesVersion, running, preview, compare = $bindable("version"), onexitpreview, onrestore } = $props();
     let width = $state(900);
     let previews = $state.raw(new Map());
     let simulationOpened = $state(false);
@@ -50,6 +52,27 @@
         { id: "files", label: "Files", icon: Folder },
     ]);
     const clock = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    const versionRoot = $derived(preview ? `.panda/versions/${preview.id}/files/` : "");
+    // A/B: the saved version, the current design, or both with the current one as a ghost.
+    const modelRoot = $derived(preview && compare !== "current" ? versionRoot : "");
+    const ghostRoot = $derived(preview && compare === "overlay" ? "" : null);
+    const compareOptions = [
+        { id: "version", label: "This version", title: "Show the saved version (A)" },
+        { id: "current", label: "Current", title: "Show the current design (B)" },
+        { id: "overlay", label: "Overlay", title: "The saved version, with the current design as a ghost over it" },
+    ];
+    // A and B flip with the arrow keys or Tab while previewing.
+    onMount(() => {
+        const key = (e) => {
+            if (!preview || tab !== "model" || ui.menu || ui.settings || e.target.closest?.("input, textarea, [contenteditable], [role=tablist], .xterm")) return;
+            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+            e.preventDefault();
+            const i = compareOptions.findIndex((o) => o.id === compare);
+            compare = compareOptions[(i + (e.key === "ArrowRight" ? 1 : compareOptions.length - 1)) % compareOptions.length].id;
+        };
+        addEventListener("keydown", key);
+        return () => removeEventListener("keydown", key);
+    });
 </script>
 
 <section class="panel">
@@ -60,14 +83,16 @@
     {#if preview}
         <div class="preview">
             <Eye size={15} />
-            <span>Previewing the version from <strong>{clock.format(preview.createdAt)}</strong></span>
+            <span class="what">{compare === "current" ? "Showing the current design, comparing with" : "Previewing the version from"} <strong>{clock.format(preview.createdAt)}</strong>
+                {#if compare === "overlay"}<span class="legend" style:--ghost={ghostColor(theme)}><i></i> Current design</span>{/if}</span>
+            <Segmented size="sm" bind:value={compare} options={compareOptions} />
             <button class="btn primary" disabled={running} onclick={() => onrestore(preview)}><RotateCcw size={13} /> Restore</button>
             <button class="btn ghost" onclick={onexitpreview}><X size={13} /> Back to current</button>
         </div>
     {/if}
     <div class="body">
         <div class="pane" class:shown={tab === "model"}>
-            <ModelView bind:previews {edges} {projectId} {canvas} {theme} version={modelVersion} active={tab === "model"} root={preview ? `.panda/versions/${preview.id}/files/` : ""} />
+            <ModelView bind:previews {edges} {projectId} {canvas} {theme} version={modelVersion} active={tab === "model"} root={modelRoot} {ghostRoot} previewing={!!preview} />
         </div>
         {#if simulationOpened && !preview}
             <div class="pane" class:shown={tab === "simulation"}>
@@ -114,8 +139,24 @@
         font-size: 13px;
         animation: slide 0.35s var(--ease);
     }
-    .preview span {
+    .preview .what {
         flex: 1;
+        min-width: 0;
+    }
+    .legend {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        margin-left: 8px;
+        color: var(--muted);
+        font-size: 12px;
+    }
+    .legend i {
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        background: color-mix(in srgb, var(--ghost) 40%, transparent);
+        border: 1px solid var(--ghost);
     }
     .preview strong {
         font-weight: 650;

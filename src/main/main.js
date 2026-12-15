@@ -8,6 +8,7 @@ import { Sandbox } from "./sandbox.js";
 import { AgentBrowser } from "./agent-browser.js";
 import { createAdblock } from "./adblock.js";
 import { simulationSuggestions } from "./simulation-suggestions.js";
+import { summarize, turnsOf } from "./versions.js";
 import { runTurn, estimateContext } from "./agent.js";
 import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
 
@@ -200,10 +201,10 @@ function startRun({ projectId, threadId, text, images, selections, files }, key)
     applyApiBase();
     const settings = loadSettings();
     const controller = new AbortController();
-    const run = { controller, threadId, inbox: { queue: [], deliver: null, closed: false }, next: null, abort: () => controller.abort() };
+    const run = { controller, threadId, started: Date.now(), inbox: { queue: [], deliver: null, closed: false }, next: null, abort: () => controller.abort() };
     runs.set(projectId, run);
     const emit = (event) => send("agent:event", { projectId, threadId, ...event });
-    emit({ kind: "running", running: true });
+    emit({ kind: "running", running: true, started: run.started });
     const dir = store.dir(projectId);
     const ctx = {
         dir,
@@ -222,7 +223,7 @@ function startRun({ projectId, threadId, text, images, selections, files }, key)
         .catch((error) => emit({ kind: "item", item: { id: "err" + Date.now(), kind: "error", text: error.message } }))
         .finally(() => {
             try {
-                store.snapshot(projectId, String(text || "").split("\n")[0].trim() || "Design updated", String(text || "").trim());
+                store.snapshot(projectId, String(text || "").split("\n")[0].trim() || "Design updated", { kind: "turn", prompt: String(text || "").trim(), threadId, ...turnSummary(projectId, threadId) });
             } catch (error) {
                 console.error("Snapshot failed:", error.message);
             }
@@ -231,6 +232,17 @@ function startRun({ projectId, threadId, text, images, selections, files }, key)
             // A message sent in the moment the turn was ending starts the next one.
             if (run.next && !controller.signal.aborted && store.threads(projectId).some((t) => t.id === run.next.threadId)) startRun(run.next, key);
         });
+}
+
+// The chat message that started the turn that just ended, and the headline
+// of Panda's reply, saved with the version the turn produced.
+function turnSummary(projectId, threadId) {
+    try {
+        const turn = turnsOf(store.load(projectId, threadId).timeline).at(-1);
+        return turn ? { turnId: turn.userId, summary: summarize(turn.reply) } : {};
+    } catch {
+        return {};
+    }
 }
 
 // Extra context for the agent's next turn: the latest simulation and what the
@@ -399,6 +411,7 @@ function registerIpc() {
         store.writeMeta(meta.dir, { ...meta, theme: theme.toLowerCase() });
         // Parts change colour with the theme, so the Drive thumbnail is redrawn.
         fs.rmSync(path.join(meta.dir, ".panda", "thumb.png"), { force: true });
+        store.clearVersionThumbs(id);
         return true;
     });
     ipcMain.handle("projects:star", (_e, id, starred) => {
@@ -411,13 +424,14 @@ function registerIpc() {
         return meta;
     });
 
-    ipcMain.handle("versions:list", (_e, id) => store.versions(id).map(({ hash, ...v }) => v));
+    ipcMain.handle("versions:list", (_e, id) => store.versionDetails(id));
+    ipcMain.handle("versions:thumb", (_e, id, vid, data) => store.saveVersionThumb(id, vid, data));
     ipcMain.handle("versions:restore", (_e, id, vid) => {
         if (runs.has(id)) return { error: "Stop the agent before restoring a version." };
         const version = store.versions(id).find((v) => v.id === vid);
         if (!version) return { error: "Version not found" };
         if (terminal?.projectId === id) terminal.shell.close();
-        store.snapshot(id, "Before restoring an earlier version");
+        store.snapshot(id, "Before restoring an earlier version", { kind: "before-restore" });
         store.restore(id, vid);
         const when = new Date(version.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
         // The note goes to the chat in view; other chats learn of the change
@@ -427,7 +441,7 @@ function registerIpc() {
         history.push({ role: "user", content: `[Note: I restored an earlier version of the design (${when}: ${version.label}). The files in the project folder now match that version; read them again before changing anything.]` });
         store.save(id, { history, timeline }, thread.id);
         if (history.length > 1) store.updateThread(id, thread.id, { files: store.hashFiles(store.dir(id)) });
-        store.snapshot(id, `Restored version from ${when}`);
+        store.snapshot(id, `Restored version from ${when}`, { kind: "restore", from: vid });
         store.update(id, {});
         send("model:changed", { projectId: id, ...modelInfo(store.dir(id)) });
         send("files:changed", { projectId: id });
@@ -440,7 +454,7 @@ function registerIpc() {
     ipcMain.handle("projects:open", (_e, id) => {
         const { meta, thread, timeline } = store.load(id);
         // Designs made before version history start with their current state.
-        if (!store.versions(id).length && !runs.has(id)) store.snapshot(id, "Current design");
+        if (!store.versions(id).length && !runs.has(id)) store.snapshot(id, "Current design", { kind: "initial" });
         watchProject(id);
         return {
             meta: { ...meta, canvas: meta.canvas || { ...DEFAULT_CANVAS }, dir: undefined, path: meta.dir },
@@ -449,6 +463,7 @@ function registerIpc() {
             timeline,
             context: estimateContext(store, id, thread.id),
             running: runs.get(id)?.threadId || false,
+            runStarted: runs.get(id)?.started || null,
             model: modelInfo(meta.dir),
         };
     });

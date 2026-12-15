@@ -73,8 +73,10 @@
         <div class="page models" bind:this={models} inert={choosingEffort} aria-hidden={choosingEffort}>
             {#each ui.models as m (m.id)}
                 <button role="menuitemradio" aria-checked={m.id === model?.id} onclick={() => pickModel(m.id)}>
-                    <span class="lbl">{m.label}</span>
-                    <span class="pill">{m.provider}</span>
+                    <span class="text">
+                        <span class="lbl">{m.label}</span>
+                        {#if m.provider}<span class="sub">{m.provider}</span>{/if}
+                    </span>
                     <span class="end">{#if m.id === model?.id}<Check size={16} class="check" />{/if}</span>
                 </button>
             {/each}
@@ -186,6 +188,16 @@
     }
     .lbl {
         white-space: nowrap;
+    }
+    .text {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+    }
+    .sub {
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.3;
     }
     .pill {
         padding: 1px 8px;

@@ -3,13 +3,17 @@
     import { Eye, EyeOff, Layers, LoaderCircle, X } from "@lucide/svelte";
     import { Viewer, printMove, placement } from "./viewer.js";
     import { loadParts } from "./render-service.js";
-    import { applyTheme } from "./theme-color.js";
+    import { applyTheme, ghostColor } from "./theme-color.js";
     import { partLabel } from "./part-label.js";
     import ViewCube from "./ViewCube.svelte";
     import Segmented from "./Segmented.svelte";
     import { ui, addPick, clearPicks } from "./ui.svelte.js";
 
-    let { previews = $bindable(), projectId, version, active, root = "", canvas = { w: 220, d: 220, h: 250 }, edges = true, theme } = $props();
+    // root: where the parts come from ("" = the working files). ghostRoot: another set
+    // drawn as a translucent ghost over them, for comparing versions. previewing: a
+    // saved version is in view, so nothing can be picked.
+    let { previews = $bindable(), projectId, version, active, root = "", ghostRoot = null, previewing = false, canvas = { w: 220, d: 220, h: 250 }, edges = true, theme } = $props();
+    let ghosts = [];
     let host;
     let viewer = $state.raw(null);
     let parts = $state([]);
@@ -26,10 +30,10 @@
     let pickNote = $state("");
 
     // Picking: click a face or edge to point the agent at it.
-    const canPick = $derived(!root);
+    const canPick = $derived(!root && !previewing);
     const myPicks = $derived(ui.picks.projectId === projectId ? ui.picks.items : []);
     $effect(() => {
-        const show = layout === "assembled" && !root ? myPicks : [];
+        const show = layout === "assembled" && canPick ? myPicks : [];
         viewer?.setHighlights(show);
     });
     $effect(() => {
@@ -105,7 +109,16 @@
         const key = projectId + "|" + layout;
         const reframe = loadedFor !== key;
         const next = await loadParts(projectId, layout, null, root, layout === "print" ? { ...canvas } : undefined, untrack(() => theme));
-        if (mine !== seq) return;
+        const ghostFrom = layout === "assembled" ? ghostRoot : null;
+        const nextGhosts = ghostFrom == null ? [] : (await loadParts(projectId, "assembled", null, ghostFrom, undefined, untrack(() => theme)))
+            .filter((p) => !p.reference)
+            .map((p) => ({ ...p, name: "ghost:" + p.name, ghost: true, color: ghostColor(untrack(() => theme)) }));
+        if (mine !== seq) {
+            for (const p of nextGhosts) p.geometry.dispose();
+            return;
+        }
+        const oldGhosts = ghosts;
+        ghosts = nextGhosts;
         // Switching layout on the same design animates each part between its
         // two places; a different design starts fresh.
         const switching = reframe && loadedFor.startsWith(projectId + "|");
@@ -118,10 +131,10 @@
         if (reframe) {
             viewer.autoFrame = true;
         }
-        viewer.show(parts, { hidden, edges, from });
-        if (!root) ui.shown = { projectId, parts: parts.length };
+        viewer.show([...parts, ...ghosts], { hidden, edges, from });
+        if (!previewing) ui.shown = { projectId, parts: parts.length };
         // The outgoing meshes stay on screen while they animate away.
-        setTimeout(() => old.forEach((p) => p.geometry?.dispose?.()), from ? 900 : 0);
+        setTimeout(() => [...old, ...oldGhosts].forEach((p) => p.geometry?.dispose?.()), from ? 900 : 0);
         loading = false;
         loaded = true;
     }
@@ -152,6 +165,7 @@
         projectId;
         layout;
         root;
+        ghostRoot;
         if (viewer) load();
     });
     $effect(() => {
@@ -164,15 +178,16 @@
         shownTheme = theme;
         if (!viewer || !parts.length) return;
         applyTheme(parts, theme);
+        for (const g of ghosts) g.color = ghostColor(theme);
         for (const p of parts) p.preview = viewer.partPreview(p);
         parts = [...parts];
-        viewer.show(parts, { hidden, edges });
+        viewer.show([...parts, ...ghosts], { hidden, edges });
     });
 
     $effect(() => {
         const showEdges = edges;
         untrack(() => {
-            if (parts.length) viewer.show(parts, { hidden, edges: showEdges });
+            if (parts.length) viewer.show([...parts, ...ghosts], { hidden, edges: showEdges });
         });
     });
 
@@ -193,7 +208,7 @@
 
     {#if !parts.length && loaded && !loading}
         <div class="hint">
-            {root ? "This version has no exported model" : `Blank canvas · ${canvas.w} × ${canvas.d} × ${canvas.h} mm`}
+            {root ? "This version has no exported model" : previewing ? "The current design has no exported model" : `Blank canvas · ${canvas.w} × ${canvas.d} × ${canvas.h} mm`}
         </div>
     {/if}
 

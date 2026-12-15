@@ -1,5 +1,6 @@
 <script>
-    import { ArrowLeft, SquarePen, Trash2, LoaderCircle, MessageSquareText, ChevronRight } from "@lucide/svelte";
+    import WorkingDots from "./WorkingDots.svelte";
+    import { ArrowLeft, SquarePen, Trash2, MessageSquareText, ChevronRight } from "@lucide/svelte";
 
     let { chatList = $bindable(false), threads = [], threadId, runningThread = null, unread = {}, onselect, onnew, ondelete } = $props();
     const stamp = t => t.updated || t.created;
@@ -49,7 +50,7 @@
     {:else}
         <button class="icon-btn back" title="Back to threads" aria-label="Back to threads" onclick={() => chatList = true}><ArrowLeft size={17} /></button>
         <span class="name" title={current?.title}>{current?.title || "Chat"}</span>
-        {#if othersRunning}<LoaderCircle size={13} class="spin thread-busy" aria-label="Working in another chat" />{:else if othersUnread}<span class="dot" aria-label="New replies in another chat"></span>{/if}
+        {#if othersRunning}<span class="thread-busy" title="Working in another chat"><WorkingDots size={11} label="Working in another chat" /></span>{:else if othersUnread}<span class="dot" aria-label="New replies in another chat"></span>{/if}
     {/if}
     <button class="new" onclick={() => enter()} title="New chat in this design">
         <SquarePen size={15} />
@@ -65,7 +66,7 @@
                 <div class="row">
                     <button class="pick" title={t.title} onclick={() => enter(t.id)}>
                         <span class="symbol" class:working={runningThread === t.id}>
-                            {#if runningThread === t.id}<LoaderCircle size={18} class="spin" />
+                            {#if runningThread === t.id}<WorkingDots size={14} />
                             {:else}<MessageSquareText size={18} />{/if}
                             {#if unread[t.id]}<span class="dot" aria-label="Unread"></span>{/if}
                         </span>
@@ -134,8 +135,9 @@
         border-radius: 50%;
         background: var(--ok);
     }
-    :global(.thread-busy) {
-        color: var(--ok);
+    .thread-busy {
+        display: inline-flex;
+        color: var(--text);
     }
     .overview {
         height: 54px;
@@ -193,7 +195,7 @@
         flex: none;
         color: var(--text-2);
     }
-    .symbol.working, strong { color: var(--ok); }
+    .symbol.working, strong { color: var(--text); }
     .symbol .dot {
         position: absolute;
         right: -2px;
