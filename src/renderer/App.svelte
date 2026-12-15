@@ -14,6 +14,11 @@
     let heroId = $state(null); // the card that morphs into the editor
     let meta = $state(null);
     let timeline = $state([]);
+    // Chats of the open design. running maps a design to the chat its agent works in.
+    let threads = $state([]);
+    let threadId = $state(null);
+    let threadUnread = $state({});
+    let context = $state(null);
     let running = $state({});
     let usage = $state(null);
     let modelVersion = $state(0);
@@ -39,7 +44,7 @@
     async function refreshProjects() {
         projects = await window.panda.projects.list();
         const r = {};
-        for (const p of projects) if (p.running) r[p.id] = true;
+        for (const p of projects) if (p.running) r[p.id] = p.runningThread || true;
         running = r;
         refreshThumbs();
     }
@@ -70,8 +75,12 @@
         const data = await window.panda.projects.open(id);
         meta = data.meta;
         timeline = data.timeline;
+        threads = data.threads;
+        threadId = data.threadId;
+        context = data.context;
+        threadUnread = {};
         usage = null;
-        if (data.running) running = { ...running, [id]: true };
+        if (data.running) running = { ...running, [id]: data.running };
         modelVersion++;
         filesVersion++;
     }
@@ -84,6 +93,8 @@
                 currentId = null;
                 meta = null;
                 timeline = [];
+                threads = [];
+                threadId = null;
                 await tick();
             });
             heroId = null;
@@ -97,6 +108,44 @@
             await tick();
         });
         heroId = null;
+    }
+
+    // ---- Chats within the open design
+    async function openThread(tid) {
+        if (!currentId || !tid || tid === threadId) return;
+        const data = await window.panda.threads.open(currentId, tid);
+        threadId = data.thread.id;
+        timeline = data.timeline;
+        threads = data.threads;
+        context = data.context;
+        delete threadUnread[tid];
+    }
+    async function newThread() {
+        if (!currentId) return;
+        const data = await window.panda.threads.create(currentId);
+        threads = data.threads;
+        if (data.thread.id !== threadId) {
+            const opened = await window.panda.threads.open(currentId, data.thread.id);
+            threadId = opened.thread.id;
+            timeline = opened.timeline;
+            context = opened.context;
+        }
+        requestAnimationFrame(() => document.querySelector(".composer.floating textarea")?.focus());
+    }
+    async function renameThread(tid, title) {
+        threads = await window.panda.threads.rename(currentId, tid, title);
+    }
+    async function deleteThread(tid) {
+        const r = await window.panda.threads.remove(currentId, tid);
+        if (r?.error) return notify(r.error);
+        if (r?.cancelled) return;
+        threads = r.threads;
+        delete threadUnread[tid];
+        if (tid === threadId) {
+            threadId = null;
+            await openThread(r.threadId);
+        }
+        notify("Chat deleted.");
     }
 
     async function create(title, theme) {
@@ -116,7 +165,8 @@
             ? ui.picks.items.map((p) => ({ label: p.label, partLabel: p.partLabel || "", description: p.description, point: p.point ? [...p.point] : null, thumb: p.thumb || null, color: p.color || null }))
             : [];
         const attachments = Array.from(files || [], (f) => ({ name: String(f.name), bytes: f.bytes }));
-        const r = await window.panda.agent.send({ projectId: id, text: String(text), images: Array.from(images || [], String), selections, files: attachments });
+        const thread = id === currentId ? threadId : null;
+        const r = await window.panda.agent.send({ projectId: id, threadId: thread, text: String(text), images: Array.from(images || [], String), selections, files: attachments });
         if (r?.error) {
             notify(r.error);
             if (/API key/.test(r.error)) ui.settings = true;
@@ -128,16 +178,30 @@
     }
 
     function onAgent(e) {
+        const here = e.projectId === currentId;
+        const inView = here && e.threadId === threadId;
         if (e.kind === "running") {
             delete views[e.projectId];
             delete overrides[e.projectId];
-            if (e.projectId === currentId) usage = null;
-            running = { ...running, [e.projectId]: e.running };
-            if (!e.running)
+            if (here) usage = null;
+            running = { ...running, [e.projectId]: e.running ? e.threadId || true : false };
+            if (!e.running) {
+                // A chat that finished out of view gets a dot in the switcher.
+                if (here && !inView) threadUnread = { ...threadUnread, [e.threadId]: true };
+                if (here) window.panda.threads.list(e.projectId).then((list) => e.projectId === currentId && (threads = list));
                 refreshProjects().then(() => {
                     const p = projects.find((x) => x.id === e.projectId);
                     if (p && e.projectId === currentId) meta = { ...meta, cost: p.cost, title: p.title };
                 });
+            }
+            return;
+        }
+        if (e.kind === "thread") {
+            if (here) threads = threads.map((t) => (t.id === e.thread.id ? { ...t, ...e.thread, messages: Math.max(t.messages || 0, e.thread.messages || 0) } : t));
+            return;
+        }
+        if (e.kind === "context") {
+            if (inView) context = e.context;
             return;
         }
         if (e.kind === "meta") {
@@ -151,8 +215,13 @@
             const view = agentView(e.item);
             if (view) views[e.projectId] = { ...view, id: e.item.id };
         }
-        if (e.projectId !== currentId) return;
-        if (e.kind === "item") timeline.push(e.item);
+        if (e.kind === "usage" && here) usage = { ...e.totals, seconds: e.seconds };
+        if (!inView) return;
+        if (e.kind === "item") {
+            timeline.push(e.item);
+            // A new message in this chat moves it to the top of the switcher.
+            if (e.item.kind === "user") threads = threads.map((t) => (t.id === threadId ? { ...t, messages: (t.messages || 0) + 1, updated: Date.now() } : t));
+        }
         else if (e.kind === "update") {
             const item = timeline.findLast((i) => i.id === e.id);
             if (item) Object.assign(item, e.patch);
@@ -162,7 +231,7 @@
         } else if (e.kind === "remove") {
             const i = timeline.findLastIndex((x) => x.id === e.id);
             if (i >= 0) timeline.splice(i, 1);
-        } else if (e.kind === "usage") usage = { ...e.totals, seconds: e.seconds };
+        }
     }
 
     async function changed(removedId) {
@@ -231,6 +300,15 @@
             onfollow={(enabled) => overrides[currentId] = enabled}
             {notify}
             running={!!running[currentId]}
+            {threads}
+            {threadId}
+            runningThread={typeof running[currentId] === "string" ? running[currentId] : null}
+            {threadUnread}
+            {context}
+            onthread={openThread}
+            onnewthread={newThread}
+            onrenamethread={renameThread}
+            ondeletethread={deleteThread}
             bind:draft
             onhome={() => open(null)}
             onsend={(text, images, files) => send(text, images, currentId, files)}
@@ -245,7 +323,11 @@
                 await refreshProjects();
                 notify(`Saved a copy as “${p.title}”.`);
             }}
-            onrestored={() => load(currentId)}
+            onrestored={async () => {
+                const tid = threadId;
+                await load(currentId);
+                if (tid && tid !== threadId) await openThread(tid);
+            }}
             ontheme={async (theme) => {
                 meta = { ...meta, theme };
                 await window.panda.projects.theme(currentId, theme);

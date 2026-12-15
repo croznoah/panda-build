@@ -8,8 +8,8 @@ import { Store, resolveIn, DEFAULT_CANVAS } from "./store.js";
 import { Sandbox } from "./sandbox.js";
 import { AgentBrowser } from "./agent-browser.js";
 import { createAdblock } from "./adblock.js";
-import { runTurn } from "./agent.js";
-import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE } from "./llm.js";
+import { runTurn, estimateContext } from "./agent.js";
+import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DEV_URL = process.env.VITE_DEV_URL;
@@ -60,7 +60,7 @@ const applyApiBase = () => setApiBase(loadSettings().apiBase || process.env.PAND
 
 let win, view, browser, store, sandbox, adblock;
 let adsBlocked = 0; // requests blocked on the current page
-const runs = new Map(); // projectId -> AbortController
+const runs = new Map(); // projectId -> { controller, threadId, inbox, next, abort }
 const pickers = new Map(); // projectId -> sandboxed face/edge picker (runtime/lib/pick.py)
 const watchers = new Map();
 let browserBounds = { x: 0, y: 0, width: 0, height: 0 };
@@ -193,12 +193,52 @@ async function makeDrawings(id) {
     return { ok: true };
 }
 
+const picksOf = (selections) =>
+    (selections || []).slice(0, 12).map((s) => ({ label: String(s.label || "").slice(0, 60), part: String(s.partLabel || "").slice(0, 60), thumb: typeof s.thumb === "string" && s.thumb.startsWith("data:image/png;base64,") ? s.thumb : null, color: /^#[0-9a-f]{6}$/i.test(s.color || "") ? s.color : null }));
+
+function startRun({ projectId, threadId, text, images, selections, files }, key) {
+    applyApiBase();
+    const settings = loadSettings();
+    const controller = new AbortController();
+    const run = { controller, threadId, inbox: { queue: [], deliver: null, closed: false }, next: null, abort: () => controller.abort() };
+    runs.set(projectId, run);
+    const emit = (event) => send("agent:event", { projectId, threadId, ...event });
+    emit({ kind: "running", running: true });
+    const dir = store.dir(projectId);
+    const ctx = {
+        dir,
+        browser,
+        sandbox,
+        onOutput: (data) => send("terminal:data", { projectId, data }),
+        signal: controller.signal,
+        render: (options) => requestRender(projectId, options),
+    };
+    const context = turnContext(projectId, selections);
+    const attachments = (Array.isArray(files) ? files : [])
+        .filter((f) => f && typeof f.name === "string" && /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off|dxf|svg|pdf)$/i.test(f.name) && f.bytes instanceof ArrayBuffer && f.bytes.byteLength <= 50 * 1024 * 1024)
+        .slice(0, 6)
+        .map((f) => ({ name: f.name, buffer: Buffer.from(f.bytes) }));
+    runTurn({ store, projectId, threadId, text, images, files: attachments, context, picks: picksOf(selections), effort: settings.effort, model: settings.model, apiKey: key, ctx, emit, signal: controller.signal, budget: settings.budget, inbox: run.inbox })
+        .catch((error) => emit({ kind: "item", item: { id: "err" + Date.now(), kind: "error", text: error.message } }))
+        .finally(() => {
+            try {
+                store.snapshot(projectId, String(text || "").split("\n")[0].trim() || "Design updated", String(text || "").trim());
+            } catch (error) {
+                console.error("Snapshot failed:", error.message);
+            }
+            runs.delete(projectId);
+            emit({ kind: "running", running: false });
+            // A message sent in the moment the turn was ending starts the next one.
+            if (run.next && !controller.signal.aborted && store.threads(projectId).some((t) => t.id === run.next.threadId)) startRun(run.next, key);
+        });
+}
+
 // Extra context for the agent's next turn: the latest simulation and what the
-// user pointed at.
-function turnContext(id, selections) {
+// user pointed at. Steering messages leave out the simulation summary.
+function turnContext(id, selections, simulation = true) {
     const lines = [];
     // Include small numerical summaries, never the mesh or the full field arrays.
-    try {
+    if (simulation) try {
         const file = resolveIn(store.dir(id), "simulation/summary.json");
         if (fs.existsSync(file) && fs.statSync(file).size < 32000) {
             lines.push("Latest simulation (check the STEP revision before reusing): " + fs.readFileSync(file, "utf8").slice(0, 3500));
@@ -310,7 +350,7 @@ function registerIpc() {
         sandboxInfo: { ...sandbox.describe(), problem: sandbox.problem() },
         platform: process.platform,
         hasKey: !!apiKey(),
-        models: MODELS,
+        models: MODELS.map((m) => ({ ...m, context: contextWindow(m.id) })),
         model: loadSettings().model,
         root: store.root,
     }));
@@ -331,13 +371,14 @@ function registerIpc() {
         if (patch.theme && ["system", "light", "dark"].includes(patch.theme)) nativeTheme.themeSource = patch.theme;
         saveSettings(next);
         applyApiBase();
+        if (patch.apiBase !== undefined && patch.apiBase !== s.apiBase) loadContextWindows();
         return true;
     });
 
     ipcMain.handle("projects:list", () =>
         store.list().map(({ dir, ...m }) => {
             const thumb = store.thumb(m.id);
-            return { ...m, running: runs.has(m.id), thumb: thumb?.data || null, thumbAt: thumb?.at || 0, modelAt: modelInfo(dir).version };
+            return { ...m, running: runs.has(m.id), runningThread: runs.get(m.id)?.threadId || null, thumb: thumb?.data || null, thumbAt: thumb?.at || 0, modelAt: modelInfo(dir).version };
         }),
     );
     ipcMain.handle("projects:thumb", (_e, id, data) => {
@@ -379,10 +420,13 @@ function registerIpc() {
         store.snapshot(id, "Before restoring an earlier version");
         store.restore(id, vid);
         const when = new Date(version.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-        const { history, timeline } = store.load(id);
+        // The note goes to the chat in view; other chats learn of the change
+        // when they next run (their files no longer match).
+        const { thread, history, timeline } = store.load(id);
         timeline.push({ id: "restore" + Date.now(), kind: "note", text: `Restored the version from ${when}` });
         history.push({ role: "user", content: `[Note: I restored an earlier version of the design (${when}: ${version.label}). The files in the project folder now match that version; read them again before changing anything.]` });
-        store.save(id, { history, timeline });
+        store.save(id, { history, timeline }, thread.id);
+        if (history.length > 1) store.updateThread(id, thread.id, { files: store.hashFiles(store.dir(id)) });
         store.snapshot(id, `Restored version from ${when}`);
         store.update(id, {});
         send("model:changed", { projectId: id, ...modelInfo(store.dir(id)) });
@@ -394,11 +438,55 @@ function registerIpc() {
         return meta;
     });
     ipcMain.handle("projects:open", (_e, id) => {
-        const { meta, timeline } = store.load(id);
+        const { meta, thread, timeline } = store.load(id);
         // Designs made before version history start with their current state.
         if (!store.versions(id).length && !runs.has(id)) store.snapshot(id, "Current design");
         watchProject(id);
-        return { meta: { ...meta, canvas: meta.canvas || { ...DEFAULT_CANVAS }, dir: undefined, path: meta.dir }, timeline, running: runs.has(id), model: modelInfo(meta.dir) };
+        return {
+            meta: { ...meta, canvas: meta.canvas || { ...DEFAULT_CANVAS }, dir: undefined, path: meta.dir },
+            threads: store.threads(id),
+            threadId: thread.id,
+            timeline,
+            context: estimateContext(store, id, thread.id),
+            running: runs.get(id)?.threadId || false,
+            model: modelInfo(meta.dir),
+        };
+    });
+
+    // ---- Chat threads
+    ipcMain.handle("threads:list", (_e, id) => store.threads(id));
+    ipcMain.handle("threads:open", (_e, id, tid) => {
+        store.setActiveThread(id, tid);
+        const { thread, timeline } = store.load(id, tid);
+        return { thread, timeline, context: estimateContext(store, id, thread.id), threads: store.threads(id) };
+    });
+    ipcMain.handle("threads:create", (_e, id) => {
+        const thread = store.createThread(id);
+        store.setActiveThread(id, thread.id);
+        return { thread, threads: store.threads(id), context: estimateContext(store, id, thread.id) };
+    });
+    ipcMain.handle("threads:rename", (_e, id, tid, title) => {
+        store.updateThread(id, tid, { title: String(title || "") });
+        return store.threads(id);
+    });
+    ipcMain.handle("threads:delete", async (_e, id, tid) => {
+        if (runs.get(id)?.threadId === tid) return { error: "Stop the agent before deleting this chat." };
+        const thread = store.threads(id).find((t) => t.id === tid);
+        if (!thread) return { error: "Chat not found" };
+        if (thread.messages) {
+            const { response } = await dialog.showMessageBox(win, {
+                type: "warning",
+                buttons: ["Delete chat", "Cancel"],
+                defaultId: 1,
+                cancelId: 1,
+                message: `Delete the chat “${thread.title}”?`,
+                detail: "Its messages are removed for good. The design's files and version history stay as they are.",
+            });
+            if (response !== 0) return { cancelled: true };
+        }
+        const next = store.deleteThread(id, tid);
+        const active = store.activeThread(id);
+        return { threads: store.threads(id), threadId: active?.id || next.id };
     });
     ipcMain.handle("projects:rename", (_e, id, title) => store.update(id, { title }));
     ipcMain.handle("projects:delete", async (_e, id) => {
@@ -573,42 +661,29 @@ function registerIpc() {
         return worker.request(request, 60000);
     });
 
-    ipcMain.handle("agent:send", async (_e, { projectId, text, images, selections, files }) => {
-        if (runs.has(projectId)) return { error: "Already running" };
+    // One run per design at a time: every chat edits the same files and sandbox.
+    // A message to the chat that is running steers it instead of starting a turn.
+    ipcMain.handle("agent:send", async (_e, payload) => {
+        const { projectId } = payload;
+        const threadId = payload.threadId || store.activeThread(projectId).id;
+        const run = runs.get(projectId);
+        if (run) {
+            if (run.threadId !== threadId) {
+                const title = store.threads(projectId).find((t) => t.id === run.threadId)?.title || "another chat";
+                return { error: `Panda is working in “${title}”. Wait for it to finish or stop it first.` };
+            }
+            const text = String(payload.text || "").trim();
+            if (!text) return { error: "Type a message to steer Panda." };
+            const msg = { text, context: turnContext(projectId, payload.selections, false), picks: picksOf(payload.selections) };
+            // Just finishing: the message becomes the next turn instead.
+            if (run.inbox.closed) run.next = { ...payload, threadId };
+            else if (run.inbox.deliver) run.inbox.deliver(msg);
+            else run.inbox.queue.push(msg);
+            return { ok: true, steered: true };
+        }
         const key = apiKey();
         if (!key) return { error: "Add an API key in Settings (an OpenRouter key, or the token for your class or club gateway)." };
-        applyApiBase();
-        const settings = loadSettings();
-        const controller = new AbortController();
-        runs.set(projectId, controller);
-        const emit = (event) => send("agent:event", { projectId, ...event });
-        emit({ kind: "running", running: true });
-        const dir = store.dir(projectId);
-        const ctx = {
-            dir,
-            browser,
-            sandbox,
-            onOutput: data => send("terminal:data", { projectId, data }),
-            signal: controller.signal,
-            render: (options) => requestRender(projectId, options),
-        };
-        const context = turnContext(projectId, selections);
-        const picks = (selections || []).slice(0, 12).map((s) => ({ label: String(s.label || "").slice(0, 60), part: String(s.partLabel || "").slice(0, 60), thumb: typeof s.thumb === "string" && s.thumb.startsWith("data:image/png;base64,") ? s.thumb : null, color: /^#[0-9a-f]{6}$/i.test(s.color || "") ? s.color : null }));
-        const attachments = (Array.isArray(files) ? files : [])
-            .filter((f) => f && typeof f.name === "string" && /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off|dxf|svg|pdf)$/i.test(f.name) && f.bytes instanceof ArrayBuffer && f.bytes.byteLength <= 50 * 1024 * 1024)
-            .slice(0, 6)
-            .map((f) => ({ name: f.name, buffer: Buffer.from(f.bytes) }));
-        runTurn({ store, projectId, text, images, files: attachments, context, picks, effort: settings.effort, model: settings.model, apiKey: key, ctx, emit, signal: controller.signal, budget: settings.budget })
-            .catch((error) => emit({ kind: "item", item: { id: "err" + Date.now(), kind: "error", text: error.message } }))
-            .finally(() => {
-                try {
-                    store.snapshot(projectId, String(text || "").split("\n")[0].trim() || "Design updated", String(text || "").trim());
-                } catch (error) {
-                    console.error("Snapshot failed:", error.message);
-                }
-                runs.delete(projectId);
-                emit({ kind: "running", running: false });
-            });
+        startRun({ ...payload, threadId }, key);
         return { ok: true };
     });
     ipcMain.handle("agent:stop", (_e, projectId) => {
@@ -762,6 +837,7 @@ app.whenReady().then(() => {
     store = new Store(process.env.PANDA_PROJECTS || path.join(app.getPath("documents"), "Panda Build"));
     sandbox = new Sandbox({ runtimeDir: path.join(ROOT, "runtime") });
     applyApiBase();
+    loadContextWindows();
     registerIpc();
     createWindow();
     startCaptureServer();

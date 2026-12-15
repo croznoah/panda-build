@@ -3,6 +3,7 @@
     import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, Palette, DraftingCompass, LoaderCircle, Layers, Globe, Shapes } from "@lucide/svelte";
     import { designTitle } from "../../design-title.js";
     import Chat from "./Chat.svelte";
+    import ThreadBar from "./ThreadBar.svelte";
     import Composer from "./Composer.svelte";
     import Panel from "./Panel.svelte";
     import History from "./History.svelte";
@@ -12,7 +13,14 @@
     import Menu from "./Menu.svelte";
     import { ui } from "./ui.svelte.js";
 
-    let { meta, timeline, info, usage, modelVersion, filesVersion, view, following, onfollow, notify, running, draft = $bindable(null), onhome, onsend, onstop, onrename, oncopy, onrestored, oncanvas, ontheme } = $props();
+    // running: the agent is working on this design; runningThread: in which chat.
+    let {
+        meta, timeline, info, usage, modelVersion, filesVersion, view, following, onfollow, notify, running, draft = $bindable(null),
+        threads = [], threadId = null, runningThread = null, threadUnread = {}, context = null, onthread, onnewthread, onrenamethread, ondeletethread,
+        onhome, onsend, onstop, onrename, oncopy, onrestored, oncanvas, ontheme,
+    } = $props();
+    const liveHere = $derived(!!runningThread && runningThread === threadId);
+    const busyTitle = $derived(runningThread && runningThread !== threadId ? threads.find((t) => t.id === runningThread)?.title || "another chat" : null);
 
     let sideOpen = $state(localStorage.getItem("chatOpen") !== "0");
     let sideWidth = $state(Number(localStorage.getItem("chatWidth")) || 420);
@@ -47,9 +55,9 @@
         }
     });
     const target = $derived(following && !preview ? view : null);
-    const tool = $derived(running ? timeline.at(-1) : null);
-    const action = $derived(tool?.kind === "tool" && tool.status === "running"
-        ? (tool.id === view?.id ? view.action : "Inspecting design") : "Working");
+    const tool = $derived(liveHere ? timeline.at(-1) : null);
+    const action = $derived(busyTitle ? `Working in “${busyTitle}”` : tool?.kind === "tool" && tool.status === "running"
+        ? (tool.id === view?.id ? view.action : "Inspecting design") : tool?.kind === "thinking" ? "Thinking" : "Working");
     let followTimer;
     onMount(() => window.panda.on.simulation(({ projectId, completed }) => {
         if (completed && projectId === meta.id && !preview) {
@@ -250,7 +258,10 @@
                 </div>
                 <div class="side-body">
                     <div class="pane" class:shown={side === "chat"}>
-                        <Chat {meta} {timeline} {running} {info} {onsend} {onstop} bind:draft />
+                        <div class="chat-col">
+                            <ThreadBar {threads} {threadId} {runningThread} unread={threadUnread} onselect={onthread} onnew={onnewthread} onrename={onrenamethread} ondelete={ondeletethread} />
+                            <Chat {meta} {timeline} running={liveHere} {info} {onsend} {onstop} bind:draft />
+                        </div>
                     </div>
                     <div class="pane" class:shown={side === "history"}>
                         <History
@@ -272,11 +283,14 @@
                 <Composer
                     floating
                     {onstop}
-                    {running}
+                    running={liveHere}
+                    busyElsewhere={busyTitle}
+                    onshowbusy={() => ((side = "chat"), (sideOpen = true), onthread(runningThread))}
+                    {context}
                     bind:draft
                     projectId={meta.id}
                     onsend={(...args) => ((side = "chat"), onsend(...args))}
-                    placeholder={running ? "Panda is working…" : !timeline.length ? "Describe a part or paste a link…" : "Ask for changes or paste a link…"}
+                    placeholder={!timeline.length ? (threads.length > 1 ? "Start a new conversation about this design…" : "Describe a part or paste a link…") : "Ask for changes or paste a link…"}
                 />
             </div>
         </aside>
@@ -479,6 +493,10 @@
     .pane > :global(*) {
         flex: 1;
         min-height: 0;
+    }
+    .chat-col {
+        display: flex;
+        flex-direction: column;
     }
     .pane.shown {
         visibility: visible;

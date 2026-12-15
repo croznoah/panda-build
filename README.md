@@ -6,6 +6,9 @@ A desktop CAD agent. Paste a product link, drop in photos, or describe a part. P
 
 - **Drive.** The home screen lists every design as a card with a rendered thumbnail. Search, star, rename, copy, show in folder or move to Trash from a card's menu or by right-clicking. Start a new design from the box at the top.
 - **Editor.** The model panel takes most of the window. The chat sits on the left; hide it with the sidebar button or Ctrl+B, and resize it by dragging its edge.
+- **Chats.** A design can have any number of chats. Use **New chat** above the conversation to start one, and the chat switcher to go back to an earlier one, rename it or delete it. All chats share the design's files, so the agent works in one chat at a time; a chat whose files changed elsewhere is told to read them again. While the agent works, the reasoning trace streams in a clipped window and folds into "Thought for Ns".
+- **Steering.** While Panda is working, the send button becomes **Steer**: your message appears in the chat right away and the agent reads it at its next step (or keeps going if it was about to finish). Stop is beside it.
+- **Context.** The small pie in the composer shows how much of the model's context window the chat uses. Click it for a colour-coded breakdown: system prompt, tool definitions, your messages, images, replies and tool results.
 - **Terminal.** Type directly into the Bash prompt. Tab completes paths, Up and Down recall commands, and Ctrl+C interrupts a program. Use Ctrl+Shift+C and Ctrl+Shift+V to copy and paste. Shell state lasts while the design is open. The agent has a separate output tab. Both use the same project folder at `/work` without network access.
 - **Version history.** Each finished agent turn saves a snapshot of the design's files (references are kept separately). Open the history button to preview any version in the viewer, then restore it or save it as a copy. Restoring first saves the current state, so nothing is lost.
 - **Simulation.** Describe loads, fixtures, materials and desired studies in chat. Panda loads the simulation skill, writes a project Python script and runs it in the sandbox. Inspect setup overlays, mesh, stress, displacement and other fields in Simulation. Click a point to draft a follow-up question. Compare recent runs or export the selected PDF report. Changes and reruns go through chat.
@@ -57,7 +60,7 @@ Requirements: `uv` for the Python runtime and Node 22. Linux also needs `bwrap` 
 - **Skills.** Focused modeling guides in `runtime/skills/*.md` (front matter: `name`, `description`). The agent sees the list in its `skill` tool and loads one when the design needs it, so the system prompt stays short. Add a file to add a skill.
 - **Visual self-checks.** The `render` tool draws labeled orthographic views (with a 10 mm grid, scale bar, optional section cut, optional zoom onto one region and the reference photo alongside), so the agent compares its model to the source and fixes mismatches.
 
-Designs are saved in `~/Documents/Panda Build/<date-id>/`: `model.py`, `notes.md` (research and plan), `refs/` (downloads) and `out/` (exports). Chat history, version snapshots and the Drive thumbnail live in each folder's `.panda/` subfolder.
+Designs are saved in `~/Documents/Panda Build/<date-id>/`: `model.py`, `notes.md` (research and plan), `refs/` (downloads) and `out/` (exports). Chats (`.panda/threads/`), version snapshots and the Drive thumbnail live in each folder's `.panda/` subfolder.
 
 ## Layout
 

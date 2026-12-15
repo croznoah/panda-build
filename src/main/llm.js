@@ -11,10 +11,27 @@ export function setApiBase(url) {
 export const usingOpenRouter = () => apiBase === DEFAULT_API_BASE;
 const endpoint = () => apiBase + "/chat/completions";
 export const DEFAULT_MODEL = "openai/gpt-6.2-sol";
+// `context` is the fallback window in tokens; the provider's model list
+// replaces it when it can be read (see loadContextWindows).
 export const MODELS = [
-    { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "OpenAI" },
-    { id: "google/gemini-4-neon", label: "Gemini Neon", provider: "Google" },
+    { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "OpenAI", context: 400000 },
+    { id: "google/gemini-4-neon", label: "Gemini Neon", provider: "Google", context: 1000000 },
 ];
+const windows = new Map();
+/** The model's context window in tokens. */
+export const contextWindow = (id) => windows.get(id) || MODELS.find((m) => m.id === id)?.context || 200000;
+/** Read context lengths from the gateway's model list (OpenRouter publishes them). Failures keep the fallbacks. */
+export async function loadContextWindows() {
+    try {
+        const response = await fetch(apiBase + "/models", { signal: AbortSignal.timeout(10000) });
+        if (!response.ok) return;
+        const data = await response.json();
+        for (const m of data?.data || []) {
+            const n = Number(m.context_length || m.top_provider?.context_length);
+            if (MODELS.some((x) => x.id === m.id) && n > 1000) windows.set(m.id, n);
+        }
+    } catch {}
+}
 export const validModel = (id) => (MODELS.some((m) => m.id === id) ? id : DEFAULT_MODEL);
 export const EFFORTS = [
     { id: "low", label: "Low" },
@@ -23,10 +40,11 @@ export const EFFORTS = [
     { id: "xhigh", label: "Extra" },
 ];
 
-export async function chat({ apiKey, messages, tools, signal, onText, onToolStart, reasoning = "medium", model = DEFAULT_MODEL }) {
+export async function chat({ apiKey, messages, tools, signal, onText, onReasoning, onRetry, onToolStart, reasoning = "medium", model = DEFAULT_MODEL }) {
     let lastError;
     for (let attempt = 0; attempt < 3; attempt++) {
         try {
+            if (attempt) onRetry?.();
             return await once();
         } catch (error) {
             lastError = error;
@@ -108,6 +126,16 @@ export async function chat({ apiKey, messages, tools, signal, onText, onToolStar
                 if (chunk.usage) usage = chunk.usage;
                 const delta = chunk.choices?.[0]?.delta;
                 if (!delta) continue;
+                // Reasoning arrives as `reasoning` (OpenRouter), `reasoning_content`
+                // (some OpenAI-compatible gateways) or only as `reasoning_details`.
+                // Encrypted reasoning has no readable text and is skipped.
+                const thought =
+                    (typeof delta.reasoning === "string" && delta.reasoning) ||
+                    (typeof delta.reasoning_content === "string" && delta.reasoning_content) ||
+                    (Array.isArray(delta.reasoning_details)
+                        ? delta.reasoning_details.map((d) => (d?.type === "reasoning.encrypted" ? "" : d?.text || d?.summary || "")).join("")
+                        : "");
+                if (thought) onReasoning?.(thought);
                 if (delta.content) {
                     content += delta.content;
                     onText?.(delta.content);
@@ -134,6 +162,7 @@ export async function chat({ apiKey, messages, tools, signal, onText, onToolStar
                 cost: usage?.cost || 0,
                 prompt: usage?.prompt_tokens || 0,
                 completion: usage?.completion_tokens || 0,
+                reasoning: usage?.completion_tokens_details?.reasoning_tokens || 0,
                 cached: usage?.prompt_tokens_details?.cached_tokens || 0,
             },
         };

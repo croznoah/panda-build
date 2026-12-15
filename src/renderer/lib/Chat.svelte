@@ -7,11 +7,13 @@
     ];
     import { tick } from "svelte";
     import { md } from "./markdown.js";
-    import { CircleAlert, MessageCircleQuestion, ArrowDown, Link2, DraftingCompass, Cog, MousePointer2 } from "@lucide/svelte";
+    import { CircleAlert, MessageCircleQuestion, ArrowDown, Link2, DraftingCompass, Cog, MousePointer2, CornerDownRight } from "@lucide/svelte";
     import { chatBlocks } from "./chat-blocks.js";
     import ToolGroup from "./ToolGroup.svelte";
     import ProjectImage from "./ProjectImage.svelte";
+    import Thinking from "./Thinking.svelte";
 
+    // running: the agent is working in this chat (not another of the design's chats).
     let { meta, timeline, running, info, onsend, onstop, draft = $bindable(null) } = $props();
     let scroller;
     let pinned = $state(true);
@@ -23,6 +25,7 @@
         const last = timeline.at(-1);
         last?.text?.length;
         last?.status;
+        running;
         if (pinned) tick().then(() => scroller && (scroller.scrollTop = scroller.scrollHeight));
     });
 
@@ -31,6 +34,19 @@
     }
 
     const fmtClock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?([AP])M/i, (_, a) => a.toLowerCase() + "m");
+    // Between steps nothing streams yet: hold the place with a "Thinking" label.
+    const waiting = $derived.by(() => {
+        if (!running) return false;
+        // A steering message just sent doesn't end what is streaming above it.
+        const last = timeline.findLast((i) => !i.steer);
+        if (!last) return true;
+        if (last.kind === "thinking" && last.streaming) return false;
+        if (last.kind === "assistant" && last.streaming && last.text) return false;
+        if (last.kind === "tool" && last.status === "running") return false;
+        return true;
+    });
+    const steerNote = { pending: "Steering · read at Panda’s next step", delivered: "Steered", held: "Not read yet · goes with your next message" };
+
     const fmtTime = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
 </script>
 
@@ -54,7 +70,10 @@
             {/if}
             {#each blocks as block (block.id)}
                 {#if block.kind === "user"}
-                    <div class="user">
+                    <div class="user" class:steer={block.steer}>
+                        {#if block.steer}
+                            <span class="steer-tag" class:pending={block.steer === "pending"}><CornerDownRight size={12} strokeWidth={2.2} />{steerNote[block.steer] || "Steered"}</span>
+                        {/if}
                         {#if block.images?.length}
                             <div class="uimgs">
                                 {#each block.images as rel}
@@ -87,6 +106,8 @@
                     {#if block.text}
                         <div class="assistant md">{@html md(block.text)}</div>
                     {/if}
+                {:else if block.kind === "thinking"}
+                    <Thinking item={block} />
                 {:else if block.kind === "tools"}
                     <ToolGroup items={block.items} projectId={meta.id} live={running && (block === blocks.at(-1) || (blocks.at(-1)?.streaming && block === blocks.at(-2)))} />
                 {:else if block.kind === "question"}
@@ -105,8 +126,8 @@
                     </div>
                 {/if}
             {/each}
-            {#if running && !(timeline.at(-1)?.kind === "assistant" && timeline.at(-1)?.text) && timeline.at(-1)?.kind !== "tool"}
-                <div class="thinking"><span></span><span></span><span></span></div>
+            {#if waiting}
+                <Thinking />
             {/if}
         </div>
     </div>
@@ -364,35 +385,27 @@
         color: var(--muted);
         margin: -2px 0 6px;
     }
-    .thinking {
-        display: flex;
+    .user.steer .bubble {
+        background: var(--surface);
+        color: var(--text);
+        border: 1.5px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+        box-shadow: none;
+    }
+    .user.steer .bubble::selection {
+        background: var(--accent-bg);
+    }
+    .steer-tag {
+        display: inline-flex;
+        align-items: center;
         gap: 5px;
-        padding: 8px 4px;
+        margin-bottom: -2px;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--muted);
     }
-    .thinking span {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: var(--muted);
-        animation: bounce 1.1s var(--ease) infinite;
-    }
-    .thinking span:nth-child(2) {
-        animation-delay: 0.14s;
-    }
-    .thinking span:nth-child(3) {
-        animation-delay: 0.28s;
-    }
-    @keyframes bounce {
-        0%,
-        60%,
-        100% {
-            transform: none;
-            opacity: 0.45;
-        }
-        30% {
-            transform: translateY(-4px);
-            opacity: 1;
-        }
+    .steer-tag.pending {
+        color: var(--text-2);
+        animation: pulse 1.6s var(--ease) infinite;
     }
     .jump {
         position: absolute;

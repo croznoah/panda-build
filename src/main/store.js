@@ -22,6 +22,26 @@ function walkFiles(dir, rel = "", out = []) {
     return out;
 }
 
+const readJson = (file) => {
+    try {
+        return JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+        return [];
+    }
+};
+const newThreadId = () => "t" + Date.now().toString(36) + randomUUID().slice(0, 4);
+
+/** A chat's name from its first message: the first line, links shortened, at most 48 characters. */
+export function threadTitle(text) {
+    const line = String(text || "")
+        .split("\n")
+        .map((l) => l.trim())
+        .find(Boolean);
+    if (!line) return "";
+    const clean = line.replace(/https?:\/\/(?:www\.)?([^/\s]+)\S*/g, "$1").replace(/\s+/g, " ").trim();
+    return clean.length > 48 ? clean.slice(0, 47).replace(/\s+\S*$/, "") + "…" : clean;
+}
+
 export class Store {
     constructor(root) {
         this.root = root;
@@ -54,8 +74,7 @@ export class Store {
         fs.mkdirSync(path.join(dir, "refs"), { recursive: true });
         const meta = { id, title: designTitle(title) || "New design", created: Date.now(), updated: Date.now(), cost: 0, canvas: { ...DEFAULT_CANVAS } };
         this.writeMeta(dir, meta);
-        fs.writeFileSync(path.join(dir, ".panda", "history.json"), "[]");
-        fs.writeFileSync(path.join(dir, ".panda", "timeline.json"), "[]");
+        this.createThread(id);
         return { ...meta, dir };
     }
 
@@ -76,27 +95,132 @@ export class Store {
         return next;
     }
 
-    load(id) {
-        const dir = this.dir(id);
-        const read = (name) => {
-            try {
-                return JSON.parse(fs.readFileSync(path.join(dir, ".panda", name), "utf8"));
-            } catch {
-                return [];
-            }
-        };
-        return { meta: this.meta(id), history: read("history.json"), timeline: read("timeline.json") };
+    // ---- Chat threads: each design holds any number of separate conversations
+    // in .panda/threads/<thread>/ (history.json for the model, timeline.json for
+    // the UI), listed in .panda/threads/index.json. They share the design's files.
+
+    threadsFile(dir) {
+        return path.join(dir, ".panda", "threads", "index.json");
     }
 
-    save(id, { history, timeline }) {
+    /** The design's threads, oldest first. Designs from before threads get one, holding their chat. */
+    threads(id) {
         const dir = this.dir(id);
+        try {
+            const list = JSON.parse(fs.readFileSync(this.threadsFile(dir), "utf8"));
+            if (Array.isArray(list) && list.length) return list;
+        } catch {}
+        const tid = newThreadId();
+        const folder = path.join(dir, ".panda", "threads", tid);
+        fs.mkdirSync(folder, { recursive: true });
+        let count = 0;
+        for (const name of ["history.json", "timeline.json"]) {
+            const legacy = path.join(dir, ".panda", name);
+            if (fs.existsSync(legacy)) fs.renameSync(legacy, path.join(folder, name));
+            else fs.writeFileSync(path.join(folder, name), "[]");
+        }
+        try {
+            count = JSON.parse(fs.readFileSync(path.join(folder, "timeline.json"), "utf8")).filter((i) => i.kind === "user").length;
+        } catch {}
+        const first = readJson(path.join(folder, "timeline.json")).find((i) => i.kind === "user");
+        const meta = this.meta(id);
+        const thread = { id: tid, title: threadTitle(first?.text) || (count ? "Chat" : "New chat"), created: meta.created || Date.now(), updated: meta.updated || Date.now(), messages: count };
+        this.writeThreads(dir, [thread]);
+        return [thread];
+    }
+
+    writeThreads(dir, list) {
+        const file = this.threadsFile(dir);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file + ".tmp", JSON.stringify(list, null, 1));
+        fs.renameSync(file + ".tmp", file);
+    }
+
+    /** The thread a design opens on: the last one viewed, else the newest. */
+    activeThread(id) {
+        const list = this.threads(id);
+        const want = this.meta(id).thread;
+        return list.find((t) => t.id === want) || list.at(-1);
+    }
+
+    setActiveThread(id, tid) {
+        const meta = this.meta(id);
+        if (!this.threads(id).some((t) => t.id === tid) || meta.thread === tid) return;
+        this.writeMeta(meta.dir, { ...meta, thread: tid });
+    }
+
+    /** Start a thread, or return an existing empty one so blank chats don't pile up. */
+    createThread(id) {
+        const dir = this.dir(id);
+        const list = this.threads(id);
+        const empty = list.find((t) => !t.messages);
+        if (empty) return empty;
+        const thread = { id: newThreadId(), title: "New chat", created: Date.now(), updated: Date.now(), messages: 0 };
+        const folder = path.join(dir, ".panda", "threads", thread.id);
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(path.join(folder, "history.json"), "[]");
+        fs.writeFileSync(path.join(folder, "timeline.json"), "[]");
+        this.writeThreads(dir, [...list, thread]);
+        return thread;
+    }
+
+    /** Change a thread's index entry (title, counts, context usage). */
+    updateThread(id, tid, patch) {
+        const dir = this.dir(id);
+        const list = this.threads(id);
+        const thread = list.find((t) => t.id === tid);
+        if (!thread) throw Error("Chat not found");
+        if ("title" in patch) {
+            const title = threadTitle(patch.title);
+            if (!title) delete patch.title;
+            else patch.title = title;
+        }
+        Object.assign(thread, patch);
+        this.writeThreads(dir, list);
+        return thread;
+    }
+
+    /** Delete a thread. The design always keeps at least one, so deleting the last leaves a fresh one. */
+    deleteThread(id, tid) {
+        const dir = this.dir(id);
+        const list = this.threads(id).filter((t) => t.id !== tid);
+        if (!/^[\w-]+$/.test(tid)) throw Error("Chat not found");
+        fs.rmSync(path.join(dir, ".panda", "threads", tid), { recursive: true, force: true });
+        this.writeThreads(dir, list);
+        if (!list.length) return this.createThread(id);
+        return list.at(-1);
+    }
+
+    load(id, tid) {
+        const dir = this.dir(id);
+        const thread = (tid && this.threads(id).find((t) => t.id === tid)) || this.activeThread(id);
+        const folder = path.join(dir, ".panda", "threads", thread.id);
+        return { meta: this.meta(id), thread, history: readJson(path.join(folder, "history.json")), timeline: readJson(path.join(folder, "timeline.json")) };
+    }
+
+    save(id, { history, timeline }, tid) {
+        const dir = this.dir(id);
+        tid ||= this.activeThread(id).id;
+        const folder = path.join(dir, ".panda", "threads", tid);
+        // A thread deleted while its run was stopping is not brought back.
+        if (!fs.existsSync(folder)) return;
         const write = (name, value) => {
-            const file = path.join(dir, ".panda", name);
+            const file = path.join(folder, name);
             fs.writeFileSync(file + ".tmp", JSON.stringify(value));
             fs.renameSync(file + ".tmp", file);
         };
         if (history) write("history.json", history);
-        if (timeline) write("timeline.json", timeline);
+        if (timeline) {
+            write("timeline.json", timeline);
+            const list = this.threads(id);
+            const thread = list.find((t) => t.id === tid);
+            const messages = timeline.filter((i) => i.kind === "user").length;
+            if (thread && thread.messages !== messages) {
+                thread.messages = messages;
+                thread.updated = Date.now();
+                this.writeThreads(dir, list);
+            }
+        }
     }
 
     // ---- Versions: a snapshot of the working files after each agent turn.
@@ -157,6 +281,8 @@ export class Store {
     copy(id, vid = null) {
         const from = this.meta(id);
         const created = this.create("Copy of " + from.title);
+        // The copy takes the source's chats in place of its own blank one.
+        fs.rmSync(path.join(created.dir, ".panda", "threads"), { recursive: true, force: true });
         fs.cpSync(from.dir, created.dir, {
             recursive: true,
             filter: (src) => !src.startsWith(path.join(from.dir, ".panda", "versions")) && !src.endsWith(path.join(".panda", "project.json")) && !src.endsWith("thumb.png"),

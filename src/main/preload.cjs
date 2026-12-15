@@ -41,6 +41,13 @@ contextBridge.exposeInMainWorld("panda", {
     simulation: (id, request) => ipcRenderer.invoke("simulation:request", id, request),
     pick: (id, request) => ipcRenderer.invoke("pick:query", id, request),
     saveMat: (paper) => ipcRenderer.invoke("mat:save", paper),
+    threads: {
+        list: (id) => ipcRenderer.invoke("threads:list", id),
+        open: (id, threadId) => ipcRenderer.invoke("threads:open", id, threadId),
+        create: (id) => ipcRenderer.invoke("threads:create", id),
+        rename: (id, threadId, title) => ipcRenderer.invoke("threads:rename", id, threadId, title),
+        remove: (id, threadId) => ipcRenderer.invoke("threads:delete", id, threadId),
+    },
     agent: {
         send: (payload) => ipcRenderer.invoke("agent:send", payload),
         stop: (id) => ipcRenderer.invoke("agent:stop", id),

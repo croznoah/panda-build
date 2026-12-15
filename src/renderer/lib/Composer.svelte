@@ -1,10 +1,15 @@
 <script>
     import { pickInk } from "./pick-color.js";
-    import { ArrowUp, Square, Plus, X, MousePointer2, Ruler, Box, FileText } from "@lucide/svelte";
+    import { ArrowUp, Square, Plus, X, MousePointer2, Ruler, Box, FileText, CornerDownRight, LoaderCircle } from "@lucide/svelte";
     import ModelPicker from "./ModelPicker.svelte";
+    import ContextMeter from "./ContextMeter.svelte";
     import { ui, removePick } from "./ui.svelte.js";
 
-    let { onsend, onstop = null, running = false, placeholder = "Describe a part or paste a product link…", autofocus = false, large = false, draft = $bindable(null), projectId = null, floating = false } = $props();
+    // running: the agent is working on this conversation. A message sent then
+    // steers it (text and model selections; attachments wait for the next turn).
+    // busyElsewhere: the title of another chat of this design the agent is working in.
+    let { onsend, onstop = null, running = false, placeholder = "Describe a part or paste a product link…", autofocus = false, large = false, draft = $bindable(null), projectId = null, floating = false, busyElsewhere = null, onshowbusy = null, context = undefined } = $props();
+    const steering = $derived(running && !busyElsewhere);
     const picks = $derived(projectId && ui.picks.projectId === projectId ? ui.picks.items : []);
     // Selecting on the model is offered only when this design has one.
     const canSelect = $derived(!!projectId && ui.shown.projectId === projectId && ui.shown.parts > 0);
@@ -65,9 +70,18 @@
         }
     }
 
+    let sending = $state(false);
     async function submit() {
         const value = text.trim();
-        if ((!value && !images.length && !files.length) || running) return;
+        if (busyElsewhere || sending) return;
+        if (steering) {
+            if (!value) return;
+            sending = true;
+            const ok = await onsend(value, [], []).finally(() => (sending = false));
+            if (ok !== false) text = "";
+            return;
+        }
+        if (!value && !images.length && !files.length) return;
         const fallback = files.length && !images.length ? "Use the attached files." : "Recreate this as a printable part.";
         const message = (value || fallback) + (shared ? "\n\n" + pageContext(shared) : "");
         const ok = await onsend(message, images, files);
@@ -82,6 +96,7 @@
 
 <div
     class="composer"
+    class:steering
     class:large
     class:floating
     class:drag={dragOver}
@@ -97,6 +112,13 @@
         addFiles(e.dataTransfer.files);
     }}
 >
+    {#if busyElsewhere}
+        <div class="elsewhere" role="status">
+            <LoaderCircle size={13} class="spin" />
+            <span>Panda is working in <strong>{busyElsewhere}</strong></span>
+            {#if onshowbusy}<button onclick={onshowbusy}>Go to chat</button>{/if}
+        </div>
+    {/if}
     {#if shared}
         <div class="shared">
             <span>Shared from Chrome</span>
@@ -145,8 +167,8 @@
         bind:this={input}
         bind:value={text}
         rows="1"
-        {placeholder}
-        aria-label="Message to Panda"
+        placeholder={steering ? "Steer Panda: it reads this at its next step…" : busyElsewhere ? "Wait for Panda to finish in the other chat…" : placeholder}
+        aria-label={steering ? "Steering message to Panda" : "Message to Panda"}
         onpaste={(e) => {
             const files = [...(e.clipboardData?.files || [])];
             if (files.length) {
@@ -173,7 +195,7 @@
                 e.currentTarget.value = "";
             }}
         />
-        <button class="attach" class:solo={!canSelect} title="Attach images, CAD models (STEP, IGES, 3MF, STL, OBJ, FreeCAD…), DXF, SVG or PDFs" aria-label="Attach files" onclick={() => fileInput.click()}>
+        <button class="attach" class:solo={!canSelect} disabled={steering} title={steering ? "Attachments can be sent once Panda finishes" : "Attach images, CAD models (STEP, IGES, 3MF, STL, OBJ, FreeCAD…), DXF, SVG or PDFs"} aria-label="Attach files" onclick={() => fileInput.click()}>
             <Plus size={22} strokeWidth={1.8} />
         </button>
         {#if canSelect}
@@ -191,10 +213,18 @@
         {#if ui.efforts.length}
             <ModelPicker />
         {/if}
-        {#if running}
-            <button class="send stop" title="Stop" onclick={onstop}><Square size={13} fill="currentColor" /></button>
+        {#if context !== undefined}
+            <ContextMeter {context} />
+        {/if}
+        {#if steering}
+            {#if text.trim()}
+                <button class="steer" title="Send now: Panda reads it at its next step and adjusts (Enter)" onclick={submit} disabled={sending}>
+                    <CornerDownRight size={15} strokeWidth={2.2} /> Steer
+                </button>
+            {/if}
+            <button class="send stop" title="Stop" aria-label="Stop" onclick={onstop}><Square size={13} fill="currentColor" /></button>
         {:else}
-            <button class="send" title="Send" disabled={!text.trim() && !images.length && !files.length} onclick={submit}><ArrowUp size={20} strokeWidth={2} /></button>
+            <button class="send" title={busyElsewhere ? "Panda is working in another chat" : "Send"} disabled={!!busyElsewhere || (!text.trim() && !images.length && !files.length)} onclick={submit}><ArrowUp size={20} strokeWidth={2} /></button>
         {/if}
     </div>
 </div>
@@ -317,8 +347,80 @@
     .attach {
         color: var(--text);
     }
-    .attach:hover {
+    .attach:hover:not(:disabled) {
         color: var(--text);
+        background: var(--bg-3);
+    }
+    .attach:disabled {
+        opacity: 0.35;
+        cursor: default;
+    }
+    /* Steering: the agent is working, and what is typed now redirects it. */
+    .composer.steering {
+        border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+    }
+    .steer {
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 36px;
+        padding: 0 15px 0 12px;
+        border-radius: 999px;
+        background: var(--accent);
+        color: var(--on-accent);
+        font-size: 13.5px;
+        font-weight: 640;
+        animation: pop 0.3s var(--spring);
+        transition: background 0.2s var(--ease), transform 0.25s var(--spring);
+    }
+    .steer:hover:not(:disabled) {
+        background: var(--accent-hover);
+    }
+    .steer:active:not(:disabled) {
+        transform: scale(0.95);
+    }
+    .steering .send.stop {
+        background: var(--bg-3);
+        color: var(--text);
+    }
+    .steering .send.stop:hover {
+        background: var(--line-2);
+    }
+    .elsewhere {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        margin: -2px 0 8px;
+        padding: 7px 8px 7px 12px;
+        border-radius: 12px;
+        background: var(--bg-2);
+        font-size: 12.5px;
+        color: var(--text-2);
+        animation: rise 0.3s var(--ease);
+    }
+    .elsewhere span {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+    .elsewhere strong {
+        font-weight: 620;
+        color: var(--text);
+    }
+    .elsewhere button {
+        flex: none;
+        height: 26px;
+        padding: 0 10px;
+        border-radius: 999px;
+        border: 1px solid var(--line-2);
+        font-size: 12px;
+        font-weight: 580;
+        color: var(--text);
+    }
+    .elsewhere button:hover {
         background: var(--bg-3);
     }
     .send {

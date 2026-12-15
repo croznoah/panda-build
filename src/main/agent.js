@@ -7,6 +7,7 @@ import sharp from "sharp";
 import { chat, DEFAULT_MODEL, designName } from "./llm.js";
 import { SYSTEM_PROMPT } from "./prompt.js";
 import { TOOLS, runTool, describe } from "./tools.js";
+import { contextParts, addParts, scaleParts, totalOf, calibrate } from "./context.js";
 
 const MAX_STEPS = 150;
 
@@ -20,7 +21,8 @@ const uid = () => randomUUID().slice(0, 8);
 
 // Anchor trimming to a snapshot. Rewriting early browser results during a
 // build invalidates the provider's cache for every message that follows.
-export function materialize(dir, history, boundary = 0) {
+// inline: false keeps stored images as references (for estimating size).
+export function materialize(dir, history, boundary = 0, inline = true) {
     const imageSlots = [];
     history.slice(0, boundary).forEach((m, i) => {
         if (Array.isArray(m.content)) m.content.forEach((p, j) => p.type === "image_url" && imageSlots.push([i, j]));
@@ -39,7 +41,7 @@ export function materialize(dir, history, boundary = 0) {
                 if (p.type !== "image_url") return p;
                 if (dropped.has(i + ":" + j)) return { type: "text", text: "[older image omitted]" };
                 const url = p.image_url.url;
-                if (!url.startsWith("panda:")) return p;
+                if (!url.startsWith("panda:") || !inline) return p;
                 try {
                     const data = fs.readFileSync(path.join(dir, url.slice(6)));
                     return { type: "image_url", image_url: { url: "data:image/jpeg;base64," + data.toString("base64") } };
@@ -51,8 +53,25 @@ export function materialize(dir, history, boundary = 0) {
     });
 }
 
-export async function runTurn({ store, projectId, text, images = [], files = [], context = "", picks = [], effort = "medium", model = DEFAULT_MODEL, apiKey, ctx, emit, signal, budget = 8 }) {
-    const { meta, history, timeline } = store.load(projectId);
+const systemPrompt = (meta) => SYSTEM_PROMPT + canvasNote(meta);
+
+/** Estimated context use of a thread's next request, by part. */
+export function estimateContext(store, projectId, threadId) {
+    const { meta, thread, history } = store.load(projectId, threadId);
+    const sent = [{ role: "system", content: systemPrompt(meta) }, ...materialize(meta.dir, history, history.length, false)];
+    return { parts: scaleParts(contextParts(sent, TOOLS), thread?.ratio || 1), exact: !!thread?.ratio };
+}
+
+/** Text the agent reads with a steering message (sent while it was working). */
+export const steerText = (text, context = "") =>
+    `[Sent by the user while you were working. It takes priority over your current plan: adjust what you are doing to it, then continue.]\n\n${text}` + (context ? "\n\n" + context : "");
+
+// inbox: { queue: [], deliver, closed } shared with the caller, which drops
+// steering messages into it while the turn runs. They reach the model at the
+// next step, or keep the turn going if the model was about to finish.
+export async function runTurn({ store, projectId, threadId, text, images = [], files = [], context = "", picks = [], effort = "medium", model = DEFAULT_MODEL, apiKey, ctx, emit, signal, budget = 8, inbox = null }) {
+    const { meta, thread, history, timeline } = store.load(projectId, threadId);
+    const tid = thread?.id;
     const dir = meta.dir;
     const started = Date.now();
     const totals = { cost: 0, prompt: 0, completion: 0, cached: 0, steps: 0 };
@@ -73,7 +92,8 @@ export async function runTurn({ store, projectId, text, images = [], files = [],
         Object.assign(item, change);
         emit({ kind: "update", id: item.id, patch: change });
     };
-    const save = () => store.save(projectId, { history, timeline });
+    const save = () => store.save(projectId, { history, timeline }, tid);
+    let ratio = thread?.ratio || 1;
 
     // User message: text plus any attached images (stored in the project).
     const stored = [];
@@ -101,6 +121,17 @@ export async function runTurn({ store, projectId, text, images = [], files = [],
         fs.writeFileSync(path.join(dir, refName), f.buffer);
         attached.push({ refName, ext });
     }
+    // Threads share the design's files. A new chat on an existing design, or one
+    // whose files changed since its last turn, is told to read them again.
+    let preface = "";
+    let filesHash = null;
+    try {
+        filesHash = store.hashFiles?.(dir) ?? null;
+    } catch {}
+    if (!history.length && fs.existsSync(path.join(dir, "model.py")))
+        preface = "[This is a new chat on an existing design. Earlier chats are not visible to you: read notes.md and model.py before changing anything.]";
+    else if (history.length && thread?.files && filesHash && thread.files !== filesHash)
+        preface = "[The design files changed since your last turn in this chat (in another chat, by restoring a version, or by hand). Read model.py and notes.md again before editing them.]";
     // What the user selected on the model, shown on their message as tiles.
     const shownPicks = picks.map((p) => {
         if (typeof p === "string") return { label: p };
@@ -115,7 +146,7 @@ export async function runTurn({ store, projectId, text, images = [], files = [],
     push({ id: uid(), kind: "user", text, images: stored.map((s) => s.rel), ...(attached.length ? { files: attached.map((a) => a.refName) } : {}), ...(shownPicks.length ? { picks: shownPicks } : {}), time: Date.now() });
     // Photos taken on the measuring mat become true-scale top views right away.
     for (const s of stored) s.mat = await matView(dir, s.refName, ctx, signal, push);
-    const userContent = [{ type: "text", text: (text || "(see attached images)") + (context ? "\n\n" + context : "") }];
+    const userContent = [{ type: "text", text: (preface ? preface + "\n\n" : "") + (text || "(see attached images)") + (context ? "\n\n" + context : "") }];
     for (const s of stored)
         userContent.push(
             { type: "text", text: `Attached image saved as ${s.refName}` + (s.mat ? `\n${s.mat}` : "") },
@@ -123,6 +154,11 @@ export async function runTurn({ store, projectId, text, images = [], files = [],
         );
     for (const a of attached) userContent[0].text += "\n\n" + (await attachmentNote(dir, a, ctx, signal, push));
     history.push({ role: "user", content: stored.length ? userContent : userContent[0].text });
+    if (thread?.title === "New chat" && text.trim()) {
+        try {
+            emit({ kind: "thread", thread: store.updateThread(projectId, tid, { title: text }) });
+        } catch {}
+    }
     if (meta.title === "New design") {
         const url = text.match(/https?:\/\/\S+/)?.[0];
         const words = text.replace(/https?:\/\/\S+/g, "").trim();
@@ -143,6 +179,26 @@ export async function runTurn({ store, projectId, text, images = [], files = [],
     }
     save();
 
+    // Steering: shown in the chat at once, read by the model at the next step.
+    const steering = [];
+    const deliver = (msg) => {
+        const item = push({ id: uid(), kind: "user", text: msg.text, steer: "pending", ...(msg.picks?.length ? { picks: msg.picks } : {}), time: Date.now() });
+        steering.push({ item, msg });
+        save();
+    };
+    function drainSteering(status = "delivered") {
+        if (!steering.length) return false;
+        for (const { item, msg } of steering.splice(0)) {
+            history.push({ role: "user", content: steerText(msg.text, msg.context) });
+            patch(item, { steer: status });
+        }
+        return true;
+    }
+    if (inbox) {
+        inbox.deliver = deliver;
+        for (const msg of inbox.queue.splice(0)) deliver(msg);
+    }
+
     let boundary = history.length - 1;
     const announced = new Set();
     function announce(phase) {
@@ -158,34 +214,71 @@ export async function runTurn({ store, projectId, text, images = [], files = [],
                 push({ id: uid(), kind: "error", text: `Stopped at the $${budget.toFixed(2)} per-message budget. Send "continue" to keep going.` });
                 break;
             }
-            const reply = push({ id: uid(), kind: "assistant", text: "", streaming: true });
+            drainSteering();
+            // The reasoning trace and the reply appear as their first tokens arrive.
+            let thinking = null,
+                reply = null;
+            const endThinking = () => {
+                if (thinking?.streaming) patch(thinking, { streaming: false, seconds: Math.max(1, Math.round((Date.now() - thinking.started) / 1000)) });
+            };
+            const think = (delta) => {
+                if (!delta) return;
+                if (!thinking) thinking = push({ id: uid(), kind: "thinking", text: "", streaming: true, started: Date.now() });
+                if (thinking.text.length > 60000) return;
+                thinking.text += delta;
+                emit({ kind: "delta", id: thinking.id, delta });
+            };
             const stream = (delta) => {
                 if (!delta) return;
+                endThinking();
+                if (!reply) reply = push({ id: uid(), kind: "assistant", text: "", streaming: true });
                 reply.text += delta;
                 emit({ kind: "delta", id: reply.id, delta });
             };
+            const drop = (item) => {
+                if (!item || !timeline.includes(item)) return;
+                timeline.splice(timeline.indexOf(item), 1);
+                emit({ kind: "remove", id: item.id });
+            };
+            const sent = [{ role: "system", content: systemPrompt(store.meta(projectId)) }, ...materialize(dir, history, boundary)];
             const { message, usage } = await chat({
                 apiKey,
-                messages: [{ role: "system", content: SYSTEM_PROMPT + canvasNote(store.meta(projectId)) }, ...materialize(dir, history, boundary)],
+                messages: sent,
                 tools: TOOLS,
                 reasoning: effort,
                 model,
                 signal,
                 onText: stream,
+                onReasoning: think,
+                // A retried request streams again from the start.
+                onRetry: () => {
+                    drop(thinking);
+                    drop(reply);
+                    thinking = reply = null;
+                },
             });
+            endThinking();
+            // Context use: this request, calibrated to the provider's count, plus the reply.
+            const parts = contextParts(sent, TOOLS);
+            ratio = calibrate(usage.prompt, totalOf(parts), ratio);
+            emit({ kind: "context", context: { parts: scaleParts(addParts(parts, contextParts([message])), ratio), exact: usage.prompt > 0 } });
             // Bound large sessions while keeping ordinary builds append-only.
             if (usage.prompt > 96000 && history.length - boundary >= 24) boundary = history.length;
             totals.steps++;
             for (const k of ["cost", "prompt", "completion", "cached"]) totals[k] += usage[k];
             emit({ kind: "usage", totals: { ...totals }, seconds: (Date.now() - started) / 1000 });
-            if (!message.content?.trim()) {
-                timeline.splice(timeline.indexOf(reply), 1);
-                emit({ kind: "remove", id: reply.id });
-            } else {
-                patch(reply, { text: message.content, streaming: false, progress: !!message.tool_calls?.length });
-            }
+            if (!message.content?.trim()) drop(reply);
+            else if (reply) patch(reply, { text: message.content, streaming: false, progress: !!message.tool_calls?.length });
+            else push({ id: uid(), kind: "assistant", text: message.content, progress: !!message.tool_calls?.length });
             history.push(message);
-            if (!message.tool_calls?.length) break;
+            // A steering message that arrived during the final reply keeps the turn going.
+            if (!message.tool_calls?.length) {
+                if (steering.length) {
+                    save();
+                    continue;
+                }
+                break;
+            }
 
             pendingCalls = message.tool_calls.map((c) => c.id);
             const images = [];
@@ -251,7 +344,7 @@ export async function runTurn({ store, projectId, text, images = [], files = [],
         if (pendingCalls?.length)
             for (const id of pendingCalls) history.push({ role: "tool", tool_call_id: id, content: "Cancelled by the user." });
         for (const item of timeline) if (item.kind === "tool" && item.status === "running") patch(item, { status: "cancelled" });
-        for (const item of timeline) if (item.kind === "assistant" && item.streaming) patch(item, { streaming: false });
+        for (const item of timeline) if ((item.kind === "assistant" || item.kind === "thinking") && item.streaming) patch(item, { streaming: false, ...(item.kind === "thinking" ? { seconds: Math.max(1, Math.round((Date.now() - item.started) / 1000)) } : {}) });
         for (const item of timeline.filter((i) => i.kind === "assistant" && !i.text?.trim())) {
             timeline.splice(timeline.indexOf(item), 1);
             emit({ kind: "remove", id: item.id });
@@ -264,6 +357,13 @@ export async function runTurn({ store, projectId, text, images = [], files = [],
         // A stop between the reply and its tools: close the calls so the next turn is valid.
         for (const c of last.tool_calls) history.push({ role: "tool", tool_call_id: c.id, content: "Cancelled by the user." });
     }
+    // Steering the model never read (a stop, an error or the budget) stays in
+    // the history, so the next message in this chat carries it.
+    drainSteering("held");
+    if (inbox) {
+        inbox.deliver = null;
+        inbox.closed = true;
+    }
     persistCost();
     push({
         id: uid(), kind: "turn", time: Date.now(), effort,
@@ -272,6 +372,9 @@ export async function runTurn({ store, projectId, text, images = [], files = [],
     });
     store.update(projectId, {});
     save();
+    try {
+        store.updateThread?.(projectId, tid, { ratio, files: store.hashFiles(dir) });
+    } catch {}
     return totals;
 }
 
