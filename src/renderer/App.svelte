@@ -259,12 +259,6 @@
             window.panda.on.files((e) => {
                 if (e.projectId === currentId) filesVersion++;
             }),
-            window.panda.on.capture(async (capture) => {
-                // Shared from Chrome: attach to the open design, or start a new one.
-                if (!currentId || running[currentId]) await create(capture.page?.title);
-                draft = capture;
-                notify("Page received from Chrome. Review it and press Enter to send.");
-            }),
         ];
         const keys = (ev) => {
             if (ui.settings || ev.target.closest?.(".xterm")) return;

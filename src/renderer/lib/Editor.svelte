@@ -47,7 +47,7 @@
     $effect(() => {
         if (sideOpen && side === "chat") unread = false;
     });
-    // A shared page arriving from Chrome needs the chat.
+    // A prompt handed to the chat (from the Simulation tab) needs the chat open.
     $effect(() => {
         if (draft) {
             sideOpen = true;

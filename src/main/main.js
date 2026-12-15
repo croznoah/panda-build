@@ -1,6 +1,5 @@
 import { app, BrowserWindow, WebContentsView, ipcMain, shell, session, dialog, nativeTheme } from "electron";
 import fs from "node:fs";
-import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { shades, themeOf } from "../renderer/lib/theme-color.js";
@@ -768,65 +767,6 @@ function registerIpc() {
     });
 }
 
-// Receives pages shared from the user's own Chrome through the Send to Panda
-// extension (for sites that block the built-in browser). Loopback only, JSON
-// with a custom header, and only from extension origins, so ordinary web pages
-// cannot post to it. A capture becomes a draft; nothing runs until the user sends.
-export const CAPTURE_PORT = 7101;
-function startCaptureServer() {
-    const server = http.createServer((req, res) => {
-        const origin = req.headers.origin || "";
-        const fromExtension = /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
-        if (req.method === "OPTIONS" && fromExtension) {
-            res.writeHead(204, {
-                "Access-Control-Allow-Origin": origin,
-                "Access-Control-Allow-Methods": "POST, GET",
-                "Access-Control-Allow-Headers": "Content-Type, X-Panda-Capture",
-            });
-            return res.end();
-        }
-        if (!fromExtension) return res.writeHead(403).end();
-        const cors = { "Access-Control-Allow-Origin": origin, "Content-Type": "application/json" };
-        if (req.method === "GET" && req.url === "/capture") return res.writeHead(200, cors).end(JSON.stringify({ app: "Panda Build" }));
-        if (req.method !== "POST" || req.url !== "/capture" || req.headers["x-panda-capture"] !== "1")
-            return res.writeHead(400, cors).end("{}");
-        let size = 0;
-        const chunks = [];
-        req.on("data", (c) => {
-            size += c.length;
-            if (size > 30_000_000) req.destroy();
-            else chunks.push(c);
-        });
-        req.on("end", () => {
-            try {
-                const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-                const images = [body.image, ...(Array.isArray(body.images) ? body.images : [])]
-                    .filter((im) => typeof im === "string" && /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(im) && im.length < 6_000_000)
-                    .slice(0, 6);
-                const ref = body.ref && typeof body.ref === "object" ? body.ref : {};
-                const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
-                const list = (v, n, m) => (Array.isArray(v) ? v.filter((x) => typeof x === "string").slice(0, n).map((x) => x.slice(0, m)) : []);
-                const page = {
-                    url: /^https?:\/\//.test(ref.url) ? str(ref.url, 1000) : "",
-                    title: str(ref.title, 200),
-                    specs: list(ref.specs, 60, 200),
-                    dims: list(ref.dimLines, 40, 200),
-                    imageLinks: list(ref.images, 6, 1000).filter((u) => /^https?:\/\//.test(u)),
-                };
-                if (!images.length && !page.url) throw Error("Empty capture");
-                send("capture:received", { page, images });
-                win?.show();
-                win?.focus();
-                res.writeHead(200, cors).end(JSON.stringify({ ok: true }));
-            } catch (error) {
-                res.writeHead(400, cors).end(JSON.stringify({ error: error.message }));
-            }
-        });
-    });
-    server.on("error", (e) => console.error("Capture server:", e.message));
-    server.listen(CAPTURE_PORT, "127.0.0.1");
-}
-
 app.whenReady().then(() => {
     try {
         migrate();
@@ -840,8 +780,7 @@ app.whenReady().then(() => {
     loadContextWindows();
     registerIpc();
     createWindow();
-    startCaptureServer();
-});
+    });
 app.on("window-all-closed", () => {
     for (const c of runs.values()) c.abort();
     sandbox?.killAll();

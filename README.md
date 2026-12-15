@@ -53,7 +53,6 @@ Requirements: `uv` for the Python runtime and Node 22. Linux also needs `bwrap` 
 ## How it works
 
 - **Its own browser.** A Chromium view inside the window, on a separate persistent profile. The agent drives it with real input events: no remote-debugging protocol, no webdriver flag, and Chrome's normal user agent. You can take over at any time, for example to sign in or pass a bot check. Panda never does those itself.
-- **Send to Panda (Chrome extension).** Some retailers (Home Depot, eBay) refuse any automated browser. Open the page in your own Chrome, click Send to Panda, pick "Panda Build (desktop app)", and the page details plus its gallery images land in the composer as a draft. Load it from `chrome://extensions` → Developer mode → Load unpacked → `chrome-extension/`. The app accepts captures only from extension origins on `127.0.0.1:7101`.
 - **Downloads through the same browser session**, so image servers that refuse other clients still serve the product gallery and drawings.
 - **A sandboxed terminal.** Commands run in bubblewrap: the project folder is the only writable path, the system is read-only, and there is no network. The agent uses it to run its CAD script, render PDF pages, and measure drawings with OpenCV.
 - **B-rep CAD instead of OpenSCAD.** Models are build123d (OpenCascade) Python scripts. That gives real fillets, chamfers, sweeps along bent paths and countersinks, plus exact STEP output. `runtime/lib/panda.py` exports each part (assembled STL, print-oriented STL, STEP) and checks it: size, volume, solid count, B-rep validity and a watertight mesh. It also offers `interference` and `clearance` checks for assemblies. For parts that should look like one piece, `sweep_morph` makes a single seamless solid whose cross-section changes along a path (a rod flattening into a tab), and `blend` unions features and rounds only the joint.
@@ -87,6 +86,5 @@ scripts/e2e.mjs  drives the built app with Playwright for end-to-end tests
 npm test                                      # unit tests (params, sandbox, terminal, editor, agent)
 npm run build
 node scripts/e2e.mjs smoke                    # builds a model via the terminal, screenshots every view
-node scripts/test-capture.mjs                 # Chrome extension handoff endpoint
 node scripts/e2e.mjs run "<prompt or link>" 25  # a full agent run, screenshots in test-output/
 ```

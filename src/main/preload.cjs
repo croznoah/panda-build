@@ -74,6 +74,5 @@ contextBridge.exposeInMainWorld("panda", {
         terminal: on("terminal:data"),
         browser: on("browser:state"),
         render: on("render:request"),
-        capture: on("capture:received"),
     },
 });
