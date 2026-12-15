@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { shades, themeOf } from "../renderer/lib/theme-color.js";
 import { Store, resolveIn, DEFAULT_CANVAS } from "./store.js";
 import { Sandbox } from "./sandbox.js";
 import { AgentBrowser } from "./agent-browser.js";
@@ -222,9 +223,12 @@ const shq = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
 // Engineering drawings (runtime/lib/drawing.py) from the current exports.
 async function makeDrawings(id) {
     const dir = store.dir(id);
-    if (!modelInfo(dir).parts.some((p) => !p.reference)) return { error: "Build the model first: there are no parts to draw." };
-    const title = store.meta(id).title || "Panda Build design";
-    const r = await sandbox.run(dir, `python -W ignore -m drawing --title ${shq(title)} --png`, {
+    const parts = modelInfo(dir).parts.filter((p) => !p.reference);
+    if (!parts.length) return { error: "Build the model first: there are no parts to draw." };
+    const meta = store.meta(id);
+    const title = meta.title || "Panda Build design";
+    const colors = shades(themeOf(meta), parts.length).join(",");
+    const r = await sandbox.run(dir, `python -W ignore -m drawing --title ${shq(title)} --colors ${shq(colors)} --png`, {
         timeoutMs: 240000,
         onOutput: (data) => send("terminal:data", { projectId: id, data }),
     });
@@ -237,6 +241,13 @@ async function makeDrawings(id) {
 // parameters they changed themselves.
 function turnContext(id, selections) {
     const lines = [];
+    // Include small numerical summaries, never the mesh or the full field arrays.
+    try {
+        const file = resolveIn(store.dir(id), "simulation/summary.json");
+        if (fs.existsSync(file) && fs.statSync(file).size < 32000) {
+            lines.push("Latest simulation (check the STEP revision before reusing): " + fs.readFileSync(file, "utf8").slice(0, 3500));
+        }
+    } catch {}
     const edits = userEdits.get(id);
     if (edits?.size) {
         lines.push("The user changed these parameters in model.py with the Parameters tab (already rebuilt, keep them unless asked):");
@@ -261,9 +272,19 @@ function watchProject(id) {
         timer = setTimeout(() => send("model:changed", { projectId: id, ...modelInfo(dir) }), 250);
     };
     const filesTimer = { t: null };
+    let simulationTimer, summaryChanged = false;
     const w = fs.watch(dir, { recursive: true }, (_e, file) => {
         if (!file || file.startsWith(".panda")) return;
         if (file.startsWith("out")) notify();
+        if (/^simulation[\\/](summary|study)\.json$/.test(file)) {
+            clearTimeout(simulationTimer);
+            summaryChanged ||= file.endsWith("summary.json");
+            simulationTimer = setTimeout(() => {
+                const completed = summaryChanged && fs.existsSync(path.join(dir, "simulation/summary.json"));
+                summaryChanged = false;
+                send("simulation:changed", { projectId: id, completed });
+            }, 200);
+        }
         clearTimeout(filesTimer.t);
         filesTimer.t = setTimeout(() => send("files:changed", { projectId: id }), 300);
     });
@@ -474,11 +495,12 @@ function registerIpc() {
     // Export runs in two steps so the UI can show progress only while files are written:
     // the user picks a folder (files:exportDir), then files:export writes into it.
     // Only folders picked here and files written here can be opened afterwards.
+    const CONVERT_FORMATS = new Set(["iges", "brep", "3mf", "obj", "ply", "glb"]);
     const exportDirs = new Set();
     const exported = new Set();
     ipcMain.handle("files:exportDir", async (_e, id, kind) => {
         if (!modelInfo(store.dir(id)).parts.some((p) => !p.reference)) return { error: "Build the model first: there are no parts to export." };
-        const label = kind === "drawings" ? "drawings" : `${String(kind).toUpperCase()} files`;
+        const label = kind === "drawings" ? "drawings" : `${kind === "glb" ? "glTF" : String(kind).toUpperCase()} files`;
         const { canceled, filePaths } = await dialog.showOpenDialog(win, {
             title: `Export ${label}`,
             buttonLabel: "Export here",
@@ -510,9 +532,24 @@ function registerIpc() {
                 const folder = path.join(dir, "out", "drawings");
                 copy(path.join(folder, "drawings.pdf"), `${base}-drawings.pdf`);
                 for (const p of parts) copy(path.join(folder, `${p.name}.dxf`), `${base}-${p.name}.dxf`);
-            } else {
+            } else if (kind === "step" || kind === "stl") {
                 const ext = kind === "step" ? "step" : "stl";
                 for (const p of parts) copy(path.join(dir, kind === "step" ? `out/step/${p.name}.step` : `out/print/${p.name}.stl`), `${base}-${p.name}.${ext}`);
+            } else if (CONVERT_FORMATS.has(kind)) {
+                // Other neutral formats are converted from the STEP files in the runtime.
+                const folder = path.join(dir, "out", "export", kind);
+                fs.rmSync(folder, { recursive: true, force: true });
+                const colors = shades(themeOf(meta), parts.length).join(",");
+                const r = await sandbox.run(dir, `python -W ignore -m convert export --fmt ${kind} --parts ${shq(parts.map((p) => p.name).join(","))} --colors ${shq(colors)} --out ${shq("out/export/" + kind)} --base ${shq(base)}`, {
+                    timeoutMs: 180000,
+                    onOutput: (data) => send("terminal:data", { projectId: id, data }),
+                });
+                const line = r.output.trim().split("\n").reverse().find((l) => l.startsWith("{"));
+                const result = line ? JSON.parse(line) : null;
+                if (!result?.ok) return { error: "Export failed: " + (result?.error || r.output.trim().split("\n").slice(-1)[0] || "unknown error").slice(0, 300) };
+                for (const f of fs.readdirSync(folder)) copy(path.join(folder, f), f);
+            } else {
+                return { error: "Unknown export format." };
             }
         } catch (error) {
             return { error: "Export failed: " + error.message };
@@ -623,6 +660,34 @@ function registerIpc() {
         return job;
     });
 
+    // UI studies and scripts in the Simulation skill share the sandbox and file format.
+    const simulations = new Map();
+    ipcMain.handle("simulation:request", async (_e, id, request) => {
+        if (!["load", "report"].includes(request.action)) return { error: "Unknown viewer action." };
+        if (simulations.has(id)) return { error: "A simulation is already running." };
+        const dir = store.dir(id);
+        const worker = sandbox.worker(dir, "simulation.py");
+        simulations.set(id, worker);
+        try {
+            const reply = await worker.request(request, 180000);
+            if (reply.error || request.action !== "report") return reply;
+            const { canceled, filePath } = await dialog.showSaveDialog(win, {
+                title: "Export simulation report",
+                defaultPath: path.join(app.getPath("downloads"), "simulation.pdf"),
+                filters: [{ name: "PDF", extensions: ["pdf"] }],
+            });
+            if (canceled || !filePath) return { canceled: true };
+            fs.copyFileSync(resolveIn(dir, "simulation/report.pdf"), filePath);
+            exported.add(filePath);
+            return { path: filePath };
+        } catch (error) {
+            return { error: error.message };
+        } finally {
+            simulations.delete(id);
+            worker.close();
+        }
+    });
+
     // Point at the model: name the B-rep face or edge under a clicked point.
     ipcMain.handle("pick:query", async (_e, id, request) => {
         let worker = pickers.get(id);
@@ -657,7 +722,7 @@ function registerIpc() {
         const context = turnContext(projectId, selections);
         const picks = (selections || []).slice(0, 12).map((s) => ({ label: String(s.label || "").slice(0, 60), part: String(s.partLabel || "").slice(0, 60), thumb: typeof s.thumb === "string" && s.thumb.startsWith("data:image/png;base64,") ? s.thumb : null, color: /^#[0-9a-f]{6}$/i.test(s.color || "") ? s.color : null }));
         const attachments = (Array.isArray(files) ? files : [])
-            .filter((f) => f && typeof f.name === "string" && /\.(step|stp|pdf|dxf|stl)$/i.test(f.name) && f.bytes instanceof ArrayBuffer && f.bytes.byteLength <= 50 * 1024 * 1024)
+            .filter((f) => f && typeof f.name === "string" && /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off|dxf|svg|pdf)$/i.test(f.name) && f.bytes instanceof ArrayBuffer && f.bytes.byteLength <= 50 * 1024 * 1024)
             .slice(0, 6)
             .map((f) => ({ name: f.name, buffer: Buffer.from(f.bytes) }));
         runTurn({ store, projectId, text, images, files: attachments, context, picks, effort: settings.effort, model: settings.model, apiKey: key, ctx, emit, signal: controller.signal, budget: settings.budget })

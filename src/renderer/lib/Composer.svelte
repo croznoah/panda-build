@@ -10,9 +10,10 @@
     const canSelect = $derived(!!projectId && ui.shown.projectId === projectId && ui.shown.parts > 0);
     let text = $state("");
     let images = $state([]);
-    // CAD and document attachments: STEP models to design around, PDF datasheets and drawings, DXF outlines, STL meshes.
+    // CAD and document attachments: solids (STEP, IGES, BREP, FreeCAD) to design around, meshes (STL, 3MF, OBJ, PLY, glTF),
+    // PDF datasheets and drawings, DXF and SVG outlines.
     let files = $state([]);
-    const FILE_EXT = /\.(step|stp|pdf|dxf|stl)$/i;
+    const FILE_EXT = /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off|dxf|svg|pdf)$/i;
     const MAX_FILE = 50 * 1024 * 1024;
     let shared = $state(null); // a page shared from the user's Chrome
 
@@ -21,6 +22,11 @@
         if (!draft) return;
         const d = draft;
         draft = null;
+        if (d.prompt) {
+            text = [text.trim(), d.prompt].filter(Boolean).join("\n");
+            requestAnimationFrame(() => input?.focus());
+            return;
+        }
         images = [...new Set([...images, ...d.images])].slice(0, 6);
         if (d.page?.url || d.page?.title) shared = d.page;
         if (!text.trim()) text = "Make a printable version of this.";
@@ -110,7 +116,7 @@
         <div class="files">
             {#each files as f, i (f.name)}
                 <span class="file" title="{f.name} ({(f.size / 1024 / 1024).toFixed(1)} MB)">
-                    {#if /\.(step|stp|stl)$/i.test(f.name)}<Box size={14} />{:else}<FileText size={14} />{/if}
+                    {#if /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off)$/i.test(f.name)}<Box size={14} />{:else}<FileText size={14} />{/if}
                     <span class="fname">{f.name}</span>
                     <button title="Remove" aria-label="Remove {f.name}" onclick={() => (files = files.filter((_, j) => j !== i))}><X size={12} /></button>
                 </span>
@@ -159,7 +165,7 @@
         <input
             bind:this={fileInput}
             type="file"
-            accept="image/*,.step,.stp,.pdf,.dxf,.stl"
+            accept="image/*,.step,.stp,.iges,.igs,.brep,.brp,.fcstd,.stl,.3mf,.obj,.ply,.glb,.gltf,.off,.dxf,.svg,.pdf"
             multiple
             hidden
             onchange={(e) => {
@@ -167,7 +173,7 @@
                 e.currentTarget.value = "";
             }}
         />
-        <button class="attach" class:solo={!canSelect} title="Attach images, STEP models or PDFs" aria-label="Attach files" onclick={() => fileInput.click()}>
+        <button class="attach" class:solo={!canSelect} title="Attach images, CAD models (STEP, IGES, 3MF, STL, OBJ, FreeCAD…), DXF, SVG or PDFs" aria-label="Attach files" onclick={() => fileInput.click()}>
             <Plus size={22} strokeWidth={1.8} />
         </button>
         {#if canSelect}

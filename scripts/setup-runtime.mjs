@@ -3,7 +3,9 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
-const PACKAGES = ["build123d", "trimesh", "numpy", "scipy", "pillow", "opencv-python-headless", "matplotlib", "manifold3d", "pymupdf", "pypdf", "ezdxf"];
+const PACKAGES = ["build123d", "trimesh", "numpy", "scipy", "pillow", "opencv-python-headless", "matplotlib", "manifold3d", "pymupdf", "pypdf", "ezdxf", "gmsh==4.15.2", "scikit-fem==12.0.2", "pyamg==5.4.1", "mujoco==4.1.0", "rainflow==3.3.0", "bd-materials==0.2.6",
+    // Intel MKL PARDISO: ~10x faster sparse solves. No MKL build for ARM, so those fall back to SuperLU.
+    "pypardiso==0.4.7; platform_machine == 'x86_64' or platform_machine == 'AMD64'"];
 const win = process.platform === "win32";
 const python = path.join("runtime", "py", win ? "Scripts/python.exe" : "bin/python");
 const run = (cmd, args) => {

@@ -279,10 +279,41 @@ export async function runTurn({ store, projectId, text, images = [], files = [],
 // note for the agent (null when there is no mat or no sandbox).
 // A short description of an attached file for the model. STEP files are opened
 // in the sandbox right away so the agent starts with their size and holes.
+const SOLID_EXT = new Set([".iges", ".igs", ".brep", ".brp", ".fcstd"]);
+const MESH_EXT = new Set([".3mf", ".obj", ".ply", ".glb", ".gltf", ".off"]);
+
+// Other tools' files are converted in the sandbox: solids to STEP, meshes to STL.
+async function convertAttachment(dir, refName, ctx, signal, push) {
+    if (!ctx.sandbox?.run) return null;
+    const q = refName.replace(/'/g, "");
+    const r = await ctx.sandbox.run(dir, `python -W ignore -m convert import '${q}' 2>&1 | tail -20`, { timeoutMs: 120000, signal, onOutput: null });
+    let info = null;
+    try {
+        info = JSON.parse(r.output.trim().split("\n").reverse().find((l) => l.startsWith("{")) || "null");
+    } catch {}
+    if (!info) return { ok: false, error: r.output.trim().slice(-200) || "conversion failed" };
+    if (info.ok) {
+        info.file = path.relative(dir, path.resolve(dir, info.file)).replace(/\\/g, "/");
+        push({ id: uid(), kind: "tool", name: "bash", label: "Opening", detail: `converted ${refName}`, status: "done", output: `${info.file}: ${info.summary}` });
+    }
+    return info;
+}
+
 async function attachmentNote(dir, { refName, ext }, ctx, signal, push) {
     if (ext === ".pdf") return `Attached PDF saved as ${refName}. Render its pages with fitz and read them with view_image (datasheet, drawing or spec).`;
     if (ext === ".dxf") return `Attached DXF saved as ${refName}. Read it with ezdxf (units are usually mm) to get exact outlines and hole positions.`;
+    if (ext === ".svg") return `Attached SVG saved as ${refName}. Read outlines with build123d import_svg (check its scale: SVG units are often px at 96 per inch, so 1 px = 0.2646 mm) to sketch, extrude or engrave them.`;
     if (ext === ".stl") return `Attached STL mesh saved as ${refName}. Inspect it with trimesh (bounds, sections). Mesh only: do not edit it; model new parts around it.`;
+    if (MESH_EXT.has(ext)) {
+        const info = await convertAttachment(dir, refName, ctx, signal, push);
+        if (!info?.ok) return `Attached mesh saved as ${refName}, but it could not be converted (${info?.error || "no sandbox"}). Try loading it with trimesh.`;
+        return `Attached ${ext.slice(1).toUpperCase()} mesh saved as ${refName} and converted to ${info.file} (${info.summary}). Inspect it with trimesh (bounds, sections). Mesh only: do not edit it; model new parts around it.`;
+    }
+    if (SOLID_EXT.has(ext)) {
+        const info = await convertAttachment(dir, refName, ctx, signal, push);
+        if (!info?.ok) return `Attached ${ext.slice(1).toUpperCase()} file saved as ${refName}, but it could not be opened (${info?.error || "no sandbox"}). Ask the user for a STEP export instead.`;
+        refName = info.file;
+    }
     let summary = "";
     if (ctx.sandbox?.run) {
         const q = refName.replace(/'/g, "");
@@ -291,7 +322,7 @@ async function attachmentNote(dir, { refName, ext }, ctx, signal, push) {
         if (summary) push({ id: uid(), kind: "tool", name: "bash", label: "Reading", detail: `opened ${refName}`, status: "done", output: summary });
     }
     return (
-        `Attached STEP model saved as ${refName}. It is existing geometry to design around (a motor, extrusion, board, enclosure or mating part). ` +
+        `Attached ${SOLID_EXT.has(ext) ? ext.slice(1).toUpperCase() + " model, converted to STEP," : "STEP model"} saved as ${refName}. It is existing geometry to design around (a motor, extrusion, board, enclosure or mating part). ` +
         `In model.py: from panda import load_step, holes; ref = load_step("${refName}"), move it into the design's frame if needed, and export(ref, "<name>", reference=True). ` +
         `Take mating dimensions (hole positions, bores, faces) from it with holes(ref) and bounding boxes, not from photos.` +
         (summary ? `\nWhat it contains:\n${summary}` : "")

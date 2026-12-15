@@ -50,7 +50,7 @@ const shot = async (name) => {
     await win.screenshot({ path: file });
     console.log("shot", file);
 };
-const tabBtn = (name) => win.locator(".panel .bar button", { hasText: name }).first();
+const tabBtn = (name) => win.locator(".panel .bar").getByRole("tab", { name, exact: true });
 await win.waitForTimeout(800);
 await shot("drive");
 
@@ -90,7 +90,9 @@ if (mode === "smoke") {
     await win.getByRole("button", { name: "Top view", exact: true }).click();
     await win.waitForTimeout(900);
     await shot("view-top");
+    await win.getByRole("tab", { name: "Properties" }).click();
     await win.getByRole("switch", { name: "Show edges" }).click();
+    await win.getByRole("tab", { name: "Chat" }).click();
     if (await win.getByRole("button", { name: "Fit to view" }).count()) throw Error("Unexpected fit button");
     await win.waitForTimeout(800);
     await iso.click();

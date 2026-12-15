@@ -95,7 +95,15 @@ When the user wants drawings, or the part is made by anything but FDM, run:
 ```
 python -W ignore -m drawing --title "Motor bracket" --png
 ```
-It writes out/drawings/<part>.pdf/.dxf/.png (A3, third angle, overall dimensions,
-hole callouts and a hole table, requirements, title block). Look at the PNG with
+It writes out/drawings/<part>.pdf/.dxf/.png with third-angle views, measured
+features, sections and shaded isometrics. Multi-part drawings.pdf starts with
+exploded views and parts lists. Each manifest entry counts as one item.
+Inspect assembly-1.png when present and any additional feature sheets. Check the PNG with
 view_image and fix the model if a view reveals a problem. The user can also
 export drawings from the Export menu at any time.
+
+## Printability and print orientation
+For printed parts, run printing.check("part") after export: it reports supports, bed contact, thin walls, grams, hours and cost for the exported print_pose. For load-bearing parts, choose print_pose with printing.orient("part", study=..., minimum_ratio=...) (see the simulation skill). Layers are about 30–50% weaker across than along, so the load path should run along layers. Record the result as a requirement, for example requirement("Support volume", c["supportMM3"], "<=", 500, "mm3").
+
+
+File formats: the user exports from the Export menu: STL (print), 3MF (one slicer plate with every part, colours), STEP, IGES and BREP (exact solids for SOLIDWORKS, Fusion 360, Onshape, Inventor, FreeCAD, Rhino, CAM), glTF/GLB (web, slides, AR; metres), OBJ and PLY (meshes), and Drawings (PDF + DXF). To write them yourself: python -m convert export --fmt iges|brep|3mf|obj|ply|glb --parts a,b --out out/export/<fmt>. Attached IGES, BREP and FreeCAD (.FCStd) files arrive converted to STEP, and 3MF, OBJ, PLY, glTF and OFF meshes to STL (python -m convert import <file> does the same). Native SOLIDWORKS (.SLDPRT), Fusion (.f3d), Inventor, CATIA, Creo and NX files cannot be opened: ask for a STEP export (every one of those tools writes STEP), and for a Rhino .3dm ask for STEP or IGES.

@@ -1,6 +1,6 @@
 # Panda Build
 
-A desktop CAD agent. Paste a product link, drop in photos, or describe a part. Panda researches it in its own browser, downloads the photos and dimensioned drawings, measures them, and writes a parametric CAD model you can print. You watch it work in four live panels: Model, Browser, Terminal and Files.
+A desktop CAD agent. Paste a product link, drop in photos, or describe a part. Panda researches it in its own browser, downloads the photos and dimensioned drawings, measures them, and writes a parametric CAD model you can print. Follow the design in Model, Parameters, Simulation, Browser, Terminal and Files.
 
 ## Using it
 
@@ -9,12 +9,21 @@ A desktop CAD agent. Paste a product link, drop in photos, or describe a part. P
 - **Terminal.** Type directly into the Bash prompt. Tab completes paths, Up and Down recall commands, and Ctrl+C interrupts a program. Use Ctrl+Shift+C and Ctrl+Shift+V to copy and paste. Shell state lasts while the design is open. The agent has a separate output tab. Both use the same project folder at `/work` without network access.
 - **Version history.** Each finished agent turn saves a snapshot of the design's files (references are kept separately). Open the history button to preview any version in the viewer, then restore it or save it as a copy. Restoring first saves the current state, so nothing is lost.
 - **Parameters.** Every key dimension in `model.py` is a slider, grouped by the script's `# --- Section ---` comments, with its unit and a badge for where it came from (drawing, spec, measured, standard, estimate). Estimated values are flagged so you know what to measure before you rely on the fit. Save the current values as a named **variant** (like a design table) and switch between them.
+- **Simulation.** Describe loads, fixtures, materials and desired studies in chat. Panda loads the simulation skill, writes a project Python script and runs it in the sandbox. Inspect setup overlays, mesh, stress, displacement and other fields in Simulation. Click a point to draft a follow-up question. Compare recent runs or export the selected PDF report. Changes and reruns go through chat.
 - **Requirements.** Give the agent numbers (load, envelope, mating parts, printer size). It records each one as a pass/fail check (`panda.requirement`) shown at the top of the Parameters tab and on drawings.
 - **Standards and hand calculations.** `runtime/lib/standards.py` has ISO metric and unified threads, clearance and tap drills, socket head, nut and washer sizes, bearings, ISO 286 fits and materials. `runtime/lib/calcs.py` sizes beams and reports mass and safety factors, stating its assumptions.
 - **Attach CAD files.** Drop a STEP file (a motor, extrusion or board from a vendor) into the composer and the agent designs around its real geometry. PDFs, DXF and STL files are accepted too.
 - **Drawings.** Export → Drawings makes A3 sheets in third-angle projection (front, top, right and isometric views, overall dimensions, hole callouts and a hole table, requirements, title block with material and mass) as PDF, plus 1:1 DXF views for laser cutters and CAD.
 - **Light and dark themes**, or follow the system setting (in Drive's sidebar and in Settings).
 - **Keyboard:** Ctrl+N new design, Ctrl+B toggle chat, Ctrl+, settings, Esc leaves a version preview.
+
+### Simulation scope
+
+Try “Fix the back face of this aluminium bracket and distribute 100 N downward over the top face. Compare deflection on two mesh sizes.” Panda can also prepare a setup for review before solving. It uses Gmsh and scikit-fem for a solid or a group of face-bonded STEP solids. The project retains the latest run and up to five preceding runs in `simulation/`. Results carry the STEP revision, and earlier geometry is flagged when viewed.
+
+Static studies can compare three quadratic meshes, refine individual faces or the stress peak, plot element quality and report reaction balance. Bonded bodies support separate materials. Other options include directional elasticity, axial connectors, springs, one-sided stops, finite-strain neo-Hookean elasticity, small-strain plasticity, modes, harmonic response, ideal buckling, fatigue blocks, transient heat and thermal expansion. The simulation skill documents inputs and assumptions.
+
+Treat results as estimates. Plane impact, hinge motion and topology optimization use simplified models. General sliding contact, fracture, shell and beam elements and laminate failure are unsupported. Verify material data, fixtures, mesh and time-step sensitivity. The thermal cards use typical [6061-T6](https://asia.matweb.com/search/SpecificMaterialPrint.asp?bassnum=ma6061t6) and [304 stainless](https://www.azom.com/article.aspx?articleid=965) data. Run `runtime/py/bin/python scripts/test_simulation.py` to check the numerical benchmarks.
 
 ## Run it
 
@@ -37,7 +46,7 @@ macOS and Windows support is new and has not yet been tested on those systems.
 
 The runtime setup installs [Bash Line Editor](https://github.com/akinomyoga/ble.sh) for live shell syntax highlighting. On an existing installation, run `npm run setup:shell` once. Without it the terminal uses standard interactive Bash.
 
-Requirements: `uv` for the Python runtime and Node 22. Linux also needs `bwrap` (bubblewrap); Windows needs Git for Windows.
+Requirements: `uv` for the Python runtime and Node 22. Linux also needs `bwrap` (bubblewrap) and the GLU runtime for Gmsh. Windows needs Git for Windows.
 
 ## How it works
 

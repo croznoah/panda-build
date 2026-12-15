@@ -1,6 +1,6 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, Palette, DraftingCompass, LoaderCircle } from "@lucide/svelte";
+    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, Palette, DraftingCompass, LoaderCircle, Layers, Globe, Shapes } from "@lucide/svelte";
     import { designTitle } from "../../design-title.js";
     import Chat from "./Chat.svelte";
     import Composer from "./Composer.svelte";
@@ -17,6 +17,7 @@
     let sideOpen = $state(localStorage.getItem("chatOpen") !== "0");
     let sideWidth = $state(Number(localStorage.getItem("chatWidth")) || 420);
     let side = $state("chat"); // chat | history | properties
+    let edges = $state(true);
     let tab = $state("model");
     let preview = $state(null); // a version being previewed
     let titleDraft = $state(untrack(() => meta.title));
@@ -49,11 +50,18 @@
     const tool = $derived(running ? timeline.at(-1) : null);
     const action = $derived(tool?.kind === "tool" && tool.status === "running"
         ? (tool.id === view?.id ? view.action : "Inspecting design") : "Working");
+    let followTimer;
+    onMount(() => window.panda.on.simulation(({ projectId, completed }) => {
+        if (completed && projectId === meta.id && !preview) {
+            clearTimeout(followTimer);
+            tab = "simulation";
+        }
+    }));
     $effect(() => {
         if (!target) return;
         // Skip intermediate panels when several short calls arrive together.
-        const timer = setTimeout(() => tab = target.panel, 150);
-        return () => clearTimeout(timer);
+        followTimer = setTimeout(() => tab = target.panel, 150);
+        return () => clearTimeout(followTimer);
     });
     // A finished turn saves a version.
     let wasRunning = untrack(() => running);
@@ -115,6 +123,12 @@
     const EXPORTS = {
         stl: { done: (n) => `Exported ${n} print-ready STL file${n === 1 ? "" : "s"}.` },
         step: { done: (n) => `Exported ${n} STEP file${n === 1 ? "" : "s"}.` },
+        iges: { done: (n) => `Exported ${n} IGES file${n === 1 ? "" : "s"}.` },
+        brep: { done: (n) => `Exported ${n} BREP file${n === 1 ? "" : "s"}.` },
+        "3mf": { done: () => "Exported a 3MF with every part, ready for your slicer." },
+        glb: { done: () => "Exported a glTF scene (GLB, in metres)." },
+        obj: { done: (n) => `Exported ${n} OBJ mesh${n === 1 ? "" : "es"}.` },
+        ply: { done: (n) => `Exported ${n} PLY mesh${n === 1 ? "" : "es"}.` },
         drawings: { done: () => "Exported drawings (PDF) and 1:1 DXF views." },
     };
     async function runExport(kind) {
@@ -144,9 +158,18 @@
             x: r.right,
             y: r.bottom + 8,
             items: [
-                { label: "STL for printing", icon: Package, onclick: () => runExport("stl") },
-                { label: "STEP for CAD", icon: FileBox, onclick: () => runExport("step") },
-                { label: "Drawings (PDF + DXF)", icon: DraftingCompass, onclick: () => runExport("drawings") },
+                { label: "STL", note: "For printing, one file per part", icon: Package, onclick: () => runExport("stl") },
+                { label: "3MF", note: "One slicer plate with every part", icon: Layers, onclick: () => runExport("3mf") },
+                "-",
+                { label: "STEP", note: "SOLIDWORKS, Fusion, Onshape, any CAD", icon: FileBox, onclick: () => runExport("step") },
+                { label: "IGES", note: "Older CAD and CAM tools", icon: FileBox, onclick: () => runExport("iges") },
+                { label: "BREP", note: "FreeCAD and Open CASCADE", icon: FileBox, onclick: () => runExport("brep") },
+                "-",
+                { label: "glTF", note: "Web, slides and AR viewers", icon: Globe, onclick: () => runExport("glb") },
+                { label: "OBJ", note: "Blender and rendering", icon: Shapes, onclick: () => runExport("obj") },
+                { label: "PLY", note: "Mesh with colours", icon: Shapes, onclick: () => runExport("ply") },
+                "-",
+                { label: "Drawings", note: "PDF sheets and 1:1 DXF", icon: DraftingCompass, onclick: () => runExport("drawings") },
             ],
         };
     }
@@ -241,7 +264,7 @@
                         />
                     </div>
                     <div class="pane" class:shown={side === "properties"}>
-                        <Properties {meta} {oncanvas} {ontheme} />
+                        <Properties bind:edges {meta} {oncanvas} {ontheme} />
                     </div>
                 </div>
                 </div>
@@ -262,6 +285,8 @@
 
         <main class="stage" style="view-transition-name: design-hero">
             <Panel
+                askPanda={(prompt) => { sideOpen = true; side = "chat"; draft = { prompt }; }}
+                {edges}
                 projectId={meta.id}
                 canvas={meta.canvas}
                 theme={themeOf(meta)}

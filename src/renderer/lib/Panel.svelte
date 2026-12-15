@@ -1,6 +1,7 @@
 <script>
-    import { Box, Globe, SquareTerminal, Folder, Eye, RotateCcw, X, SlidersHorizontal } from "@lucide/svelte";
-    import { untrack } from "svelte";
+    import { Box, Globe, SquareTerminal, Folder, Eye, RotateCcw, X, SlidersHorizontal, Activity } from "@lucide/svelte";
+    import { onMount, untrack } from "svelte";
+    import Simulation from "./Simulation.svelte";
     import ModelView from "./ModelView.svelte";
     import BrowserPanel from "./BrowserPanel.svelte";
     import TerminalPanel from "./TerminalPanel.svelte";
@@ -9,8 +10,19 @@
     import Tabs from "./Tabs.svelte";
     import { ui } from "./ui.svelte.js";
 
-    let { projectId, canvas, theme, tab = $bindable(), modelVersion, filesVersion, running, notify, preview, onexitpreview, onrestore } = $props();
+    let { askPanda, projectId, canvas, theme, edges, tab = $bindable(), modelVersion, filesVersion, running, notify, preview, onexitpreview, onrestore } = $props();
+    let width = $state(900);
+    let simulationOpened = $state(false);
+    $effect(() => {
+        if (tab === "simulation") {
+            if (preview) tab = "model";
+            else simulationOpened = true;
+        }
+    });
     let activity = $state({});
+    onMount(() => window.panda.on.simulation((event) => {
+        if (event.projectId === projectId && tab !== "simulation") activity.simulation = true;
+    }));
 
     // The Parameters tab appears once model.py has named numeric constants,
     // and hides while an old version is previewed.
@@ -57,6 +69,7 @@
     const tabs = $derived([
         { id: "model", label: "Model", icon: Box, badge: activity.model && tab !== "model" },
         ...(showParams ? [{ id: "params", label: "Parameters", icon: SlidersHorizontal }] : []),
+        ...(!preview ? [{ id: "simulation", label: "Simulation", icon: Activity, badge: activity.simulation && tab !== "simulation" }] : []),
         { id: "browser", label: "Browser", icon: Globe },
         { id: "terminal", label: "Terminal", icon: SquareTerminal },
         { id: "files", label: "Files", icon: Folder },
@@ -65,8 +78,8 @@
 </script>
 
 <section class="panel">
-    <div class="bar">
-        <Tabs options={tabs} bind:value={tab} />
+    <div class="bar" bind:clientWidth={width}>
+        <Tabs compact={width < tabs.length * 122 + (running ? 150 : 0)} options={tabs} bind:value={tab} />
         {#if running}<span class="follow">Following the agent</span>{/if}
     </div>
     {#if preview}
@@ -79,11 +92,18 @@
     {/if}
     <div class="body">
         <div class="pane" class:shown={tab === "model"}>
-            <ModelView {projectId} {canvas} {theme} version={modelVersion} active={tab === "model"} root={preview ? `.panda/versions/${preview.id}/files/` : ""} />
+            <ModelView {edges} {projectId} {canvas} {theme} version={modelVersion} active={tab === "model"} root={preview ? `.panda/versions/${preview.id}/files/` : ""} />
         </div>
         {#if showParams}
             <div class="pane" class:shown={tab === "params"}>
                 <ParamsPanel {projectId} {params} {computed} {requirements} {running} {notify} onchanged={(list) => (params = list)} />
+            </div>
+        {/if}
+        {#if simulationOpened && !preview}
+            <div class="pane" class:shown={tab === "simulation"}>
+                {#key projectId}
+                    <Simulation {projectId} {modelVersion} {theme} {askPanda} {running} active={tab === "simulation"} />
+                {/key}
             </div>
         {/if}
         <div class="pane" class:shown={tab === "browser"}><BrowserPanel active={tab === "browser"} /></div>

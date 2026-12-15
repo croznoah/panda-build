@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld("panda", {
     },
     requirements: (id) => ipcRenderer.invoke("requirements:get", id),
     drawings: (id) => ipcRenderer.invoke("drawings:make", id),
+    simulation: (id, request) => ipcRenderer.invoke("simulation:request", id, request),
     pick: (id, request) => ipcRenderer.invoke("pick:query", id, request),
     saveMat: (paper) => ipcRenderer.invoke("mat:save", paper),
     agent: {
@@ -73,6 +74,7 @@ contextBridge.exposeInMainWorld("panda", {
     on: {
         agent: on("agent:event"),
         model: on("model:changed"),
+        simulation: on("simulation:changed"),
         files: on("files:changed"),
         terminal: on("terminal:data"),
         browser: on("browser:state"),

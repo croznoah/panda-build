@@ -5,7 +5,7 @@
     import { cubicOut } from "svelte/easing";
     import { untrack } from "svelte";
 
-    let { meta, oncanvas, ontheme } = $props();
+    let { edges = $bindable(true), meta, oncanvas, ontheme } = $props();
     const theme = $derived(themeOf(meta));
     const custom = $derived(!SWATCHES.some((s) => s.hex === theme));
     // Light to dark preview of the shades parts are drawn in.
@@ -121,6 +121,9 @@
                 <span style:background={c}></span>
             {/each}
         </div>
+        <button class="edges" class:on={edges} role="switch" aria-checked={edges} onclick={() => (edges = !edges)}>
+            Show edges <i></i>
+        </button>
     </section>
 
     <section>
@@ -171,6 +174,46 @@
 </div>
 
 <style>
+    .edges {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        margin-top: 16px;
+        font-size: 13.5px;
+        font-weight: 600;
+    }
+    .edges i {
+        width: 26px;
+        height: 16px;
+        border-radius: 999px;
+        background: var(--bg-3);
+        position: relative;
+        transition: background 0.25s var(--ease);
+    }
+    .edges i::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: var(--surface);
+        box-shadow: var(--shadow-sm);
+        transition: transform 0.3s var(--spring);
+    }
+    .edges.on {
+        color: var(--text);
+    }
+    .edges.on i {
+        background: var(--accent);
+    }
+    .edges.on i::after {
+        transform: translateX(10px);
+        background: var(--on-accent);
+    }
+
     .props {
         height: 100%;
         overflow-y: auto;
@@ -270,6 +313,7 @@
         margin-top: 4px;
     }
     .dims label {
+        min-width: 0;
         display: flex;
         flex-direction: column;
         gap: 6px;

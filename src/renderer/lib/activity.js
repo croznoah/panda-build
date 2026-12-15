@@ -13,6 +13,7 @@ export function agentView(tool) {
             return { panel: "files", path, action: tool.label + " " + path.split("/").pop() };
         }
         case "bash":
+            if (/\b(simulate|simulation)\b/.test(tool.detail || "")) return { panel: "simulation", action: "Analyzing the model" };
             return { panel: "terminal", action: "Running a command" };
         case "compare":
             return { panel: "model", action: "Comparing with the reference" };

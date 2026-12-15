@@ -9,13 +9,12 @@
     import Segmented from "./Segmented.svelte";
     import { ui, addPick, clearPicks } from "./ui.svelte.js";
 
-    let { projectId, version, active, root = "", canvas = { w: 220, d: 220, h: 250 }, theme } = $props();
+    let { projectId, version, active, root = "", canvas = { w: 220, d: 220, h: 250 }, edges = true, theme } = $props();
     let host;
     let viewer = $state.raw(null);
     let parts = $state([]);
     let layout = $state("assembled");
     let hidden = $state(new Set());
-    let edges = $state(true);
     let loading = $state(false);
     let loaded = $state(false);
     let loadedFor = "";
@@ -167,6 +166,13 @@
         viewer.show(parts, { hidden, edges });
     });
 
+    $effect(() => {
+        const showEdges = edges;
+        untrack(() => {
+            if (parts.length) viewer.show(parts, { hidden, edges: showEdges });
+        });
+    });
+
     function toggle(name) {
         const next = new Set(hidden);
         next.has(name) ? next.delete(name) : next.add(name);
@@ -191,11 +197,7 @@
     {#if parts.length}
         <div class="toolbar">
             <div class="float"><Segmented size="sm" bind:value={layout} options={[{ id: "assembled", label: "Assembled" }, { id: "print", label: "Print layout" }]} /></div>
-            <div class="view-controls">
-                <button class="pill float-btn" class:on={edges} role="switch" aria-checked={edges}
-                    onclick={() => ((edges = !edges), viewer.show(parts, { hidden, edges }))}>Show edges <i></i></button>
-                <ViewCube {viewer} />
-            </div>
+            <ViewCube {viewer} />
         </div>
 
         {#if ui.picking && canPick}
@@ -282,64 +284,10 @@
     .toolbar > * {
         pointer-events: auto;
     }
-    .view-controls {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 14px;
-    }
     .float :global(.segmented) {
         background: var(--raised);
         backdrop-filter: blur(12px);
         box-shadow: var(--shadow-sm);
-    }
-    .float-btn {
-        background: var(--raised);
-        backdrop-filter: blur(12px);
-        border: 1px solid var(--line);
-        box-shadow: var(--shadow-sm);
-    }
-    .pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        height: 34px;
-        padding: 0 9px 0 13px;
-        border-radius: 999px;
-        font-size: 12.5px;
-        font-weight: 560;
-        color: var(--muted);
-        transition: color 0.2s;
-    }
-    .pill i {
-        width: 26px;
-        height: 16px;
-        border-radius: 999px;
-        background: var(--bg-3);
-        position: relative;
-        transition: background 0.25s var(--ease);
-    }
-    .pill i::after {
-        content: "";
-        position: absolute;
-        top: 2px;
-        left: 2px;
-        width: 12px;
-        height: 12px;
-        border-radius: 50%;
-        background: var(--surface);
-        box-shadow: var(--shadow-sm);
-        transition: transform 0.3s var(--spring);
-    }
-    .pill.on {
-        color: var(--text);
-    }
-    .pill.on i {
-        background: var(--accent);
-    }
-    .pill.on i::after {
-        transform: translateX(10px);
-        background: var(--on-accent);
     }
     .pick-hint {
         position: absolute;
