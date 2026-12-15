@@ -351,6 +351,10 @@
                 const id = await create(undefined, theme);
                 await send(text, images, id);
             }}
+            onimport={async (text, files, title) => {
+                const id = await create(title);
+                await send(text, [], id, files);
+            }}
             onnew={() => create()}
             onchanged={changed}
             {notify}

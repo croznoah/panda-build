@@ -2,7 +2,7 @@
     import WorkingDots from "./WorkingDots.svelte";
     import {
         Settings, Plus, Search, Star, LayoutGrid, List, MoreHorizontal, Pencil, Copy, FolderOpen, Trash2,
-        Box, ExternalLink, X, ArrowUpRight, ChevronDown, Clock3, CalendarPlus, ArrowDownAZ,
+        Box, ExternalLink, X, ArrowUpRight, ChevronDown, Clock3, CalendarPlus, ArrowDownAZ, Upload,
     } from "@lucide/svelte";
     import Logo from "./Logo.svelte";
     import ObjectGlyph from "./ObjectGlyph.svelte";
@@ -16,7 +16,7 @@
     import gear from "../assets/templates/gear.png";
     import tray from "../assets/templates/tray.png";
 
-    let { projects, running, info, heroId, onopen, oncreate, onnew, onchanged, notify } = $props();
+    let { projects, running, info, heroId, onopen, oncreate, onimport, onnew, onchanged, notify } = $props();
     let query = $state("");
     let view = $state(localStorage.getItem("driveView") || "grid");
     let sort = $state(localStorage.getItem("driveSort") || "recent");
@@ -25,6 +25,12 @@
     let renaming = $state(null);
     let nameDraft = $state("");
     let creating = $state("");
+    let importInput = $state();
+
+    // Import: other tools' CAD and mesh files (and DXF, SVG, PDF) start a new design around them.
+    const IMPORT_EXT = /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off|dxf|svg|pdf)$/i;
+    const IMPORT_ACCEPT = ".step,.stp,.iges,.igs,.brep,.brp,.fcstd,.stl,.3mf,.obj,.ply,.glb,.gltf,.off,.dxf,.svg,.pdf";
+    const MAX_IMPORT = 50 * 1024 * 1024;
 
     // Starter designs: each card hands Panda a prompt for a new design.
     const templates = [
@@ -74,6 +80,28 @@
         creating = t.id;
         try {
             await oncreate(t.prompt, [], t.theme);
+        } catch (e) {
+            notify(e.message);
+        } finally {
+            creating = "";
+        }
+    }
+
+    async function importFiles(list) {
+        const picked = Array.from(list || []);
+        importInput.value = "";
+        if (!picked.length || creating) return;
+        const usable = picked.filter((f) => IMPORT_EXT.test(f.name) && f.size <= MAX_IMPORT).slice(0, 6);
+        if (!usable.length) return notify("Pick a STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, glTF, DXF, SVG or PDF file under 50 MB.");
+        if (usable.length < picked.length) notify(`Skipped ${picked.length - usable.length} file${picked.length - usable.length === 1 ? "" : "s"} (unsupported, over 50 MB or past 6).`);
+        creating = "import";
+        try {
+            const files = await Promise.all(usable.map(async (f) => ({ name: f.name, bytes: await f.arrayBuffer() })));
+            const names = usable.map((f) => f.name).join(", ");
+            const it = usable.length === 1 ? "it" : "them";
+            const prompt = `Import ${names} and show ${it} in the viewer as-is. Don't change or add anything yet: just tell me briefly what ${usable.length === 1 ? "it is" : "they are"} (overall size and notable features).`;
+            const title = usable[0].name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+            await onimport(prompt, files, title);
         } catch (e) {
             notify(e.message);
         } finally {
@@ -194,6 +222,10 @@
                 <button class="blank" disabled={!!creating} onclick={onnew}>
                     <span class="plus"><Plus size={30} /></span>New design
                 </button>
+                <button class="blank" disabled={!!creating} title="Open a STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, glTF, DXF, SVG or PDF file" onclick={() => importInput.click()}>
+                    <span class="plus import"><Upload size={26} /></span>{creating === "import" ? "Importing…" : "Import file"}
+                </button>
+                <input bind:this={importInput} type="file" multiple accept={IMPORT_ACCEPT} hidden onchange={(e) => importFiles(e.currentTarget.files)} />
                 {#each templates as t}
                     <button class="tpl" style:--tint={t.tint} disabled={!!creating} onclick={() => useTemplate(t)}>
                         <img src={t.img} alt="" style:--hue={t.hue + "deg"} />
@@ -219,7 +251,7 @@
                     <button class="link" onclick={() => ((query = ""), (starredOnly = false))}>Clear filters</button>
                 {:else}
                     <b>No projects yet</b>
-                    <span>Start from scratch or pick a template above.</span>
+                    <span>Start from scratch, import a file or pick a template above.</span>
                 {/if}
             </div>
         {:else if view === "grid"}
@@ -450,7 +482,7 @@
     /* Template gallery */
     .gallery {
         display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
+        grid-template-columns: repeat(6, minmax(0, 1fr));
         gap: 19px;
         margin: 20px 0 50px;
     }
@@ -485,6 +517,10 @@
         background: var(--accent);
         color: var(--on-accent);
         box-shadow: var(--shadow-sm);
+    }
+    .plus.import {
+        background: var(--h-ink);
+        color: var(--h-soft);
     }
     .tpl {
         background: color-mix(in srgb, var(--tint) 86%, white);
@@ -740,6 +776,9 @@
         header {
             grid-template-columns: auto 1fr auto;
         }
+    }
+    /* Six cards get cramped before the header does: scroll them sideways sooner. */
+    @media (max-width: 1180px) {
         .gallery {
             display: flex;
             overflow-x: auto;
