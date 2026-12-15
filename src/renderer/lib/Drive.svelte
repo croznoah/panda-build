@@ -14,7 +14,6 @@
     import planter from "../assets/templates/planter.png";
     import stand from "../assets/templates/stand.png";
     import gear from "../assets/templates/gear.png";
-    import tray from "../assets/templates/tray.png";
 
     let { projects, running, info, heroId, onopen, oncreate, onimport, onnew, onchanged, notify } = $props();
     let query = $state("");
@@ -40,8 +39,6 @@
           prompt: "Design a phone stand, 68 mm wide, with a reclined back about 90 mm tall, a front lip and a 15 mm slot that holds a phone in a case. Round all edges." },
         { id: "gear", name: "Spur gear", img: gear, tint: "#e4f1e9", hue: 128, theme: "#33a36b",
           prompt: "Design a spur gear with 20 teeth, about 84 mm across, 12 mm thick, with a raised hub, a 12 mm bore and six lightening holes." },
-        { id: "tray", name: "Desk organizer", img: tray, tint: "#eee7fa", hue: 240, theme: "#8b62d9",
-          prompt: "Design a desk organizer tray, 140 × 86 × 30 mm with rounded corners: one long compartment on the left and two smaller compartments stacked on the right." },
     ];
 
     const views = [
@@ -482,7 +479,7 @@
     /* Template gallery */
     .gallery {
         display: grid;
-        grid-template-columns: repeat(6, minmax(0, 1fr));
+        grid-template-columns: repeat(5, minmax(0, 1fr));
         gap: 19px;
         margin: 20px 0 50px;
     }
@@ -776,9 +773,6 @@
         header {
             grid-template-columns: auto 1fr auto;
         }
-    }
-    /* Six cards get cramped before the header does: scroll them sideways sooner. */
-    @media (max-width: 1180px) {
         .gallery {
             display: flex;
             overflow-x: auto;
