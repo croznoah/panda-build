@@ -179,6 +179,27 @@ export const TOOLS = [
     ),
 ];
 
+// Simulation runs write simulation/.progress.json (runtime/lib/sim_progress.py). Poll it while
+// a command runs; a file instead of stdout so pipes such as `| tail` cannot hold it back.
+function watchProgress(dir, onProgress) {
+    const file = path.join(dir, "simulation", ".progress.json");
+    const since = Date.now() - 1000;
+    let seen = 0;
+    const read = () => {
+        try {
+            const mtime = fs.statSync(file).mtimeMs;
+            if (mtime < since || mtime === seen) return;
+            seen = mtime;
+            onProgress(JSON.parse(fs.readFileSync(file, "utf8")));
+        } catch {}
+    };
+    const timer = setInterval(read, 400);
+    return () => {
+        clearInterval(timer);
+        read();
+    };
+}
+
 const clip = (text, head = 2500, tail = 9000) =>
     text.length > head + tail ? text.slice(0, head) + `\n... [${text.length - head - tail} chars omitted] ...\n` + text.slice(-tail) : text;
 
@@ -330,7 +351,13 @@ export async function runTool(name, args, ctx) {
         }
         case "bash": {
             const timeoutMs = Math.min(600, Math.max(5, Number(args.timeout) || 120)) * 1000;
-            const r = await sandbox.run(dir, String(args.command || ""), { timeoutMs, signal, onOutput: ctx.onOutput });
+            const stop = ctx.onProgress ? watchProgress(dir, ctx.onProgress) : null;
+            let r;
+            try {
+                r = await sandbox.run(dir, String(args.command || ""), { timeoutMs, signal, onOutput: ctx.onOutput });
+            } finally {
+                stop?.();
+            }
             const status = r.timedOut ? `[timed out after ${timeoutMs / 1000}s]` : `[exit ${r.code}]`;
             return { text: clip(r.output || "(no output)") + "\n" + status, ok: r.code === 0 && !r.timedOut };
         }

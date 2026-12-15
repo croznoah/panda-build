@@ -1,13 +1,13 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { Activity, Box, Scissors, Download, Grid3X3, LoaderCircle, MousePointer2, Pause, Play, RotateCcw, ChevronDown, History, GitCompare, SlidersHorizontal, Info, CircleCheck, X, ArrowUpRight, TriangleAlert } from "@lucide/svelte";
+    import { Activity, Box, Scissors, Download, Grid3X3, LoaderCircle, MousePointer2, Pause, Play, RotateCcw, ChevronDown, History, GitCompare, SlidersHorizontal, Info, CircleCheck, X, ArrowUpRight, TriangleAlert, Layers } from "@lucide/svelte";
     import { SimulationView, palette, range, support } from "./simulation-view.js";
     import ViewCube from "./ViewCube.svelte";
     import Segmented from "./Segmented.svelte";
 
     let { projectId, modelVersion, active, running, theme, askPanda } = $props();
-    const kinds = { connector:"Axial connector", spring:"Spring", stop:"One-sided stop", convection:"Convection", radiation:"Emissivity", impact:"Impact face", fixed:"Fixed", support:"Restrained", pin:"Radial pin", force:"Force", pressure:"Pressure", torque:"Torque", gravity:"Gravity", temperature:"Temperature", heat:"Heat input" };
-    const units = { connector:"N/mm", spring:"N/mm", stop:"N/mm", convection:"W/m²K", force:"N", pressure:"MPa", torque:"N·mm", heat:"W", temperature:"°C", gravity:"1 g" };
+    const kinds = { connector:"Axial connector", spring:"Spring", stop:"One-sided stop", convection:"Convection", radiation:"Emissivity", impact:"Impact face", fixed:"Fixed", support:"Restrained", pin:"Radial pin", force:"Force", pressure:"Pressure", torque:"Torque", gravity:"Gravity", mass:"Attached mass", displacement:"Enforced move", temperature:"Temperature", heat:"Heat input" };
+    const units = { connector:"N/mm", spring:"N/mm", stop:"N/mm", convection:"W/m²K", force:"N", pressure:"MPa", torque:"N·mm", heat:"W", temperature:"°C", gravity:"1 g", mass:"g", displacement:"mm" };
     const types = { Plastic:"Plastic deformation", Impact:"Plane impact", Harmonic:"Forced response", Nonlinear:"Finite deformation", Thermoelastic:"Thermal stress", Static:"Static stress", Modal:"Natural frequencies", Thermal:"Heat transfer", Buckling:"Linear buckling", Fatigue:"Fatigue", Drop:"Drop impact", Motion:"Hinge motion", Topology:"Topology", Flow:"Creeping flow", Mechanism:"Mechanism", TimeHistory:"Transient response", RandomVibration:"Random vibration", Insertion:"Snap-fit insertion", PrintWarp:"Print warping", Shell:"Thin-wall shell", Airflow:"Airflow & cooling" };
     const fmt = (x) => Number.isFinite(x) ? String(+x.toPrecision(4)) : "—";
     // Legend ends: a value that is zero to within the scale reads as 0, not 1.8e-7.
@@ -54,6 +54,19 @@
     const result = $derived(response?.result);
     const checks = $derived(result?.checks);
     const conditions = $derived([...(study?.conditions || []), ...(study?.thermal || [])]);
+    // How a printed part was modelled: the slicer settings used, or that it was treated as solid.
+    const printSources = { user:"your settings", notes:"from project notes", assumed:"assumed settings", variant:"comparison case" };
+    const upward = (b) => {
+        const i = b.map(Math.abs).indexOf(Math.max(...b.map(Math.abs)));
+        return Math.abs(b[i]) > 0.99 ? `${b[i] < 0 ? "−" : "+"}${"XYZ"[i]} up` : "tilted";
+    };
+    const printing = $derived.by(() => {
+        const p = checks?.print;
+        if (p) return { text:`${Math.round(p.infill * 100)}% ${p.pattern} · ${p.walls} walls · ${p.layer} mm layers · ${upward(p.build)}${p.buildAssumed ? " as modelled" : ""}`,
+            source:p.calibrated ? "coupon-calibrated" : printSources[p.source] || printSources.assumed, assumed:!p.calibrated && (p.source || "assumed") === "assumed" };
+        if (material?.printed && result) return { text:study?.print === false ? "Solid plastic estimate" : "Solid plastic: print settings not modelled in this study", source:"", assumed:true };
+        return null;
+    });
     const series = $derived(checks?.response || checks?.temperatures || checks?.impact || checks?.creep?.curve || checks?.travelHistory);
     const chartTitle = $derived(checks?.response ? "Amplitude · mm" : checks?.impact ? "Contact force · N"
         : checks?.creep?.curve ? (checks.creep.unit === "N" ? "Holding force over time · N" : "Creep deflection · mm")
@@ -120,7 +133,8 @@
         }
         const options = [
             // A peak at an idealized support is a modelling artefact: the ratio away from supports governs whenever it is reported.
-            m["Ratio away from supports"] != null && ["Ratio away from supports", "material strength away from the supports"],
+            m["Ratio away from supports"] != null && (checks?.singularAtSupport || m["Ratio away from supports"] > 1.02 * (m["Min strength ratio"] ?? Infinity))
+                && ["Ratio away from supports", "material strength away from the supports"],
             m["Snap strain ratio"] != null && ["Snap strain ratio", "snap strain"],
             m["Strain ratio"] != null && ["Strain ratio", "strain limit"],
             m["Min strength ratio"] != null && ["Min strength ratio", checks?.print?.layerLimited ? "layer adhesion" : "material strength"],
@@ -136,7 +150,26 @@
         else if (key === "Snap strain ratio") detail = `Peak arm strain ${short(m["Peak strain %"])}% against ${short(m["Peak strain %"]*r)}% allowed.`;
         else if (key === "Strain ratio") detail = `Peak strain ${short(m["Peak strain %"])}% against a ${short(checks?.strainLimitPct)}% working limit.`;
         else if (key === "Ratio away from supports") detail = `The peak at the idealized support (ratio ${short(m["Min strength ratio"])}) depends on how the part is held; the margin away from it governs.`;
+        else if (key === "Min strength ratio" && m["Stress away from impact MPa"] != null)
+            detail = `Peak ${short(m["Stress away from impact MPa"])} MPa away from the contact point against ${limit}; the ${short(m["Peak stress MPa"])} MPa contact peak is local.`;
         else if (m["Peak stress MPa"] != null) detail = `Peak ${short(m["Peak stress MPa"] )} MPa against ${limit}${key === "Min strength ratio" && !checks?.print ? " of " + short(m["Peak stress MPa"]*r) + " MPa" : ""}.`;
+        // Name the load the verdict was judged at, so "Likely to fail" never stands without its case.
+        // Forces and torques add as vectors (a load split into components reads as its resultant).
+        const unit = (axis) => {
+            if (Array.isArray(axis)) { const n = Math.hypot(...axis) || 1; return axis.map(v => v / n); }
+            const v = [0, 0, 0]; v["XYZ".indexOf(String(axis).at(-1))] = String(axis).startsWith("-") ? -1 : 1; return v;
+        };
+        const amount = (kind) => {
+            const list = conditions.filter(c => c.kind === kind && Number.isFinite(c.value));
+            if (kind !== "force" && kind !== "torque") return list.reduce((t, c) => t + Math.abs(c.value), 0);
+            const sum = list.reduce((t, c) => unit(c.axis).map((u, i) => t[i] + u * c.value), [0, 0, 0]);
+            return Math.hypot(...sum);
+        };
+        const loads = [["force", "N"], ["torque", "N·mm"], ["pressure", "MPa"], ["displacement", "mm push"], ["mass", "g carried"]]
+            .map(([k, u]) => [amount(k) * (k === "mass" ? 1 : checks?.reachedFraction ?? 1), u]).filter(([v]) => v > 0).map(([v, u]) => `${short(v)} ${u}`);
+        if (checks?.reachedFraction) loads[0] = `${loads[0] ?? "the load"} (${Math.round(checks.reachedFraction * 100)}% of the requested load, where the solve stopped)`;
+        if (conditions.some(c => c.kind === "gravity")) loads.push("its own weight");
+        if (loads.length) detail = `At ${loads.join(" + ")}: ${detail.charAt(0).toLowerCase()}${detail.slice(1)}`;
         return {level, progress:r/(r+1), marker:"1×", value:r, unit:"×", limit,
             headline:level === "bad" ? `Likely to fail${when ? " " + when : ""}` : r < 1 ? `At the limit${when ? " " + when : ""}` : `Holds${when ? " " + when : ""} with ${short(r)}× margin`,
             sub:r < 1 ? `${level === "bad" ? "Over" : "Just over"} the ${limit} limit by ${+(100*(1/r-1)).toPrecision(2)}%` : level === "fair" ? `Thin margin: limited by ${limit}` : `Limited by ${limit}`,
@@ -487,6 +520,7 @@
                                     </div>
                                 {/if}
                                 <small>{verdict.detail}</small>
+                                {#if printing}<small class="as-printed" class:assumed={printing.assumed}><Layers size={12}/><span>{printing.text}{#if printing.source}{" · "}<em>{printing.source}</em>{/if}</span></small>{/if}
                             </div>
                         </div>
                     {/if}
@@ -634,6 +668,17 @@
                                 {#if result?.metrics["Mass g"]}<small>{fmt(result.metrics["Mass g"])} g</small>{/if}
                             </div>
                             {#if study.across}<p>Across-layer estimate</p>{/if}
+                            {#if checks?.print}
+                                {@const p = checks.print}
+                                {@render metric("Infill", `${Math.round(p.infill * 100)}% ${p.pattern}`)}
+                                {@render metric("Walls · skins", `${p.walls} · ${p.skins}`)}
+                                {@render metric("Layer · nozzle", `${p.layer} · ${p.nozzle}`, "mm")}
+                                {@render metric("Printed", upward(p.build) + (p.buildAssumed ? " (assumed)" : ""))}
+                                {@render metric("Layer bond", `${short(p.interlayerMPa)} of ${short(p.alongMPa)}`, "MPa")}
+                                <p>{p.calibrated ? "Coupon-calibrated filament" : printSources[p.source] ? printSources[p.source].charAt(0).toUpperCase() + printSources[p.source].slice(1) : "Assumed settings"}{p.auto ? " from the project's print profile" : ""}. Tell Panda your slicer settings to update them.</p>
+                            {:else if printing}
+                                <p>{printing.text}.</p>
+                            {/if}
                         </section>
                     {/if}
                     <section>
@@ -733,6 +778,10 @@
     .verdict b { display:block; font-size:14.5px; font-weight:660; letter-spacing:-.3px; line-height:1.3; }
     .verdict .sub { font-weight:560; margin-top:1px; }
     .verdict small { font-size:11.5px; line-height:1.45; margin-top:2px; }
+    .verdict .as-printed { display:flex; gap:6px; align-items:flex-start; margin-top:7px; padding-top:7px; border-top:1px solid color-mix(in srgb, var(--status) 18%, transparent); color:var(--text-2); }
+    .verdict .as-printed :global(svg) { flex:none; margin-top:2px; }
+    .verdict .as-printed em { font-style:normal; color:var(--muted); }
+    .verdict .as-printed.assumed em { color:var(--status); font-weight:560; }
     .verdict.good { background:var(--ok-bg); --status:var(--ok); }
     .verdict.fair { background:var(--warn-bg); --status:var(--warn); }
     .verdict.bad { background:var(--bad-bg); --status:var(--bad); }

@@ -317,6 +317,12 @@ MATERIALS = {
     "AL7075": Material("Aluminum 7075-T6", 2.81, 71700, 503, "CNC", ""),
     "STEEL1018": Material("Steel 1018 cold drawn", 7.87, 205000, 370, "CNC/sheet", ""),
     "SS304": Material("Stainless 304 annealed", 8.00, 193000, 215, "CNC/sheet", ""),
+    # Structural timber, along the grain. Strength is the characteristic (5th percentile) bending
+    # strength of graded lumber with knots (EN 338 / NDS-like), not clear wood. Isotropic stand-in:
+    # wood is 20-30x softer across the grain, so use orthotropic for cross-grain loading.
+    "SOFTWOOD": Material("Softwood lumber C24 (SPF, pine, fir 2x4)", 0.42, 11000, 24, "lumber", "Graded construction lumber along the grain. Divide strength by about 2 to 2.5 for design (load duration, moisture). Creeps under long-term load: double long-term sag."),
+    "HARDWOOD": Material("Hardwood D30 (oak, ash)", 0.64, 11000, 30, "lumber", "Along the grain. Divide strength by about 2 to 2.5 for design."),
+    "PLYWOOD": Material("Structural plywood (softwood)", 0.50, 7000, 20, "sheet", "In the panel plane, averaged over plies. Divide strength by about 2 for design."),
 }
 # FDM parts are weaker between layers than along them.
 FDM_Z_FACTOR = 0.5

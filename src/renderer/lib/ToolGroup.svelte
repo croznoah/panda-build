@@ -7,6 +7,7 @@
     import { cubicOut } from "svelte/easing";
     import ProjectImage from "./ProjectImage.svelte";
     import Thinking from "./Thinking.svelte";
+    import SimProgress from "./SimProgress.svelte";
     const anim = { duration: 220, easing: cubicOut };
 
     let { items, projectId, live } = $props();
@@ -49,6 +50,7 @@
     const log = $derived(review ? items.slice(0, -1) : items);
     const tools = $derived(log.filter((item) => item.kind === "tool"));
     const current = $derived(tools.findLast((item) => item.status === "running"));
+    const simulating = $derived(current?.progress);
     const failed = $derived(tools.filter((item) => item.status === "failed").length);
     const counts = $derived(categories.map(([title, icon, names]) => ({
         title, icon, count: tools.filter((item) => names.includes(item.name)).length,
@@ -64,6 +66,14 @@
         return groups;
     });
 
+    // A command that ran simulations reads as such once it is done.
+    function simulated(item) {
+        const runs = item.progress?.finished || [];
+        if (!runs.length) return null;
+        const names = runs.map((r) => r.title).join(", ");
+        return runs.length === 1 ? names : `${runs.length} studies: ${names}`;
+    }
+
     function argsText(item) {
         const a = item.args || {};
         if (item.name === "write_file") return a.content;
@@ -74,7 +84,7 @@
 </script>
 
 {#snippet action(item)}
-    {@const [Icon, label] = actions[item.name] || [FileText, item.label]}
+    {@const [Icon, label] = item.progress?.finished?.length ? [Activity, "Simulated"] : actions[item.name] || [FileText, item.label]}
     {@const isReview = item.name === "review"}
     {@const busy = item.status === "running"}
     {@const passed = isReview && item.detail === "passed"}
@@ -83,7 +93,7 @@
             {#if busy}<LoaderCircle size={15} class="spin" />{:else}<Icon size={15} />{/if}
             <span class="label">{busy ? item.label : label}</span>
             <span class="detail" class:passed title={item.detail}>
-                {item.status === "cancelled" ? "Cancelled" : item.status === "failed" ? "Failed" : passed ? "Passed" : item.detail}
+                {item.status === "cancelled" ? "Cancelled" : item.status === "failed" ? "Failed" : passed ? "Passed" : (!busy && simulated(item)) || item.detail}
             </span>
             <ChevronRight size={14} />
         </button>
@@ -111,9 +121,9 @@
     {#if log.length}
         <button class="head" aria-expanded={open} onclick={() => (open = !open)}>
             {#if current || (live && !review)}<LoaderCircle size={15} class="spin" />{:else}<Activity size={15} />{/if}
-            <span class="label">{current ? current.label : tools.length ? `${tools.length} action${tools.length === 1 ? "" : "s"}` : "Work notes"}</span>
+            <span class="label">{simulating ? "Simulating" : current ? current.label : tools.length ? `${tools.length} action${tools.length === 1 ? "" : "s"}` : "Work notes"}</span>
             {#if current}
-                <span class="detail" title={current.detail}>{current.detail}</span>
+                <span class="detail" title={current.detail}>{simulating ? simulating.title : current.detail}</span>
             {:else}
                 <span class="counts">
                     {#each counts as category}
@@ -126,6 +136,7 @@
             {#if failed}<span class="errors"><CircleAlert size={12} /> {failed} failed</span>{/if}
             <ChevronRight size={14} />
         </button>
+        {#if simulating}<SimProgress progress={simulating} />{/if}
         {#if open}
             <div class="log" transition:slide={anim}>
                 {#each batches as batch (batch[0].id)}

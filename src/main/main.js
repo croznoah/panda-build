@@ -264,7 +264,7 @@ function watchProject(id) {
     const filesTimer = { t: null };
     let simulationTimer, summaryChanged = false;
     const w = fs.watch(dir, { recursive: true }, (_e, file) => {
-        if (!file || file.startsWith(".panda")) return;
+        if (!file || file.startsWith(".panda") || /^simulation[\\/]\./.test(file)) return;
         if (file.startsWith("out")) notify();
         if (/^simulation[\\/](summary|study)\.json$/.test(file)) {
             clearTimeout(simulationTimer);

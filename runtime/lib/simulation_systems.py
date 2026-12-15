@@ -3,6 +3,7 @@ import numpy as np
 from scipy import sparse
 from linsolve import splu
 from simulation import number,scalar_field
+import sim_progress
 
 
 def iterative(A,rhs,modes,m):
@@ -225,6 +226,7 @@ def mechanism(m,study):
     xyz=m.p[m.boundary]
     frames=[];history=[];peak=np.zeros(len(xyz))
     for step in range(steps+1):
+        sim_progress.step(step/steps,f"Time step {step} of {steps}")
         if step%stride==0 or step==steps:
             mj.mj_forward(model,data)
             mj.mj_rnePostConstraint(model,data)

@@ -6,6 +6,7 @@ from linsolve import splu
 import skfem as fe
 from skfem.helpers import ddot, sym_grad
 from skfem.models.poisson import laplace, mass
+import sim_progress
 
 
 def _natural_faces(m, bc):
@@ -130,6 +131,8 @@ def heat_solution(m, study):
     solve = None
     history = []
     for step in range(steps):
+        if transient:
+            sim_progress.step(step / steps, f"Time step {step + 1} of {steps}")
         rhs = heat + capacity @ u if transient else heat
         u[fixed] = prescribed[fixed]
         if free.any():
@@ -201,51 +204,71 @@ def nonlinear(basis, T, F, lam, mu, steps, lifted=None, enforced_faces=(), stiff
         return H, J, B, coeff, P, T.T @ full, full, w1, 8 * c2 + 24 * c3 * x1
 
     iterations, curve, norm = 0, [], 0.0
-    q_prev = q.copy()
-    q_back = q.copy()
-    for k, ratio in enumerate(np.arange(1, steps + 1) / steps, 1):
-        # Predictor: continue the previous increment's motion (equal increments), so the interior
-        # follows the moved boundary instead of starting from a distorted guess.
-        guess = 2 * q - q_back if k > 1 else q
-        current = state(guess, ratio)
-        if current is not None and np.linalg.norm(rhs * ratio - current[5]) < np.linalg.norm(rhs * ratio - (state(q, ratio) or current)[5]):
-            q = guess
+
+    def increment(q0, guess, ratio):
+        """Newton at one load level. Returns (q, state, norm, newton steps) or None if it fails."""
+        nonlocal iterations
+        for start in (guess, q0):
+            current = state(start, ratio) if start is not None else None
+            if current is not None:
+                x = start.copy()
+                break
         else:
-            current = state(q, ratio)
-        if current is None:
-            # Enforced shapes can invert elements at the new increment: start from the scaled previous step.
-            current = state(q_prev, ratio)
-            q = q_prev.copy()
-        if current is None:
-            raise ValueError("Elements inverted. Use more increments or a smaller enforced displacement.")
-        for _ in range(40):
+            return None
+        res = np.inf
+        for it in range(25):
             H, J, B, coeff, P, internal, full, w1, w11 = current
             error = rhs * ratio - internal
-            norm = np.linalg.norm(error)
-            if lifted.any():
-                scale = max(np.linalg.norm(rhs) * ratio, np.linalg.norm(full - Ff * ratio), 1e-300)
-            if norm <= 1e-7 * scale * (1 if lifted.any() else ratio):
-                break
-
-            # d P_il / d H_jk for compressible neo-Hookean.
+            res = np.linalg.norm(error)
+            tol = 1e-7 * (max(np.linalg.norm(rhs) * ratio, np.linalg.norm(full - Ff * ratio), 1e-300) if lifted.any() else scale * ratio)
+            if res <= tol:
+                return x, current, res, it
+            # d P_il / d H_jk for compressible neo-Hookean plus Yeoh terms.
             C = (w1[..., None, None, None, None] * np.einsum("ij,lk->iljk", I3, I3)[None, None]
                  + w11[..., None, None, None, None] * np.einsum("...il,...jk->...iljk", H, H)
                  + lam * np.einsum("...il,...jk->...iljk", B, B)
                  - coeff[..., None, None, None, None] * np.einsum("...ik,...jl->...iljk", B, B))
             A = T.T @ kernel.matrix(C) @ T
-            delta = splu(A.tocsc()).solve(error)
+            try:
+                delta = splu(A.tocsc()).solve(error)
+            except RuntimeError:
+                return None
             iterations += 1
-            for step in 0.5 ** np.arange(14):
-                trial = state(q + step * delta, ratio)
-                if trial and np.linalg.norm(rhs * ratio - trial[5]) < norm:
-                    q += step * delta
+            for step in 0.5 ** np.arange(12):
+                trial = state(x + step * delta, ratio)
+                if trial and np.linalg.norm(rhs * ratio - trial[5]) < res:
+                    x = x + step * delta
                     current = trial
                     break
             else:
-                raise ValueError("Nonlinear step failed. Use more load increments.")
-        else:
-            raise ValueError("Nonlinear solve did not converge. Check loads and supports.")
-        q_back, q_prev = q_prev, q.copy()
+                return None
+        return None
+
+    # Adaptive load stepping: halve the increment when one fails (inverted elements, a stalled
+    # line search or no convergence), grow it again after easy increments. Large rotations of
+    # thin flexible parts (straps, living hinges, tethers) need this.
+    base = 1.0 / steps
+    dr, done, prev_dr, cuts, k = base, 0.0, None, 0, 0
+    q_last = None
+    while done < 1 - 1e-12:
+        dr = min(dr, 1 - done)
+        ratio = done + dr
+        guess = q + (q - q_last) * (dr / prev_dr) if q_last is not None else q
+        out = increment(q, guess, ratio)
+        if out is None:
+            cuts += 1
+            dr /= 2
+            if dr < base / 256 or cuts > 40:
+                if done >= 0.5:
+                    break  # keep the last converged state: results at that fraction of the load are still useful
+                hint = "Reduce the enforced displacement" if lifted.any() else "Reduce the load or enforce a displacement instead (force control cannot pass a snap-through or a buckle)"
+                raise ValueError(f"Nonlinear solve stopped at {100 * done:.0f}% of the load. {hint}, or refine the thin region.")
+            continue
+        q_last, q, current, norm, newton = q, out[0], out[1], out[2], out[3]
+        prev_dr, done, k = dr, ratio, k + 1
+        if newton <= 5:
+            dr = min(dr * 1.5, base)
+        H, J, B, coeff, P, internal, full, w1, w11 = current
         u = (T @ q + ratio * lifted).reshape(-1, 3)
         reaction = (current[6] - Ff * ratio).reshape(-1, 3)
         row = dict(step=k, ratio=float(ratio), displacement=float(np.linalg.norm(u, axis=1).max()))
@@ -259,8 +282,13 @@ def nonlinear(basis, T, F, lam, mu, steps, lifted=None, enforced_faces=(), stiff
             row["travel"] = float(np.linalg.norm(u[loaded], axis=1).mean()) if loaded.any() else row["displacement"]
             row["force"] = float(np.linalg.norm(F.sum(axis=0)) * ratio)
         curve.append(row)
+        sim_progress.step(done, f"{cuts} smaller load step{'s' * (cuts > 1)} so far" if cuts else "Ramping up the load")
+    if cuts:
+        curve[-1]["cuts"] = cuts
+    if done < 1 - 1e-12:
+        curve[-1]["reached"] = float(done)
     stress = np.moveaxis(np.einsum("...ik,...jk->...ij", P, H) / J[..., None, None], (2, 3), (0, 1))
-    return T @ q + lifted, stress, iterations, norm / scale, curve
+    return T @ q + done * lifted, stress, iterations, norm / scale, curve
 
 
 def orthotropic(data):

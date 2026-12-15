@@ -8,6 +8,7 @@ import skfem as fe
 from skfem.helpers import ddot, sym_grad
 from skfem.models.elasticity import linear_stress
 from simulation import direction, number, scalar_field
+import sim_progress
 
 
 def hinge(m, study, mat):
@@ -69,6 +70,7 @@ def drop(m, study, basis, T, A, M):
     peak_step = 0
     peak_vector = None
     for step in range(1, steps + 1):
+        sim_progress.step((step - 1) / steps, f"Time step {step} of {steps}")
         pred = q + dt * v + (dt * dt / 4) * a
         new_a = solve.solve(-(A @ pred))
         q = pred + (dt * dt / 4) * new_a
@@ -207,6 +209,7 @@ def impact(m, study, mat):
     cache = {}
     best = None
     for i in range(steps):
+        sim_progress.step(i / steps, f"Time step {i + 1} of {steps}")
         pred = q + dt * v + dt**2 * a / 4
         q, _ = contact(m, [(D, k * weights, 0.0)], T, A, (4 / dt**2) * (M @ pred), cache)
         acc = 4 / dt**2 * (q - pred)

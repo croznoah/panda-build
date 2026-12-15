@@ -71,9 +71,22 @@ def build_direction(part):
     raise ValueError(f"No print pose recorded for {part}. Give build as an axis or vector.")
 
 
+def _auto(value):
+    return isinstance(value, str) and value.lower() == "auto"
+
+
+def has_pose(part):
+    try:
+        build_direction(part)
+        return True
+    except ValueError:
+        return False
+
+
 def _direction(value, part):
-    if isinstance(value, str) and value.lower() == "auto":
-        b = build_direction(part)
+    if _auto(value):
+        # No print pose exported: the part prints as modelled (+Z up); callers flag it as assumed.
+        b = build_direction(part) if has_pose(part) else np.array([0.0, 0.0, 1.0])
     elif isinstance(value, str):
         b = np.eye(3)["XYZ".index(value[-1].upper())] * (-1 if value.startswith("-") else 1)
     else:
@@ -158,7 +171,10 @@ def printed_model(m, study, mat, points=None):
     X = float(cal["strength"]) * mat.get("ruptureFactor", 1) if "strength" in cal else mat["strength"]
     nu = mat["nu"]
     Z = X * data["interlayer"]
-    b = _direction(study["print"].get("build", "auto"), study["part"])
+    build = study["print"].get("build", "auto")
+    b = _direction(build, study["part"])
+    if _auto(build) and not has_pose(study["part"]):
+        study["print"] = dict(study["print"], buildAssumed=True)
     R = frame(b)
     # Shell versus infill at each integration point, blended over half an element.
     corners = m.p[m.t]
@@ -222,13 +238,19 @@ def printed_model(m, study, mat, points=None):
         """Interlayer-aware strength ratio at integration points (global stress in)."""
         sl = np.einsum("ai,ab...,bj->ij...", R, sig, R)
         x, y, z = sl[0, 0], sl[1, 1], sl[2, 2]
-        plane = (x * x + y * y - x * y + 3 * sl[0, 1] ** 2) / (X * strong) ** 2
+        # Compression across layers does not peel them apart, but it still loads the plastic itself:
+        # it joins the von Mises term against the filament strength (tension across goes to "across").
+        zc = np.minimum(z, 0)
+        plane = (x * x + y * y + zc * zc - x * y - y * zc - x * zc + 3 * sl[0, 1] ** 2) / (X * strong) ** 2
         across = (np.maximum(z, 0) ** 2 + sl[1, 2] ** 2 + sl[0, 2] ** 2) / (Z * strong) ** 2
         return 1 / np.sqrt(np.maximum(plane + across, 1e-300)), across > plane
 
     m.checks["print"] = dict(build=b.round(6).tolist(), shellFraction=float((f.mean(axis=1) * vol).sum() / vol.sum()),
                              infill=r, pattern=s["pattern"], interlayerMPa=Z, alongMPa=X, ez=data["ez"],
-                             calibrated=bool(cal), minElementMM=float(h.min()), wallMM=wall, skinMM=skin)
+                             calibrated=bool(cal), minElementMM=float(h.min()), wallMM=wall, skinMM=skin,
+                             walls=s["walls"], skins=s["skins"], layer=s["layer"], nozzle=s["nozzle"],
+                             source=study["print"].get("source", "assumed"), auto=bool(study["print"].get("auto")),
+                             buildAssumed=bool(study["print"].get("buildAssumed")))
     return dict(law=law, stress=stress, display=display, fill=fill, ratio=ratio, strong=strong)
 
 

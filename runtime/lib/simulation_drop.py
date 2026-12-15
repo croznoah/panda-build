@@ -12,11 +12,12 @@ import numpy as np
 from scipy import sparse
 
 from linsolve import splu
+import sim_progress
 
 G = 9806.65  # mm/s²
 
 
-def drop_test(m, study, basis, K, M, mat, kernel, lam, mu):
+def drop_test(m, study, basis, K, M, mat, kernel, lam, mu, printed=None):
     from simulation import direction, number, scalar_field
 
     axis = direction(study.get("axis", "-Z"))  # direction of travel
@@ -84,25 +85,56 @@ def drop_test(m, study, basis, K, M, mat, kernel, lam, mu):
     # Factor once. Floor contact on k rows is a rank-k update: A0^-1 d_r is solved once per row
     # that ever engages and reused (Woodbury), so contact changes cost no refactorization.
     lu0 = splu(A0)
-    columns = {}
     budget = int(1.5e9 / (8 * 3 * n))  # cached columns within about 1.5 GB
     D3r = D3.tocsr()
+    # Cached columns A0^-1 d_r live in one block (bank) with their contact-row products DW = D bank,
+    # so a change of active set only slices a small k x k block: no n x k copies per iteration.
+    slot = {}
+    order = []
+    bank = np.empty((3 * n, 0), order="F")
+    DW = np.zeros((0, 0))
 
     def columns_for(rows):
-        missing = [r for r in rows if r not in columns]
+        nonlocal bank, DW
+        missing = list(dict.fromkeys(int(r) for r in rows if int(r) not in slot))
         if missing:
-            if len(columns) + len(missing) > budget:
+            m, q = len(order), len(missing)
+            if m + q > budget:
                 raise ValueError("Too many surface nodes touch the floor for this mesh. Use a coarser mesh.")
-            W = lu0.solve(D3r[missing].T.toarray())
-            for c, r in enumerate(missing):
-                columns[r] = W[:, c]
-        return np.column_stack([columns[r] for r in rows]) if len(rows) else np.zeros((3 * n, 0))
+            Wn = lu0.solve(D3r[missing].T.toarray())
+            if m + q > bank.shape[1]:
+                grown = np.empty((3 * n, min(budget, max(2 * bank.shape[1], m + q, 64))), order="F")
+                grown[:, :m] = bank[:, :m]
+                bank = grown
+            bank[:, m:m + q] = Wn
+            order.extend(missing)
+            slot.update({r: m + i for i, r in enumerate(missing)})
+            grown = np.zeros((m + q, m + q))
+            grown[:m, :m] = DW
+            grown[:, m:] = D3r[order] @ Wn
+            grown[m:, :m] = D3r[missing] @ bank[:, :m]
+            DW = grown
+        return np.array([slot[int(r)] for r in rows], dtype=int)
+
+    def apply_columns(slots, x):
+        """W @ x for the columns in slots, without gathering them."""
+        if not len(slots):
+            return 0.0
+        if len(slots) * 4 < len(order):  # few active columns: gathering them is cheaper
+            return bank[:, slots] @ x
+        full = np.zeros(len(order))
+        np.add.at(full, slots, x)
+        return bank[:, :len(order)] @ full
 
     u = np.zeros(3 * n)
     v = ones * speed
     a = np.zeros(3 * n)
     vm_peak = np.zeros(basis.dx.shape)
-    history, touched, left, peak_force, peak_step = [], False, 0, 0.0, 0
+    # Printed parts: worst interlayer-aware strength ratio over the impact, per integration point.
+    ratio_min = np.full(basis.dx.shape, np.inf) if printed else None
+    layered_at = np.zeros(basis.dx.shape, bool) if printed else None
+    history, touched, left, peak_force, peak_step, first_touch = [], False, 0, 0.0, 0, None
+    settle = study.get("steps") is None  # an explicit step limit always runs in full
     best_u = u
     p_last = np.zeros(nc)
     slid = np.zeros(nc)
@@ -113,6 +145,8 @@ def drop_test(m, study, basis, K, M, mat, kernel, lam, mu):
     window = int(number(study.get("filterSteps", 4), "filter steps", 1, 50))
     recent_u, recent_f, recent_vm, raw_peak = [u] * window, [0.0] * window, [np.zeros(basis.dx.shape)] * window, 0.0
     for step in range(1, limit + 1):
+        if step % 10 == 1:
+            sim_progress.step(None, f"Step {step}, " + ("rebounding" if left else "impact" if touched else "falling"))
         pred = u + dt * v + dt**2 * (0.5 - beta) * a
         base = c0 * (M @ pred)
         tprev = (Dt @ u).reshape(2, nc).T
@@ -127,24 +161,29 @@ def drop_test(m, study, basis, K, M, mat, kernel, lam, mu):
         g_t = (Dt @ pred).reshape(2, nc).T - (Dt @ (v + dt * (1 - gamma) * a)).reshape(2, nc).T / (dt * gamma * c0)
         cache_key, new = None, pred
         xs, fs = [], []
+        solved_for = None
         for outer in range(40):
-            y0 = lu0.solve(base + relief)
+            # The friction corrector changes only contact terms: the free solve is reused unless the
+            # plastic relief moved.
+            if solved_for is None or solved_for is not relief:
+                y0 = lu0.solve(base + relief)
+                solved_for = relief
             for it in range(60):
                 idx = np.flatnonzero(active)
                 key = idx.tobytes()
                 if key != cache_key:
                     grip = idx[k_eta[idx] > 0] if friction else idx[:0]
                     rows = np.concatenate([3 * idx, 3 * grip + 1, 3 * grip + 2])
-                    W = columns_for(rows)
+                    slots = columns_for(rows)
                     Da = D3r[rows]
-                    S = Da @ W
+                    S = DW[np.ix_(slots, slots)]
                     k = np.concatenate([kc[idx], k_eta[grip], k_eta[grip]])
                     g = np.concatenate([gap[idx], g_t[grip, 0], g_t[grip, 1]])
                     zy = Da @ y0
                     cache_key = key
                 if len(rows):
                     z = np.linalg.solve(np.eye(len(rows)) + S * k[None, :], zy + S @ (k * g))
-                    new = y0 - W @ (k * (z - g))
+                    new = y0 - apply_columns(slots, k * (z - g))
                 else:
                     new = y0
                 pen = Dn @ new - gap
@@ -201,7 +240,17 @@ def drop_test(m, study, basis, K, M, mat, kernel, lam, mu):
         smooth = sum(recent_u) / len(recent_u)
         # Rigid-body velocity along the floor normal (momentum / mass).
         vel = float(unit_n @ (M @ v)) / total_mass
-        if body is None:
+        if printed is not None:
+            H = kernel.grad(smooth)
+            e = np.moveaxis((H + H.swapaxes(-1, -2)) / 2, (-2, -1), (0, 1))
+            phase = printed["display"](e)  # filament stress in walls and skins, homogenized in the infill (as Static)
+            ratio, layered = printed["ratio"](phase)
+            worse = ratio < ratio_min
+            ratio_min = np.where(worse, ratio, ratio_min)
+            layered_at = np.where(worse, layered, layered_at)
+            sdev = phase - np.eye(3)[:, :, None, None] * np.trace(phase) / 3
+            vm = np.sqrt(1.5 * (sdev * sdev).sum(axis=(0, 1)))
+        elif body is None:
             H = kernel.grad(smooth)
             e = (H + H.swapaxes(-1, -2)) / 2
             tr = np.trace(e, axis1=-2, axis2=-1)
@@ -216,6 +265,13 @@ def drop_test(m, study, basis, K, M, mat, kernel, lam, mu):
         if force > peak_force:
             peak_force, peak_step, best_u = force, step, smooth.copy()
         touched |= raw > 0
+        if touched and first_touch is None:
+            first_touch = step
+        # A part that lands and keeps rocking never leaves the floor: stop once the first impact is
+        # well past (4x its rise time, at least 150 steps) and the contact force has died down.
+        if settle and touched and step - peak_step > max(150, 4 * (peak_step - first_touch)) and force < 0.25 * peak_force:
+            m.checks["dropStillTouching"] = True
+            break
         if touched and raw == 0:
             left += 1
             # Done once no surface node would reach the floor within the next 100 steps.
@@ -278,4 +334,13 @@ def drop_test(m, study, basis, K, M, mat, kernel, lam, mu):
         scalar_field("Peak stress", "MPa", node[m.boundary], motion),
         scalar_field("Safety factor", "×", mat["strength"] / np.maximum(node[m.boundary], peak * 1e-10), motion, True),
     ] + fields_extra
+    if printed is not None:
+        # Interlayer-aware ratio replaces the isotropic one: layers often fail first in a drop.
+        worst = ratio_min[away] if away.any() else ratio_min
+        metrics["Min strength ratio"] = float(worst.min())
+        flat = np.flatnonzero(away.ravel()) if away.any() else np.arange(ratio_min.size)
+        m.checks["print"]["layerLimited"] = bool(layered_at.ravel()[flat[worst.argmin()]])
+        rnode = np.full(len(m.p), np.inf)
+        np.minimum.at(rnode, m.t.ravel(), np.repeat(ratio_min.min(axis=1), 4))
+        fields[1] = scalar_field("Print strength ratio", "×", rnode[m.boundary], motion, True)
     return fields, metrics

@@ -276,6 +276,20 @@ export class SimulationView {
             for (const c of conditions) {
                 const face = data.faces.find((f) => f.id === c.face);
                 if (support(c.kind) || ["heat", "convection", "radiation"].includes(c.kind) || (!face && c.kind !== "gravity")) continue;
+                if (c.kind === "mass") {
+                    // A carried object: a ball at its centre of mass, tied to the face that holds it.
+                    const at = new T.Vector3(...(c.center || face.center));
+                    const ball = new T.Mesh(new T.SphereGeometry(this.radius * 0.07, 24, 16),
+                        new T.MeshStandardMaterial({ color: "#ef7225", roughness: 0.45, transparent: true, opacity: 0.85 }));
+                    ball.position.copy(at);
+                    this.objects.add(ball);
+                    const tie = new T.BufferGeometry().setFromPoints([at, new T.Vector3(...face.center)]);
+                    const line = new T.Line(tie, new T.LineDashedMaterial({ color: "#ef7225", dashSize: this.radius * 0.03, gapSize: this.radius * 0.02 }));
+                    line.computeLineDistances();
+                    this.objects.add(line);
+                    continue;
+                }
+                if (c.kind !== "pressure" && c.axis == null) continue;
                 const dir = c.kind === "pressure" ? new T.Vector3(...face.normal).negate() : axis(c.axis);
                 if (c.value < 0) dir.negate();
                 const tip = face ? new T.Vector3(...face.center) : this.center.clone().addScaledVector(dir, -this.radius);

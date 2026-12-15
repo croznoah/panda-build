@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 import sys
 import tempfile
+import time
 
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["OMP_NUM_THREADS"] = "1"
@@ -23,6 +24,8 @@ import skfem as fe
 from skfem.helpers import dot
 from skfem.models.elasticity import linear_elasticity, lame_parameters
 from standards import MATERIALS
+import sim_progress
+import sim_reference
 
 ROOT = Path("simulation")
 AXES = "XYZ"
@@ -118,6 +121,78 @@ def atomic(path, data):
     os.replace(f.name, path)
 
 
+PRINT_KEYS = ("infill", "pattern", "walls", "skins", "layer", "nozzle")
+PRINT_SOURCES = ("user", "notes", "assumed")
+PRINT_TYPES = ("Static", "Modal", "Drop")
+
+
+def print_profile():
+    """The project's saved print settings (simulation/print.json) or None."""
+    return read("print.json")
+
+
+def save_print_profile(*, infill, pattern="gyroid", walls=3, skins=4, layer=0.2, nozzle=0.4, source="assumed"):
+    """Save the slicer settings every print-aware study of this project uses.
+
+    source: "user" (the user gave them), "notes" (from notes.md or the project) or "assumed".
+    """
+    from printing import settings
+
+    if source not in PRINT_SOURCES:
+        raise ValueError("source must be one of " + ", ".join(PRINT_SOURCES))
+    profile = dict(infill=infill, pattern=pattern, walls=walls, skins=skins, layer=layer, nozzle=nozzle)
+    checked = settings(dict(print=profile))
+    profile = dict(profile, infill=round(checked["infill"] * 100, 3), pattern=checked["pattern"],
+                   walls=checked["walls"], skins=checked["skins"], source=source)
+    atomic(ROOT / "print.json", json.dumps(profile, indent=2).encode())
+    return profile
+
+
+def _printed_material(study):
+    key = study.get("material")
+    card = materials().get(key) if isinstance(key, str) else None
+    return bool(card and card["printed"])
+
+
+def with_print_profile(study):
+    """Apply the saved print settings so every study of the project uses the same slicer settings.
+
+    print=False keeps a solid isotropic material. A print dict is completed from the profile and,
+    when no profile exists yet, saved as the profile. Without print, FDM materials in Static,
+    Modal and free Drop studies get the profile automatically (auto=True).
+    """
+    setting = study.get("print")
+    if setting is False or setting is None and "print" in study:
+        return study
+    profile = print_profile()
+    if isinstance(setting, dict):
+        if profile is None:
+            # Saved only when the agent states where the settings came from (not for search variants).
+            if setting.get("source") in PRINT_SOURCES:
+                save_print_profile(**{k: setting[k] for k in PRINT_KEYS if k in setting}, source=setting["source"])
+            return dict(study, print=dict(setting, source=setting.get("source", "assumed")))
+        filled = {k: profile[k] for k in PRINT_KEYS if k in profile}
+        filled.update(setting)
+        differs = [k for k in PRINT_KEYS if k in setting and k in profile and setting[k] != profile[k]]
+        filled["source"] = setting.get("source") or ("variant" if differs else profile.get("source", "assumed"))
+        return dict(study, print=filled)
+    if profile is None or not _printed_material(study) or study["type"] not in PRINT_TYPES:
+        return study
+    if study["type"] == "Drop" and (study.get("conditions") or study.get("yieldMPa") is not None):
+        return study
+    if study.get("orthotropic") or study.get("bodyMaterials") or isinstance(study.get("part"), list):
+        return study
+    applied = dict({k: profile[k] for k in PRINT_KEYS if k in profile}, build="auto", source=profile.get("source", "assumed"), auto=True)
+    try:
+        from printing import build_direction
+
+        build_direction(study["part"])
+    except Exception:
+        # No print pose exported: assume it prints as modelled and flag the orientation as assumed.
+        applied.update(build="+Z", buildAssumed=True)
+    return dict(study, print=applied)
+
+
 def save_setup(study):
     if study.get("revision") != fingerprint(study_parts(study)):
         raise ValueError("Geometry changed. Re-select the faces for this study.")
@@ -127,8 +202,12 @@ def save_setup(study):
 class Mesh:
     """Generate the CAD surface and volume together to retain face IDs."""
 
-    def __init__(self, part, resolution="Balanced", volume=True, refine=None, separate=False):
+    def __init__(self, part, resolution="Balanced", volume=True, refine=None, separate=False, scale=1):
         self.revision = fingerprint(part)
+        # A scale model (e.g. a 1:12 STEP of a real bench) is solved at full size: scale=12.
+        zoom = float(scale)
+        if not (1e-3 <= zoom <= 1e3):
+            raise ValueError("Scale must be between 0.001 and 1000.")
         gmsh.initialize([], readConfigFiles=False, run=False)
         try:
             gmsh.option.setNumber("General.Terminal", 0)
@@ -159,7 +238,7 @@ class Mesh:
                 if len(connected) != len(solids):
                     raise ValueError("Bonded assemblies require shared faces. Check gaps and part placement.")
             self.bodies = [
-                dict(id=s[1], part=name, center=list(model.occ.getCenterOfMass(*s)), volume=model.occ.getMass(*s))
+                dict(id=s[1], part=name, center=[c * zoom for c in model.occ.getCenterOfMass(*s)], volume=model.occ.getMass(*s) * zoom**3)
                 for s, name in zip(solids, names)
             ]
             bounds = np.array(model.getBoundingBox(-1, -1)).reshape(2, 3)
@@ -187,7 +266,9 @@ class Mesh:
                 field.setAsBackgroundMesh(limit)
             model.mesh.generate(3 if volume else 2)
             ids, points, _ = model.mesh.getNodes()
-            self.p = points.reshape(-1, 3)
+            self.p = points.reshape(-1, 3) * zoom
+            if zoom != 1:
+                self.checks["scale"] = zoom
             remap = np.empty(int(ids.max()) + 1, dtype=int)
             remap[ids] = np.arange(len(ids))
             if volume:
@@ -217,9 +298,9 @@ class Mesh:
                     dict(
                         id=tag,body=int(model.getAdjacencies(2,tag)[0][0]),
                         type=model.getType(2, tag),
-                        center=list(model.occ.getCenterOfMass(2, tag)),
+                        center=[c * zoom for c in model.occ.getCenterOfMass(2, tag)],
                         normal=normal.round(5).tolist(),
-                        area=model.occ.getMass(2, tag),
+                        area=model.occ.getMass(2, tag) * zoom**2,
                     )
                 )
         finally:
@@ -260,9 +341,57 @@ def inspect_shell(part):
     return inspect(part)
 
 
-def inspect_part(part, separate=False):
-    m = Mesh(part, "Coarse", False, separate=separate)
+def inspect_part(part, separate=False, scale=1):
+    m = Mesh(part, "Coarse", False, separate=separate, scale=scale)
     return dict(part=part, revision=m.revision, bodies=m.bodies, faces=m.faces)
+
+
+def _attached_mass(bc, m, nodes, weights, xyz, ndof, grams):
+    """A rigid mass (a phone, motor, battery) carried by one face.
+
+    The face moves the mass like a distributing (RBE3-style) link: the mass follows the
+    least-squares rigid motion of the face nodes, so its offset centre and inertia load the
+    part through forces and moments without stiffening the face. Returns (D, M6, grams):
+    D maps nodal displacements to the 6 rigid motions at the mass centre (tonne, mm units).
+    """
+    grams = number(grams, "mass g", 1e-6)
+    idx, inverse = np.unique(nodes, return_inverse=True)
+    w = np.bincount(inverse.ravel(), np.repeat(weights / (3 * weights.sum()), 3))
+    if len(idx) * 3 > 6000:
+        raise ValueError("Attach the mass to a smaller face.")
+    x = xyz[idx]
+    c = w @ x
+    r = x - c
+    # Least-squares rigid fit of the patch: [t, theta] = (G^T W G)^-1 G^T W u.
+    G = np.zeros((3 * len(idx), 6))
+    for k in range(3):
+        G[k::3, k] = 1
+    G[0::3, 4], G[0::3, 5] = r[:, 2], -r[:, 1]
+    G[1::3, 3], G[1::3, 5] = -r[:, 2], r[:, 0]
+    G[2::3, 3], G[2::3, 4] = r[:, 1], -r[:, 0]
+    Wd = np.repeat(w, 3)
+    normal = G.T @ (Wd[:, None] * G)
+    if np.linalg.cond(normal) > 1e12:
+        raise ValueError("A mass needs a face with some area, not a line of nodes.")
+    fit = np.linalg.solve(normal, G.T * Wd)  # 6 x patch dofs
+    centre = np.asarray(bc.get("center", c), float)
+    if centre.shape != (3,):
+        raise ValueError("center is [x, y, z] in mm.")
+    d = centre - c
+    # Rigid motion at the mass centre: u_m = t + theta x d.
+    H = np.eye(6)
+    H[0:3, 3:6] = -np.array([[0, -d[2], d[1]], [d[2], 0, -d[0]], [-d[1], d[0], 0]])
+    tonnes = grams * 1e-6
+    inertia = np.zeros((3, 3))
+    if bc.get("inertia") is not None:
+        I = np.asarray(bc["inertia"], float) * 1e-6  # g mm^2 -> tonne mm^2
+        inertia = np.diag(I) if I.shape == (3,) else I.reshape(3, 3)
+    M6 = H.T @ np.block([[tonnes * np.eye(3), np.zeros((3, 3))], [np.zeros((3, 3)), inertia]]) @ H
+    cols = (3 * idx[:, None] + np.arange(3)).ravel()
+    D = np.zeros((6, ndof))
+    D[:, cols] = fit
+    # Store D at the mass centre (H applied), so gravity acts at the centre of mass.
+    return sparse.csr_matrix(D), M6, float(grams)
 
 
 def material(study):
@@ -377,9 +506,12 @@ def mechanics(m, study, mat):
             raise ValueError("Provide one material for each inspected body.")
         density = np.array([cards[tag]["density"] * 1e-9 for tag in m.body])
     printed = None
+    if study.get("print") and study["print"].get("auto") and len(m.bodies) > 1:
+        study.pop("print")  # the saved profile only applies to single printed bodies
     if study.get("print"):
-        if mode not in ("Static", "Modal") or study.get("orthotropic") or study.get("bodyMaterials") or len(m.bodies) > 1:
-            raise ValueError("Print-aware materials need a single-body Static or Modal study.")
+        drop_ok = mode == "Drop" and not study["conditions"] and study.get("yieldMPa") is None
+        if (mode not in ("Static", "Modal") and not drop_ok) or study.get("orthotropic") or study.get("bodyMaterials") or len(m.bodies) > 1:
+            raise ValueError("Print-aware materials need a single-body Static, Modal or free Drop study (no yieldMPa). Pass print=False for a solid estimate.")
         from printing import printed_model
 
         printed = printed_model(m, study, mat, np.asarray(basis.global_coordinates()))
@@ -390,12 +522,13 @@ def mechanics(m, study, mat):
         raise ValueError("Use orthotropic properties for Static or Modal.")
     enforced = np.zeros_like(xyz)
     enforced_faces = []
+    attached = []  # rigid masses tied to faces: (D, M6, grams)
     for bc in study["conditions"]:
         kind = bc["kind"]
         if kind == "displacement" and mode not in ("Static", "Creep", "Insertion", "Nonlinear"):
             raise ValueError("Enforced displacement is available in Static studies.")
-        if mode == "Modal" and kind not in ("fixed", "support", "pin"):
-            raise ValueError("Use supports only for frequency analysis.")
+        if mode == "Modal" and kind not in ("fixed", "support", "pin", "mass"):
+            raise ValueError("Use supports (and attached masses) only for frequency analysis.")
         if kind == "gravity":
             g = direction(bc["axis"]) * 9806.65
             # Consistent body force: integral of each quadratic vertex and edge shape function.
@@ -439,6 +572,9 @@ def mechanics(m, study, mat):
             continue
         mag = number(bc["value"], kind)
         weights = np.linalg.norm(area, axis=1)
+        if kind == "mass":
+            attached.append(_attached_mass(bc, m, nodes, weights, xyz, basis.N, mag))
+            continue
         if kind == "connector":
             # Scalar extension of two area-averaged patches along a reference axis.
             if mode != "Static" or mag <= 0 or bc["other"] == bc["face"]:
@@ -498,6 +634,16 @@ def mechanics(m, study, mat):
             raise ValueError(f"Unsupported load {kind}")
     if not fixed.any() and not pins and not (mode == "Drop" and not study["conditions"]):
         raise ValueError("Pick a fixture to prevent rigid motion.")
+    if attached:
+        if mode in ("Drop", "Impact", "Plastic", "Nonlinear", "Buckling", "Thermoelastic", "Fatigue") or study.get("contacts") or study.get("contact"):
+            raise ValueError("Attached masses work in Static, Modal, Harmonic, TimeHistory and RandomVibration. Model the mass as a solid otherwise.")
+        gravity = [direction(bc["axis"]) * 9806.65 for bc in study["conditions"] if bc["kind"] == "gravity"]
+        for D, M6, grams in attached:
+            for g in gravity:
+                F += (D.T @ (M6 @ np.r_[g, 0, 0, 0])).reshape(-1, 3)
+        if mode == "Static" and not gravity:
+            raise ValueError("An attached mass in Static only acts through gravity. Add a gravity condition.")
+        m.checks["attachedMass"] = [dict(grams=bc["value"], face=bc["face"], center=bc.get("center")) for bc in study["conditions"] if bc["kind"] == "mass"]
     if mode == "Thermoelastic":
         temp, heat_metrics = heat_solution(m, dict(study, conditions=study["thermal"]))
         delta = temp - number(study["reference"], "stress-free °C", -273.15)
@@ -594,6 +740,7 @@ def mechanics(m, study, mat):
         directional_stress = printed["stress"]
     # Vectorized assembly: one einsum over the material tangent at every quadrature point.
     C = tangent(directional_stress, qshape) if (study.get("orthotropic") or printed) else isotropic(lam, mu, qshape)
+    sim_progress.step(None, f"Building stiffness, {basis.N:,} unknowns")
     K = kernel.matrix(C)
     A = (T.T @ (K + spring) @ T).tocsc()
     if mode in ("Modal", "Drop", "Harmonic", "TimeHistory", "RandomVibration"):
@@ -603,17 +750,21 @@ def mechanics(m, study, mat):
             return dot(u, v) * np.asarray(density).reshape(-1, 1)
 
         mass_basis = fe.Basis(mesh, basis.elem, intorder=4)
-        M = T.T @ fe.asm(inertia, mass_basis) @ T
+        M_full = fe.asm(inertia, mass_basis)
+        for D, M6, _ in attached:
+            M_full = M_full + sparse.csr_matrix(D.T @ M6 @ D)
+        M = T.T @ M_full @ T
         if free_drop:
             from simulation_drop import drop_test
 
-            if printed or study.get("orthotropic") or study.get("bodyMaterials") or spring.nnz:
-                raise ValueError("Drop tests use one isotropic material without print settings or connectors.")
-            return drop_test(m, study, basis, K, M, mat, kernel, lam, mu)
+            if study.get("orthotropic") or study.get("bodyMaterials") or spring.nnz:
+                raise ValueError("Drop tests use one isotropic or printed material without connectors.")
+            return drop_test(m, study, basis, K, M, mat, kernel, lam, mu, printed=printed)
         if mode == "Drop":
             from simulation_extras import drop
 
             return drop(m, study, basis, T, A, M)
+        sim_progress.step(None, "Finding natural frequencies")
         factor = splu(A)
         inv = sparse.linalg.LinearOperator(A.shape, matvec=factor.solve)
         modes = int(
@@ -694,13 +845,23 @@ def mechanics(m, study, mat):
             reaction = -contact_force
         elif iterative:
             from simulation_systems import iterative as solve_iterative
-            q=solve_iterative(A,rhs,rigid[free],m)
+            from linsolve import DIRECT_LIMIT
+            try:
+                q=solve_iterative(A,rhs,rigid[free],m)
+            except ValueError:
+                # Slender or badly conditioned parts can stall AMG-CG: fall back to a direct solve when it fits.
+                if count > DIRECT_LIMIT or study.get("iterative"):
+                    raise
+                sim_progress.step(None, f"Iterative solve stalled: direct solve of {A.shape[0]:,} equations")
+                q = splu(A).solve(rhs)
+                m.checks["solver"] = "direct " + backend() + " (AMG-CG stalled)"
             reaction=np.zeros(basis.N)
         elif stops:
             from simulation_physics import contact
 
             q, reaction = contact(m, stops, T, A, rhs)
         else:
+            sim_progress.step(None, f"Solving {A.shape[0]:,} equations")
             factor = splu(A)
             q = factor.solve(rhs)
             reaction = np.zeros(basis.N)
@@ -819,6 +980,12 @@ def mechanics(m, study, mat):
         curve = m.checks.get("loadCurve") or []
         if enforced_faces and curve:
             metrics["Reaction force N"] = curve[-1]["force"]
+        if curve and curve[-1].get("reached"):
+            reached = curve[-1]["reached"]
+            m.checks["reachedFraction"] = reached
+            metrics["Load reached %"] = 100 * reached
+            m.checks["warning"] = (f"The solve stopped at {100 * reached:.0f}% of the load (the part folds or snaps beyond it). "
+                                   "Results are at that level; the full load is worse.")
         limit = mat.get("strainLimit") or (STRAIN_LIMITS.get(study["material"].upper()) if isinstance(study["material"], str) else None)
         if limit:
             metrics["Strain ratio"] = limit / max(metrics["Peak strain %"], 1e-12)
@@ -1078,6 +1245,12 @@ def publish(study, mesh, fields, metrics, notes=None):
         )
     if mesh.checks.get("warning"):
         result["notes"].insert(0, mesh.checks["warning"])
+    return _store(result)
+
+
+def _store(result):
+    """Write a result as the current run and archive the previous one."""
+    study = result["study"]
     encoded = json.dumps(result, allow_nan=False, separators=(",", ":")).encode()
     if len(encoded) > 25_000_000:
         raise ValueError("Too many surface values. Reduce mesh resolution.")
@@ -1097,7 +1270,7 @@ def publish(study, mesh, fields, metrics, notes=None):
     atomic(ROOT / "result.json", encoded)
     summary = {k: result[k] for k in ("id", "study", "metrics", "notes")}
     summary["checks"] = {
-        k: v for k, v in mesh.checks.items() if k not in ("temperatures", "response", "impact", "history","travelHistory")
+        k: v for k, v in result["checks"].items() if k not in ("temperatures", "response", "impact", "history","travelHistory")
     }
     atomic(ROOT / "summary.json", json.dumps(summary).encode())
     # Invalidate the previous PDF before a fresh export.
@@ -1105,11 +1278,186 @@ def publish(study, mesh, fields, metrics, notes=None):
     return result
 
 
+# Solved studies are kept by a key of everything that decides the answer, so rerunning a script
+# (after fixing a later study, or to print more) republishes earlier studies instantly.
+CACHE_KEEP = 40
+CODE_FILES = ("simulation.py", "simulation_physics.py", "simulation_drop.py", "simulation_extras.py", "simulation_contact.py",
+              "simulation_heat.py", "simulation_systems.py", "simulation_shell.py", "simulation_airflow.py", "printing.py",
+              "standards.py", "fastasm.py", "linsolve.py")
+
+
+def _code_version():
+    here = Path(__file__).parent
+    digest = hashlib.sha256()
+    for name in CODE_FILES:
+        path = here / name
+        if path.exists():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _cache_key(study):
+    if study.get("cache") is False:
+        return None
+    try:
+        inputs = {k: v for k, v in study.items() if k not in ("title", "description", "cache")}
+        extra = {}
+        manifest = Path("out/manifest.json")
+        if manifest.exists() and study.get("print"):
+            parts = set(study_parts(study) if isinstance(study_parts(study), list) else [study_parts(study)])
+            extra["pose"] = [i.get("print_matrix") for i in json.loads(manifest.read_text()) if i.get("name") in parts]
+        calibration = ROOT / "calibration.json"
+        if calibration.exists():
+            extra["calibration"] = calibration.read_text()
+        blob = json.dumps([inputs, extra, _code_version()], sort_keys=True, default=str)
+    except (TypeError, ValueError, OSError):
+        return None
+    return hashlib.sha256(blob.encode()).hexdigest()[:32]
+
+
+def _cached(key, study):
+    if not key:
+        return None
+    path = ROOT / "cache" / (key + ".json")
+    if not path.exists():
+        return None
+    try:
+        result = json.loads(path.read_bytes())
+    except ValueError:
+        return None
+    path.touch()
+    # Keep the solved study (verify runs record their final mesh) under the new title.
+    result.update(id=uuid4().hex, study=dict(result["study"], **{k: study[k] for k in ("title", "description") if k in study}))
+    result["checks"] = dict(result.get("checks") or {}, cached=True)
+    return _store(result)
+
+
+def _remember(key, result):
+    if not key:
+        return
+    folder = ROOT / "cache"
+    atomic(folder / (key + ".json"), json.dumps(result, allow_nan=False, separators=(",", ":")).encode())
+    for old in sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime)[:-CACHE_KEEP]:
+        old.unlink(missing_ok=True)
+
+
+_solve_seconds = 0.0
+_budget_noted = False
+BUDGET = Path(".panda") / "solve-budget.json"  # written by the app at the start of each user message
+
+
+def _budget():
+    try:
+        return json.loads(BUDGET.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def allow_more_solving(minutes):
+    """Raise this question's solving budget. Only when the user asked for a longer or more thorough study."""
+    budget = _budget()
+    if budget:
+        budget["limit"] = budget.get("limit", 360) + 60 * number(minutes, "minutes", 0, 120)
+        atomic(BUDGET, json.dumps(budget).encode())
+
+
+def _note_budget(budget=None):
+    global _budget_noted
+    _budget_noted = True
+    used = f"{budget['seconds'] / 60:.1f} of {budget.get('limit', 360) / 60:.0f} min solving budget used for this question" if budget else \
+        f"{_solve_seconds / 60:.1f} min of solving in this script so far"
+    print(f"Note: {used}. Keep to the cases that decide the answer "
+          "(about 6 landings, a second material only on the worst, verify or Fine only on the final case).", file=sys.stderr)
+
+
+def extremes(key=None):
+    """Where each published field peaks: {field: dict(unit, max, max_at, min, min_at, face)} plus the
+    largest deformation vector. Coordinates are mm on the displayed surface. key selects a stored run."""
+    result = stored_result(key) if key else read("result.json")
+    if not result:
+        raise ValueError("No published result yet.")
+    points = np.asarray(result["geometry"]["points"], float).reshape(-1, 3)
+    triangles = np.asarray(result["geometry"]["triangles"], int).reshape(-1, 3)
+    tags = np.asarray(result["geometry"]["tags"])
+    node_face = np.zeros(len(points), int)
+    node_face[triangles.ravel()] = np.repeat(tags, 3)
+    out = {}
+    for field in result["fields"]:
+        values = np.asarray(field["values"], float)
+        hi, lo = int(values.argmax()), int(values.argmin())
+        row = dict(unit=field["unit"], max=float(values[hi]), max_at=points[hi].round(3).tolist(), max_face=int(node_face[hi]),
+                   min=float(values[lo]), min_at=points[lo].round(3).tolist(), min_face=int(node_face[lo]))
+        if "vector" in field:
+            vectors = np.asarray(field["vector"], float).reshape(-1, 3)
+            big = int(np.linalg.norm(vectors, axis=1).argmax())
+            row.update(largest_motion=vectors[big].round(4).tolist(), largest_motion_at=points[big].round(3).tolist())
+        out[field["name"]] = row
+    return out
+
+
+def help(kind=None):
+    """Print the quick reference: study types, or one type's inputs, conditions and outputs."""
+    print(sim_reference.help(kind))
+
+
+def check(study):
+    """Fast setup check without meshing: returns a list of problems (empty when the study is ready)."""
+    errors, warnings = sim_reference.check(study)
+    return errors + warnings
+
+
 def run(study):
-    """Run a study, persist it and return a compact summary for Python callers."""
+    """Run a study, persist it and return a compact summary for Python callers.
+
+    An identical study (same geometry, settings and library) solved before is republished from
+    simulation/cache instantly (checks.cached). Pass cache=False to force a fresh solve."""
+    sim_progress.begin(study)
+    started = time.time()
+    try:
+        summary = _run(study)
+        summary["seconds"] = round(time.time() - started, 1)
+    except BaseException:
+        sim_progress.end(ok=False)
+        raise
+    ratio = summary["metrics"].get("Min strength ratio")
+    global _solve_seconds
+    _solve_seconds += summary.get("seconds", 0)
+    budget = _budget()
+    if budget and not summary["checks"].get("cached"):
+        budget["seconds"] = budget.get("seconds", 0) + summary.get("seconds", 0)
+        try:
+            atomic(BUDGET, json.dumps(budget).encode())
+        except OSError:
+            pass
+    if not _budget_noted and (_solve_seconds > 240 or (budget and budget.get("seconds", 0) > 0.7 * budget.get("limit", 360))):
+        _note_budget(budget)
+    text = f"ratio {ratio:.2f}" if isinstance(ratio, (int, float)) and np.isfinite(ratio) else ""
+    sim_progress.end(ok=True, summary=", ".join(filter(None, [text, "reused" if summary["checks"].get("cached") else ""])))
+    return summary
+
+
+def _run(study):
+    errors, warnings = sim_reference.check(study)
+    if errors:
+        kind = study.get("type")
+        raise ValueError("Study setup problems (nothing was solved):\n- " + "\n- ".join(errors)
+                         + (f"\nsim.help({kind!r}) lists the inputs." if kind in sim_reference.TYPES else ""))
+    for warning in warnings:
+        print("Note:", warning, file=sys.stderr)
+    study = with_print_profile(study)
     part = study_parts(study)
     if study.get("revision") != fingerprint(part):
         raise ValueError("Geometry changed. Inspect the new part and select faces again.")
+    key = _cache_key(study)
+    hit = _cached(key, study)
+    if hit:
+        sim_progress.stage("Saving", detail="Same study as an earlier run: reused its result")
+        return {k: hit[k] for k in ("metrics", "notes", "nodes", "elements", "checks")}
+    budget = _budget()
+    if budget and budget.get("seconds", 0) >= budget.get("limit", 360):
+        raise ValueError(f"Solving budget for this question used ({budget['seconds'] / 60:.1f} min). Answer with the studies already run "
+                         "(they are saved and reused) and offer the remaining cases to the user. Only if the user asked for a longer or "
+                         "more thorough study, call sim.allow_more_solving(minutes).")
     if study["type"] not in (
         "Static","Flow","Mechanism","Insertion","PrintWarp","Shell","Airflow",
         "Modal",
@@ -1139,20 +1487,27 @@ def run(study):
     levels = list(SIZES) if verify else [resolution]
     history = []
     refine = study.get("refine", [])
-    for level in levels:
+    for index, level in enumerate(levels):
+        sim_progress.stage("Meshing", detail=f"{level} mesh {index + 1} of {len(levels)}" if verify else f"{level} mesh")
+        if study.get("scale", 1) != 1 and study["type"] in ("Shell", "Airflow"):
+            raise ValueError("Scale applies to solid studies. Export the part at full size for Shell or Airflow.")
         if study["type"] == "Shell":
             from simulation_shell import ShellMesh, solve as shell_solve
 
             m = ShellMesh(part, level, refine=refine)
+            sim_progress.stage("Solving", detail=f"{len(m.t):,} shell elements")
             fields, metrics = shell_solve(m, study, material(study))
             break
         if study["type"] == "Airflow":
             from simulation_airflow import airflow
 
             m = Mesh(part, level, refine=refine, separate=True)
+            sim_progress.stage("Solving", detail="Airflow")
             fields, metrics = airflow(m, study)
             break
-        m = Mesh(part, level, refine=refine,separate=bool(study.get("contact") or study.get("contacts") or study["type"]=="Mechanism"))
+        m = Mesh(part, level, refine=refine,separate=bool(study.get("contact") or study.get("contacts") or study["type"]=="Mechanism"),
+                 scale=study.get("scale", 1))
+        sim_progress.stage("Solving", detail=f"{len(m.t):,} elements" + (f", mesh {index + 1} of {len(levels)}" if verify else ""))
         if study["type"]!="Mechanism" and len(m.bodies) > 1 and not (study.get("bonded") or study.get("contact") or study.get("contacts")):
             raise ValueError("Confirm that all shared faces are bonded before using bonded=True.")
         if (study.get("bodyMaterials") or study.get("orthotropic")) and study["type"] not in ("Static", "Modal"):
@@ -1233,7 +1588,9 @@ def run(study):
         worst = np.ones(len(m.p))
         np.minimum.at(worst, m.t.ravel(), np.repeat(m.quality, 4))
         fields.append(scalar_field("Mesh quality", "minSICN", worst[m.boundary], reverse=True))
+    sim_progress.stage("Saving")
     result = publish(study, m, fields, metrics)
+    _remember(key, result)
     return {k: result[k] for k in ("metrics", "notes", "nodes", "elements", "checks")}
 
 

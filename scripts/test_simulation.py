@@ -1,6 +1,7 @@
 """Run with runtime/py/bin/python scripts/test_simulation.py after runtime setup."""
 
 from contextlib import chdir
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -12,6 +13,7 @@ from build123d import Align, Box, Cylinder, export_step
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime/lib"))
 import simulation as sim
+import sim_reference
 
 
 class SimulationTests(unittest.TestCase):
@@ -48,6 +50,35 @@ class SimulationTests(unittest.TestCase):
         self.assertAlmostEqual(values["Mass g"], 32.4, places=5)
         self.assertEqual(len(fields), 3)
         self.assertAlmostEqual(values["Peak stress MPa"] * values["Min strength ratio"], 276)
+
+    def test_attached_mass(self):
+        # 100 g on the tip face: beam theory with the 0.236 effective beam mass.
+        tip_mass = dict(kind="mass", face=self.tip, value=100)
+        _, modal = self.solve(self.study("Modal", conditions=[self.fixed, tip_mass], modes=2))
+        k = 3 * 68900 * (12 * 10**3 / 12) / 100**3
+        expected = np.sqrt(k / ((100 + 0.236 * 32.4) * 1e-6)) / (2 * np.pi)
+        self.assertAlmostEqual(modal["Mode 1 Hz"] / expected, 1, delta=0.04)
+        # 1 kg hanging 50 mm beyond the tip: its weight and moment reach the beam through the face.
+        offset = dict(kind="mass", face=self.tip, value=1000, center=[100, 0, 0])
+        _, static = self.solve(self.study(conditions=[self.fixed, offset, dict(kind="gravity", axis="-Z")]))
+        P, EI = 9.80665, 68900 * 1000
+        expected = P * 100**3 / (3 * EI) + P * 50 * 100**2 / (2 * EI) + 0.0324 * 9.80665 * 100**3 / (8 * EI)
+        self.assertAlmostEqual(static["Displacement mm"] / expected, 1, delta=0.04)
+        with self.assertRaisesRegex(ValueError, "gravity"):
+            self.solve(self.study(conditions=[self.fixed, offset]))
+
+    def test_scale_model(self):
+        # A 1:10 model solved at scale=10 matches the full-size beam.
+        export_step(Box(10, 1.2, 1), "out/step/small.step")
+        m = sim.Mesh("small", scale=10)
+        root = min(m.faces, key=lambda f: f["center"][0])["id"]
+        tip = max(m.faces, key=lambda f: f["center"][0])["id"]
+        study = self.study(part="small", conditions=[dict(kind="fixed", face=root), dict(kind="force", face=tip, axis="-Z", value=100)])
+        _, small = sim.mechanics(m, study, sim.material(study))
+        _, full = self.solve(self.study())
+        self.assertAlmostEqual(small["Displacement mm"] / full["Displacement mm"], 1, delta=0.01)
+        self.assertAlmostEqual(small["Mass g"], 32.4, places=3)
+        self.assertEqual(m.checks["scale"], 10)
 
     def test_pressure_and_torque(self):
         pressure = dict(kind="pressure", face=self.tip, value=1)
@@ -179,6 +210,19 @@ class SimulationTests(unittest.TestCase):
         linear = self.solve(self.study(conditions=[self.fixed, force]))[1]
         large = self.solve(self.study("Nonlinear", increments=1, conditions=[self.fixed, force]))[1]
         self.assertAlmostEqual(linear["Displacement mm"] / large["Displacement mm"], 1, places=4)
+
+    def test_nonlinear_large_fold(self):
+        # A thin TPU strap bent far past linear range by its tip: adaptive increments must get there.
+        export_step(Box(40, 6, 1), "out/step/strap.step")
+        m = sim.Mesh("strap", "Coarse")
+        root = min(m.faces, key=lambda f: f["center"][0])["id"]
+        tip = max(m.faces, key=lambda f: f["center"][0])["id"]
+        study = dict(part="strap", revision=m.revision, material="TPU", type="Nonlinear", increments=2,
+                     conditions=[dict(kind="fixed", face=root), dict(kind="displacement", face=tip, axis="-Z", value=25)])
+        _, metrics = sim.mechanics(m, study, sim.material(study))
+        # Linear tip-displacement estimate 3 t d / (2 L^2) = 2.3 % away from the clamp.
+        self.assertTrue(1.5 < metrics["Peak strain %"] < 6, metrics)  # clamped root adds local strain
+        self.assertGreater(metrics["Deflection force N"] if "Deflection force N" in metrics else 1, 0)
 
     def test_harmonic(self):
         _, modal = self.solve(self.study("Modal", conditions=[self.fixed]))
@@ -840,6 +884,88 @@ class SimulationTests(unittest.TestCase):
         # Corner drop runs from the direction alone.
         corner = sim.run(dict(part="dropbar", revision=info["revision"], type="Drop", material=card, mesh="Coarse", height=100, axis=[1, 1, -1], conditions=[]))
         self.assertLess(corner["metrics"]["Peak impact force N"], x["Peak impact force N"])
+
+    def test_printed_drop_and_print_profile(self):
+        # A printed bar drops onto its side: infill lowers the mass, the interlayer-aware ratio replaces
+        # the isotropic one, and at 100% infill the result matches solid plastic closely.
+        export_step(Box(10, 10, 40), "out/step/pdrop.step")
+        info = sim.inspect_part("pdrop")
+        base = dict(part="pdrop", revision=info["revision"], type="Drop", material="PETG", mesh="Coarse", height=300, axis="-X", conditions=[])
+        solid = sim.run(dict(base, print=False))
+        full = sim.run(dict(base, print=dict(build="+Z", infill=100, walls=2)))
+        light = sim.run(dict(base, print=dict(build="+Z", infill=20, walls=2)))
+        self.assertNotIn("print", solid["checks"])
+        self.assertAlmostEqual(full["metrics"]["Mass g"] / solid["metrics"]["Mass g"], 1, delta=0.02)
+        self.assertLess(light["metrics"]["Mass g"], 0.75 * solid["metrics"]["Mass g"])
+        self.assertAlmostEqual(full["metrics"]["Min strength ratio"] / solid["metrics"]["Min strength ratio"], 1, delta=0.3)
+        self.assertIsInstance(light["checks"]["print"]["layerLimited"], bool)
+        self.assertIn("Print strength ratio", [f["name"] for f in sim.read("result.json")["fields"]])
+        # Saved profile: completes explicit settings and applies itself when a print pose exists.
+        try:
+            sim.save_print_profile(infill=35, pattern="grid", walls=4, source="user")
+            plain = sim.run(base)["checks"]["print"]  # no print pose exported: printed as modelled, flagged
+            self.assertEqual((plain["build"], plain["buildAssumed"], plain["infill"]), ([0, 0, 1], True, 0.35))
+            pose = np.eye(4).ravel().tolist()
+            Path("out/manifest.json").write_text(json.dumps([dict(name="pdrop", print_matrix=pose)]))
+            auto = sim.run(base)["checks"]["print"]
+            self.assertEqual((auto["infill"], auto["pattern"], auto["walls"], auto["source"], auto["auto"]), (0.35, "grid", 4, "user", True))
+            variant = sim.run(dict(base, print=dict(build="+Z", infill=60)))["checks"]["print"]
+            self.assertEqual((variant["infill"], variant["walls"], variant["source"]), (0.6, 4, "variant"))
+            self.assertNotIn("print", sim.run(dict(base, print=False))["checks"])
+        finally:
+            Path("simulation/print.json").unlink(missing_ok=True)
+            Path("out/manifest.json").unlink(missing_ok=True)
+
+    def test_setup_check(self):
+        # Every setup problem is reported at once, before meshing, with a suggestion for typos.
+        base = dict(part="nothing", revision="x", type="Static", material="PLA", conditions=[dict(kind="fixed", face=1)])
+        self.assertEqual(sim.check(base), [])
+        problems = sim.check(dict(base, type="Drop", verfy=True, conditions=[dict(kind="forse", face=2)]))
+        self.assertTrue(any("height" in p for p in problems))
+        self.assertTrue(any("'verify'" in p for p in problems))
+        self.assertTrue(any("'force'" in p for p in problems))
+        self.assertTrue(any("needs axis" in p for p in sim.check(dict(base, conditions=[dict(kind="force", face=2, value=5)]))))
+        with self.assertRaisesRegex(ValueError, "nothing was solved"):
+            sim.run(dict(base, type="Statc"))
+        self.assertIn("Peak impact force N", sim_reference.help("Drop"))
+
+    def test_solve_budget(self):
+        # The app writes a per-message budget: solving spends it, reused results stay free, and an
+        # exhausted budget refuses new solves until it is raised.
+        export_step(Box(10, 10, 30), "out/step/budgetbar.step")
+        info = sim.inspect_part("budgetbar")
+        base = dict(part="budgetbar", revision=info["revision"], type="Drop", material=dict(name="T", E=2000, nu=0.3, density=1.2, strength=40),
+                    mesh="Coarse", height=40, axis="-Z", conditions=[])
+        Path(".panda").mkdir(exist_ok=True)
+        try:
+            Path(".panda/solve-budget.json").write_text(json.dumps(dict(turn="t", seconds=0, limit=0.01)))
+            sim.run(base)
+            self.assertGreater(json.loads(Path(".panda/solve-budget.json").read_text())["seconds"], 0)
+            self.assertTrue(sim.run(dict(base, title="again"))["checks"]["cached"])
+            with self.assertRaisesRegex(ValueError, "budget"):
+                sim.run(dict(base, height=50))
+            sim.allow_more_solving(5)
+            self.assertFalse(sim.run(dict(base, height=50))["checks"].get("cached"))
+        finally:
+            Path(".panda/solve-budget.json").unlink(missing_ok=True)
+
+    def test_result_cache(self):
+        # An identical study republishes its stored result; any input change or cache=False solves again.
+        export_step(Box(10, 10, 40), "out/step/cachebar.step")
+        info = sim.inspect_part("cachebar")
+        base = dict(part="cachebar", revision=info["revision"], type="Drop", material=dict(name="T", E=2000, nu=0.3, density=1.2, strength=40),
+                    mesh="Coarse", height=50, axis="-Z", conditions=[], title="first")
+        first = sim.run(base)
+        again = sim.run(dict(base, title="again"))
+        self.assertTrue(again["checks"].get("cached"))
+        self.assertEqual(again["metrics"], first["metrics"])
+        self.assertEqual(sim.read("summary.json")["study"]["title"], "again")
+        peaks = sim.extremes()["Peak stress"]
+        self.assertAlmostEqual(peaks["max"], max(sim.read("result.json")["fields"][0]["values"]))
+        self.assertEqual(len(peaks["max_at"]), 3)
+        self.assertIn("largest_motion", peaks)
+        self.assertFalse(sim.run(dict(base, height=60))["checks"].get("cached"))
+        self.assertFalse(sim.run(dict(base, cache=False))["checks"].get("cached"))
 
     def test_drop_friction_and_yield(self):
         export_step(Box(10, 10, 40), "out/step/dropbar2.step")

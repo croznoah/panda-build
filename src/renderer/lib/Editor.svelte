@@ -1,6 +1,6 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, Palette, DraftingCompass, LoaderCircle, Layers, Globe, Shapes } from "@lucide/svelte";
+    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, SlidersHorizontal, DraftingCompass, LoaderCircle, Layers, Globe, Shapes } from "@lucide/svelte";
     import { designTitle } from "../../design-title.js";
     import Chat from "./Chat.svelte";
     import ThreadBar from "./ThreadBar.svelte";
@@ -207,7 +207,7 @@
     const sideTabs = $derived([
         { id: "chat", label: "Chat", icon: MessageSquare, badge: unread },
         { id: "history", label: "History", icon: HistoryIcon },
-        { id: "properties", label: "Properties", icon: Palette },
+        { id: "properties", label: "Properties", icon: SlidersHorizontal },
     ]);
 </script>
 

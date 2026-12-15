@@ -74,6 +74,11 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
     const tid = thread?.id;
     const dir = meta.dir;
     const started = Date.now();
+    // Each user message gets a fresh simulation solving budget (runtime/lib/simulation.py reads it).
+    try {
+        fs.mkdirSync(path.join(dir, ".panda"), { recursive: true });
+        fs.writeFileSync(path.join(dir, ".panda", "solve-budget.json"), JSON.stringify({ turn: randomUUID(), seconds: 0, limit: 360 }));
+    } catch {}
     const totals = { cost: 0, prompt: 0, completion: 0, cached: 0, steps: 0 };
     // Spend is added to the project as it happens, including final replies.
     let savedCost = 0;
@@ -310,7 +315,9 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                 const item = push({ id: uid(), kind: "tool", name, label: info.label, detail: info.detail, status: "running", args: summarizeArgs(name, args) });
                 let result;
                 try {
-                    result = await runTool(name, args, ctx);
+                    // Live simulation progress (polled about twice a second by the bash tool).
+                    const onProgress = (progress) => patch(item, { progress });
+                    result = await runTool(name, args, name === "bash" ? { ...ctx, onProgress } : ctx);
                 } catch (error) {
                     if (signal.aborted) throw error;
                     result = { text: `Tool error: ${error.message}`, ok: false };
