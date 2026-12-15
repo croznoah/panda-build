@@ -9,7 +9,7 @@ import { AgentBrowser } from "./agent-browser.js";
 import { createAdblock } from "./adblock.js";
 import { simulationSuggestions } from "./simulation-suggestions.js";
 import { summarize, turnsOf } from "./versions.js";
-import { runTurn, estimateContext } from "./agent.js";
+import { runTurn, estimateContext, saveRef } from "./agent.js";
 import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -176,6 +176,8 @@ function sendBlockedSoon() {
 }
 
 const shq = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
+// 3D files the home page can import as a new design (2D drawings and PDFs need the agent).
+const IMPORT_3D = /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off)$/i;
 
 // Engineering drawings (runtime/lib/drawing.py) from the current exports.
 async function makeDrawings(id) {
@@ -450,6 +452,30 @@ function registerIpc() {
     ipcMain.handle("projects:create", () => {
         const { dir, ...meta } = store.create();
         return meta;
+    });
+    // Import from the home page: a new design built straight from other tools' 3D files, with no agent turn.
+    ipcMain.handle("projects:import", async (_e, files) => {
+        const picked = (Array.isArray(files) ? files : [])
+            .filter((f) => f && typeof f.name === "string" && IMPORT_3D.test(f.name) && f.bytes instanceof ArrayBuffer && f.bytes.byteLength <= 50 * 1024 * 1024)
+            .slice(0, 6);
+        if (!picked.length) return { error: "Pick a STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, glTF or OFF file under 50 MB." };
+        if (!sandbox.available()) return { error: sandbox.problem() || "The CAD runtime is missing. Run npm run setup:runtime in the app folder." };
+        const title = path.basename(picked[0].name, path.extname(picked[0].name)).replace(/[_-]+/g, " ").trim();
+        const { dir, ...meta } = store.create(title || "Imported design");
+        const refs = picked.map((f) => saveRef(dir, f.name, Buffer.from(f.bytes)));
+        const r = await sandbox.run(dir, `python -W ignore -m convert design ${refs.map(shq).join(" ")} 2>&1`, { timeoutMs: 600000, onOutput: null });
+        const line = r.output.trim().split("\n").reverse().find((l) => l.startsWith("{"));
+        let result = null;
+        try {
+            result = line ? JSON.parse(line) : null;
+        } catch {}
+        const skipped = (result?.skipped || []).map((s) => `${s.file}: ${s.reason}`);
+        if (!result?.ok) {
+            await shell.trashItem(dir).catch(() => fs.rmSync(dir, { recursive: true, force: true }));
+            return { error: "Import failed. " + (skipped.join("; ") || r.output.trim().split("\n").slice(-1)[0] || "Unknown error").slice(0, 300) };
+        }
+        store.snapshot(meta.id, `Imported ${(result.files || []).join(", ")}`.slice(0, 140), { kind: "import" });
+        return { ...meta, parts: result.parts.length, skipped };
     });
     ipcMain.handle("projects:open", (_e, id) => {
         const { meta, thread, timeline } = store.load(id);

@@ -81,6 +81,42 @@ class ConvertTests(unittest.TestCase):
         self.assertIn("1 solid,", r["summary"])
         self.assertIn("40.0 x 20.0 x 10.0", r["summary"])
 
+    def test_design_from_files(self):
+        # The home page's Import: each file becomes parts (an assembly splits by its own part
+        # names, a mesh becomes a solid), a broken file is skipped, and model.py rebuilds the same.
+        import json
+        import subprocess
+        import sys
+
+        import trimesh
+        from build123d import Compound
+
+        here = os.getcwd()
+        Path("design/refs").mkdir(parents=True)
+        os.chdir("design")
+        try:
+            base, pin = Pos(0, 0, 0) * self.bracket, Pos(60, 0, 0) * Cylinder(8, 15)
+            base.label, pin.label = "base_plate", "Locating pin"
+            export_step(Compound(children=[base, pin]), "refs/fixture.step")
+            export_brep(self.bracket, "refs/bracket.brep")
+            trimesh.creation.icosphere(3, radius=10).export("refs/ball.obj")
+            Path("refs/broken.stl").write_text("solid nothing\nendsolid nothing\n")
+            r = convert.import_design(["refs/fixture.step", "refs/bracket.brep", "refs/ball.obj", "refs/broken.stl"])
+            self.assertTrue(r["ok"])
+            self.assertEqual(r["parts"], ["base_plate", "locating_pin", "bracket", "ball"])
+            self.assertEqual([s["file"] for s in r["skipped"]], ["broken.stl"])
+            first = {p["name"]: p for p in json.loads(Path("out/manifest.json").read_text())}
+            self.assertEqual(first["locating_pin"]["label"], "Locating pin")
+            self.assertAlmostEqual(first["bracket"]["volume_cm3"], self.bracket.volume / 1000, delta=1e-3)
+            self.assertTrue(first["ball"]["valid"] and first["ball"]["watertight"])
+            self.assertAlmostEqual(first["ball"]["volume_cm3"], trimesh.load("refs/ball.obj").volume / 1000, delta=1e-3)
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+            subprocess.run([sys.executable, "-W", "ignore", "model.py"], check=True, capture_output=True, env=env)
+            again = {p["name"]: p for p in json.loads(Path("out/manifest.json").read_text())}
+            self.assertEqual({k: (v["label"], v["size"]) for k, v in again.items()}, {k: (v["label"], v["size"]) for k, v in first.items()})
+        finally:
+            os.chdir(here)
+
     def test_unknown_format(self):
         with self.assertRaises(ValueError):
             convert.export_parts("dwg", ["bracket"], [], "x/dwg", "demo")

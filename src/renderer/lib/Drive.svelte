@@ -26,9 +26,10 @@
     let creating = $state("");
     let importInput = $state();
 
-    // Import: other tools' CAD and mesh files (and DXF, SVG, PDF) start a new design around them.
-    const IMPORT_EXT = /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off|dxf|svg|pdf)$/i;
-    const IMPORT_ACCEPT = ".step,.stp,.iges,.igs,.brep,.brp,.fcstd,.stl,.3mf,.obj,.ply,.glb,.gltf,.off,.dxf,.svg,.pdf";
+    // Import: other tools' 3D files become a new design right away, with no chat turn.
+    const IMPORT_EXT = /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off)$/i;
+    const IMPORT_ACCEPT = ".step,.stp,.iges,.igs,.brep,.brp,.fcstd,.stl,.3mf,.obj,.ply,.glb,.gltf,.off";
+    const IMPORT_TYPES = "STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, glTF or OFF";
     const MAX_IMPORT = 50 * 1024 * 1024;
 
     // Starter designs: each card hands Panda a prompt for a new design.
@@ -89,16 +90,12 @@
         importInput.value = "";
         if (!picked.length || creating) return;
         const usable = picked.filter((f) => IMPORT_EXT.test(f.name) && f.size <= MAX_IMPORT).slice(0, 6);
-        if (!usable.length) return notify("Pick a STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, glTF, DXF, SVG or PDF file under 50 MB.");
-        if (usable.length < picked.length) notify(`Skipped ${picked.length - usable.length} file${picked.length - usable.length === 1 ? "" : "s"} (unsupported, over 50 MB or past 6).`);
+        if (!usable.length) return notify(`Pick a ${IMPORT_TYPES} file under 50 MB.`);
+        const left = picked.length - usable.length;
+        if (left) notify(`Skipped ${left} file${left === 1 ? "" : "s"} (not a 3D model, over 50 MB or past 6).`);
         creating = "import";
         try {
-            const files = await Promise.all(usable.map(async (f) => ({ name: f.name, bytes: await f.arrayBuffer() })));
-            const names = usable.map((f) => f.name).join(", ");
-            const it = usable.length === 1 ? "it" : "them";
-            const prompt = `Import ${names} and show ${it} in the viewer as-is. Don't change or add anything yet: just tell me briefly what ${usable.length === 1 ? "it is" : "they are"} (overall size and notable features).`;
-            const title = usable[0].name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
-            await onimport(prompt, files, title);
+            await onimport(await Promise.all(usable.map(async (f) => ({ name: f.name, bytes: await f.arrayBuffer() }))));
         } catch (e) {
             notify(e.message);
         } finally {
@@ -219,7 +216,7 @@
                 <button class="blank" disabled={!!creating} onclick={onnew}>
                     <span class="plus"><Plus size={30} /></span>New design
                 </button>
-                <button class="blank" disabled={!!creating} title="Open a STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, glTF, DXF, SVG or PDF file" onclick={() => importInput.click()}>
+                <button class="blank" disabled={!!creating} title="Open a {IMPORT_TYPES} file as a new design" onclick={() => importInput.click()}>
                     <span class="plus import"><Upload size={26} /></span>{creating === "import" ? "Importing…" : "Import file"}
                 </button>
                 <input bind:this={importInput} type="file" multiple accept={IMPORT_ACCEPT} hidden onchange={(e) => importFiles(e.currentTarget.files)} />

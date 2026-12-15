@@ -69,6 +69,17 @@ export const steerText = (text, context = "") =>
 // inbox: { queue: [], deliver, closed } shared with the caller, which drops
 // steering messages into it while the turn runs. They reach the model at the
 // next step, or keep the turn going if the model was about to finish.
+/** Save a user's file into refs/ under its own (cleaned, unique) name; returns that path. */
+export function saveRef(dir, name, buffer) {
+    const ext = path.extname(name).toLowerCase();
+    const stem = path.basename(name, path.extname(name)).replace(/[^\w.-]+/g, "_").replace(/^[._]+/, "").slice(0, 60) || "file";
+    fs.mkdirSync(path.join(dir, "refs"), { recursive: true });
+    let refName = `refs/${stem}${ext}`;
+    for (let n = 2; fs.existsSync(path.join(dir, refName)); n++) refName = `refs/${stem}-${n}${ext}`;
+    fs.writeFileSync(path.join(dir, refName), buffer);
+    return refName;
+}
+
 export async function runTurn({ store, projectId, threadId, text, images = [], files = [], context = "", picks = [], effort = "medium", model = DEFAULT_MODEL, apiKey, ctx, emit, signal, budget = 8, inbox = null }) {
     const { meta, thread, history, timeline } = store.load(projectId, threadId);
     const tid = thread?.id;
@@ -117,15 +128,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
     }
     // Attached CAD files and documents go to refs/ under their own (cleaned) names.
     const attached = [];
-    for (const f of files.slice(0, 6)) {
-        const ext = path.extname(f.name).toLowerCase();
-        const stem = path.basename(f.name, path.extname(f.name)).replace(/[^\w.-]+/g, "_").replace(/^[._]+/, "").slice(0, 60) || "file";
-        fs.mkdirSync(path.join(dir, "refs"), { recursive: true });
-        let refName = `refs/${stem}${ext}`;
-        for (let n = 2; fs.existsSync(path.join(dir, refName)); n++) refName = `refs/${stem}-${n}${ext}`;
-        fs.writeFileSync(path.join(dir, refName), f.buffer);
-        attached.push({ refName, ext });
-    }
+    for (const f of files.slice(0, 6)) attached.push({ refName: saveRef(dir, f.name, f.buffer), ext: path.extname(f.name).toLowerCase() });
     // Threads share the design's files. A new chat on an existing design, or one
     // whose files changed since its last turn, is told to read them again.
     let preface = "";
@@ -414,11 +417,12 @@ async function attachmentNote(dir, { refName, ext }, ctx, signal, push) {
     if (ext === ".pdf") return `Attached PDF saved as ${refName}. Render its pages with fitz and read them with view_image (datasheet, drawing or spec).`;
     if (ext === ".dxf") return `Attached DXF saved as ${refName}. Read it with ezdxf (units are usually mm) to get exact outlines and hole positions.`;
     if (ext === ".svg") return `Attached SVG saved as ${refName}. Read outlines with build123d import_svg (check its scale: SVG units are often px at 96 per inch, so 1 px = 0.2646 mm) to sketch, extrude or engrave them.`;
-    if (ext === ".stl") return `Attached STL mesh saved as ${refName}. Inspect it with trimesh (bounds, sections). Mesh only: do not edit it; model new parts around it.`;
+    const meshUse = (file) => `Inspect it with trimesh (bounds, sections). To show it in the design: from panda import load_mesh; ref = load_mesh("${file}") gives a solid (one flat face per triangle) to move into place and export(ref, "<name>", reference=True). Do not reshape the mesh itself; model new parts around it.`;
+    if (ext === ".stl") return `Attached STL mesh saved as ${refName}. ${meshUse(refName)}`;
     if (MESH_EXT.has(ext)) {
         const info = await convertAttachment(dir, refName, ctx, signal, push);
         if (!info?.ok) return `Attached mesh saved as ${refName}, but it could not be converted (${info?.error || "no sandbox"}). Try loading it with trimesh.`;
-        return `Attached ${ext.slice(1).toUpperCase()} mesh saved as ${refName} and converted to ${info.file} (${info.summary}). Inspect it with trimesh (bounds, sections). Mesh only: do not edit it; model new parts around it.`;
+        return `Attached ${ext.slice(1).toUpperCase()} mesh saved as ${refName} and converted to ${info.file} (${info.summary}). ${meshUse(info.file)}`;
     }
     if (SOLID_EXT.has(ext)) {
         const info = await convertAttachment(dir, refName, ctx, signal, push);

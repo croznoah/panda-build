@@ -351,9 +351,12 @@
                 const id = await create(undefined, theme);
                 await send(text, images, id);
             }}
-            onimport={async (text, files, title) => {
-                const id = await create(title);
-                await send(text, [], id, files);
+            onimport={async (files) => {
+                const r = await window.panda.projects.import(files.map((f) => ({ name: String(f.name), bytes: f.bytes })));
+                if (r?.error) return notify(r.error);
+                await refreshProjects();
+                await open(r.id);
+                if (r.skipped?.length) notify(`Imported ${r.parts} part${r.parts === 1 ? "" : "s"}. Skipped ${r.skipped.join("; ")}`);
             }}
             onnew={() => create()}
             onchanged={changed}

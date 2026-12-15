@@ -18,6 +18,8 @@ Requirements panel and the drawing title block.
 Existing parts: load_step("refs/motor.step") imports a STEP file (vendor CAD such
 as McMaster-Carr or a part the user attached); holes(shape) lists its round holes
 and bosses so mating features can be placed from real geometry.
+step_parts("refs/arm.step") splits an assembly into named solids; load_mesh("refs/x.stl")
+turns a mesh (STL, OBJ, PLY, 3MF, glTF, OFF) into a solid, one flat face per triangle.
 
 Smooth joints: sweep_morph(path, [(t, profile), ...]) makes one seamless solid
 whose cross-section changes along a path (a round rod flattening into a tab).
@@ -223,6 +225,115 @@ def load_step(path):
     bb = shape.bounding_box()
     print(f"[step] {os.path.basename(path)}: {len(solids)} solid(s), size {bb.size.X:.2f} x {bb.size.Y:.2f} x {bb.size.Z:.2f} mm, "
           f"min ({bb.min.X:.2f}, {bb.min.Y:.2f}, {bb.min.Z:.2f})")
+    return shape
+
+
+def _part_name(text, fallback="part"):
+    import re
+
+    name = re.sub(r"[^0-9a-zA-Z]+", "_", str(text or "")).strip("_").lower()[:40]
+    return name if name and not name[0].isdigit() else (f"{fallback}_{name}" if name else fallback)
+
+
+def step_parts(path, prefix=None, limit=40):
+    """The solids of a STEP file as (name, label, solid), named from the file's own part
+    names where it has them. One entry for a single part, and also when there are more than
+    limit solids (then they stay together as one compound)."""
+    from build123d import Compound, Solid, import_step
+
+    stem = os.path.splitext(os.path.basename(path))[0]
+    prefix = prefix or _part_name(stem)
+    shape = import_step(path)
+    found = []
+
+    def walk(node, label):
+        label = getattr(node, "label", "") or label
+        if isinstance(node, Solid):
+            found.append((label, node))
+            return
+        kids = list(getattr(node, "children", ()) or ())
+        if kids:
+            for kid in kids:
+                walk(kid, label)
+        else:
+            found.extend((label, s) for s in node.solids())
+
+    walk(shape, "")
+    found = [(label, s) for label, s in found if s.volume > 0] or found  # drop empty bodies
+    if len(found) <= 1 or len(found) > limit:
+        solids = [s for _, s in found] or shape.solids()
+        whole = solids[0] if len(solids) == 1 else Compound(children=list(solids))
+        return [(prefix, stem.replace("_", " ").replace("-", " ").strip().capitalize() or prefix, whole)]
+    out, used = [], set()
+    for i, (label, solid) in enumerate(found, 1):
+        label = label if label and label.upper() not in ("COMPOUND", "SOLID", "SHAPE") else f"{stem} {i}"
+        name = _part_name(label, prefix)
+        base, n = name, 2
+        while name in used:
+            name, n = f"{base}_{n}", n + 1
+        used.add(name)
+        label = label.replace("_", " ").strip()[:60]
+        out.append((name, label[:1].upper() + label[1:], solid))
+    return out
+
+
+def load_mesh(path):
+    """Import a mesh (STL, OBJ, PLY, 3MF, glTF in metres, OFF) as a build123d solid in mm,
+    one flat face per triangle. Small cracks are repaired first; a mesh that stays open
+    becomes a solid that is not valid (it shows and exports, but booleans may fail).
+    About 15 s per 80,000 triangles."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeVertex, BRepBuilderAPI_MakeWire
+    from OCP.gp import gp_Pnt
+    from OCP.TopoDS import TopoDS, TopoDS_Shell, TopoDS_Solid
+    from build123d import Compound, Solid
+
+    from convert import read_mesh
+
+    mesh = read_mesh(path)
+    mesh.merge_vertices()
+    mesh.update_faces(mesh.nondegenerate_faces())
+    mesh.update_faces(mesh.unique_faces())
+    mesh.remove_unreferenced_vertices()
+    if not len(mesh.faces):
+        raise ValueError(f"{os.path.basename(path)}: no triangles")
+    builder = BRep_Builder()
+    solids = []
+    bodies = mesh.split(only_watertight=False) if mesh.body_count > 1 else [mesh]
+    for body in bodies:
+        if not body.is_watertight:
+            trimesh.repair.fill_holes(body)
+        trimesh.repair.fix_normals(body)
+        vertices = [BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex() for p in body.vertices]
+        edges = {}
+
+        def edge(a, b):
+            key = (a, b) if a < b else (b, a)
+            e = edges.get(key)
+            if e is None:
+                e = edges[key] = BRepBuilderAPI_MakeEdge(vertices[key[0]], vertices[key[1]]).Edge()
+            return e if key == (a, b) else TopoDS.Edge(e.Reversed())
+
+        shell = TopoDS_Shell()
+        builder.MakeShell(shell)
+        for a, b, c in body.faces.tolist():
+            try:
+                wire = BRepBuilderAPI_MakeWire(edge(a, b), edge(b, c), edge(c, a)).Wire()
+                builder.Add(shell, BRepBuilderAPI_MakeFace(wire, True).Face())
+            except Exception:
+                continue  # a sliver too thin to make a plane
+        shell.Closed(bool(body.is_watertight))
+        solid = TopoDS_Solid()
+        builder.MakeSolid(solid)
+        builder.Add(solid, shell)
+        s = Solid(solid)
+        if s.volume < 0:
+            s = Solid(solid.Reversed())
+        solids.append(s)
+    shape = solids[0] if len(solids) == 1 else Compound(children=solids)
+    bb = shape.bounding_box()
+    print(f"[mesh] {os.path.basename(path)}: {len(mesh.faces)} triangles, {len(solids)} bod{'y' if len(solids) == 1 else 'ies'}, "
+          f"size {bb.size.X:.2f} x {bb.size.Y:.2f} x {bb.size.Z:.2f} mm" + ("" if mesh.is_watertight else ", repaired or open"))
     return shape
 
 

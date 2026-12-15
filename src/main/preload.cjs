@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("panda", {
     projects: {
         list: () => ipcRenderer.invoke("projects:list"),
         create: () => ipcRenderer.invoke("projects:create"),
+        import: (files) => ipcRenderer.invoke("projects:import", files),
         open: (id) => ipcRenderer.invoke("projects:open", id),
         rename: (id, title) => ipcRenderer.invoke("projects:rename", id, title),
         remove: (id) => ipcRenderer.invoke("projects:delete", id),

@@ -11,6 +11,11 @@ Import (an attached or opened file, into refs/):
 Solids (IGES, BREP, FreeCAD .FCStd) become STEP next to the original so load_step works on them;
 meshes (3MF, OBJ, PLY, glTF/GLB, OFF) become STL. Prints one JSON line: kind (solid, mesh),
 file (the converted path) and a short summary.
+
+New design from files (the home page's Import):
+  python -m convert design refs/a.step refs/b.stl
+Loads each file as one or more parts, exports them like a model run and writes the
+matching model.py. Prints one JSON line: ok, parts, skipped (file and reason).
 """
 
 import argparse
@@ -244,6 +249,75 @@ def _load_3mf(src):
     return mesh
 
 
+def read_mesh(src):
+    """Any supported mesh file as one trimesh in millimetres."""
+    import trimesh
+
+    src = Path(src)
+    ext = src.suffix.lower()
+    mesh = _load_3mf(src) if ext == ".3mf" else trimesh.load(str(src), force="mesh")
+    if ext in (".glb", ".gltf"):
+        mesh.apply_scale(1000)  # glTF is in metres
+    return mesh
+
+
+def import_design(sources):
+    """Build a design from other tools' files: every file becomes one or more parts,
+    exported exactly as model.py (written alongside) would."""
+    import panda
+
+    blocks, parts, skipped, used, imported = [], [], [], set(), []
+    for src in sources:
+        path = Path(src)
+        ext = path.suffix.lower()
+        rel = path.as_posix()
+        prefix = panda._part_name(path.stem)
+        base, n = prefix, 2
+        while prefix in used:
+            prefix, n = f"{base}_{n}", n + 1
+        label = path.stem.replace("_", " ").replace("-", " ").strip().capitalize()[:60] or prefix
+        try:
+            if ext in SOLID_IN:
+                rel = Path(import_file(path)["file"]).as_posix()
+                ext = ".step"
+            if ext in (".step", ".stp"):
+                found = panda.step_parts(rel, prefix=prefix)
+                if not any(s.volume > 0 for _, _, s in found):
+                    raise ValueError("no closed solid in it (surfaces only)")
+                if len(found) == 1:
+                    name, _, solid = found[0]
+                    panda.export(solid, name, label=label)
+                    blocks.append(f'{name} = load_step("{rel}")\nexport({name}, "{name}", label={json.dumps(label)})')
+                else:
+                    for name, part_label, solid in found:
+                        panda.export(solid, name, label=part_label)
+                    blocks.append(f'for name, label, solid in step_parts("{rel}", prefix="{prefix}"):\n    export(solid, name, label=label)')
+                used.update(name for name, _, _ in found)
+                parts += [name for name, _, _ in found]
+            elif ext == ".stl" or ext in MESH_IN:
+                shape = panda.load_mesh(rel)
+                panda.export(shape, prefix, label=label)
+                blocks.append(f'{prefix} = load_mesh("{rel}")\nexport({prefix}, "{prefix}", label={json.dumps(label)})')
+                used.add(prefix)
+                parts.append(prefix)
+            else:
+                raise ValueError(f"{ext} files are not 3D models")
+            imported.append(path.name)
+        except Exception as error:
+            reason = str(error).removeprefix(f"{path.name}: ")
+            skipped.append(dict(file=path.name, reason=reason[:200]))
+    if blocks:
+        names = ", ".join(imported)
+        model = (
+            f'"""Imported from {names}.\n\nEach file is loaded unchanged. Edit here or ask Panda to build on it."""\n'
+            "from build123d import *\n"
+            "from panda import export, load_mesh, load_step, step_parts\n\n"
+            + "\n\n".join(blocks) + "\n"
+        )
+        Path("model.py").write_text(model)
+    return dict(ok=bool(parts), parts=parts, files=imported, skipped=skipped)
+
+
 def import_file(src):
     from build123d import Compound, Shape, export_step, import_brep
 
@@ -271,9 +345,7 @@ def import_file(src):
     if ext in MESH_IN:
         import trimesh
 
-        mesh = _load_3mf(src) if ext == ".3mf" else trimesh.load(str(src), force="mesh")
-        if ext in (".glb", ".gltf"):
-            mesh.apply_scale(1000)  # glTF is in metres
+        mesh = read_mesh(src)
         target = src.with_suffix(".stl")
         if target.exists():
             target = src.with_name(src.stem + "-converted.stl")
@@ -295,11 +367,18 @@ def main(argv=None):
     ex.add_argument("--base", default="panda")
     im = sub.add_parser("import")
     im.add_argument("src")
+    de = sub.add_parser("design")
+    de.add_argument("src", nargs="+")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "export":
             files = export_parts(a.fmt, [p for p in a.parts.split(",") if p], [c for c in a.colors.split(",") if c], a.out, a.base)
             print(json.dumps(dict(ok=True, files=files)))
+        elif a.cmd == "design":
+            result = import_design(a.src)
+            print(json.dumps(result))
+            if not result["ok"]:
+                sys.exit(1)
         else:
             print(json.dumps(dict(ok=True, **import_file(a.src))))
     except Exception as error:  # reported to the app as one line
