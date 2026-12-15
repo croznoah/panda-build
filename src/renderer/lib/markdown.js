@@ -6,6 +6,11 @@ const escape = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").r
 
 export function md(text, imageSource) {
     const renderer = new marked.Renderer();
+    // Scroll wide tables independently while retaining native table layout and alignment.
+    const table = renderer.table;
+    renderer.table = function (token) {
+        return `<div class="md-table">${table.call(this, token)}</div>\n`;
+    };
     renderer.html = ({ text }) => escape(text);
     renderer.link = function ({ href, tokens }) {
         const label = this.parser.parseInline(tokens);

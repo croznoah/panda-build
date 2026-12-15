@@ -1,4 +1,7 @@
 <script>
+    import { flip } from "svelte/animate";
+    import { prefersReducedMotion } from "svelte/motion";
+    import { scale, slide } from "svelte/transition";
     import { pickInk } from "./pick-color.js";
     import { ArrowUp, Square, Plus, X, MousePointer2, Ruler, Box, FileText, CornerDownRight, LoaderCircle } from "@lucide/svelte";
     import ModelPicker from "./ModelPicker.svelte";
@@ -18,6 +21,9 @@
     // CAD and document attachments: solids (STEP, IGES, BREP, FreeCAD) to design around, meshes (STL, 3MF, OBJ, PLY, glTF),
     // PDF datasheets and drawings, DXF and SVG outlines.
     let files = $state([]);
+    const thumbnails = $derived([...picks, ...images]);
+    let fileHeight = $state(0), thumbHeight = $state(0);
+    const motion = $derived(prefersReducedMotion.current ? 0 : 240);
     const FILE_EXT = /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off|dxf|svg|pdf)$/i;
     const MAX_FILE = 50 * 1024 * 1024;
 
@@ -42,7 +48,8 @@
         for (const file of list) {
             if (FILE_EXT.test(file.name)) {
                 if (files.length >= 6 || file.size > MAX_FILE || files.some((f) => f.name === file.name)) continue;
-                files = [...files, { name: file.name, size: file.size, bytes: await file.arrayBuffer() }];
+                const bytes = await file.arrayBuffer();
+                if (files.length < 6 && !files.some(f => f.name === file.name)) files = [...files, { name: file.name, size: file.size, bytes }];
                 continue;
             }
             if (!file.type.startsWith("image/") || images.length >= 6) continue;
@@ -104,42 +111,46 @@
         </div>
     {/if}
     {#if images.length}
-        <div class="mat-tip">
+        <div class="mat-tip" transition:slide={{ duration: motion }}>
             <Ruler size={13} />
             <span>For true size, photograph the part from above on the measuring mat:</span>
             <button onclick={() => window.panda.saveMat("a4")}>A4</button>
             <button onclick={() => window.panda.saveMat("letter")}>Letter</button>
         </div>
     {/if}
-    {#if files.length}
-        <div class="files">
-            {#each files as f, i (f.name)}
-                <span class="file" title="{f.name} ({(f.size / 1024 / 1024).toFixed(1)} MB)">
+    <!-- Measure the natural rows separately so wrapping and removing the last item can both animate. -->
+    <div class="gallery-row" style:height={fileHeight + "px"}>
+        <div class="files" class:filled={files.length > 0} bind:offsetHeight={fileHeight}>
+            {#each files as f (f.name)}
+                <span class="file" title="{f.name} ({(f.size / 1024 / 1024).toFixed(1)} MB)"
+                    animate:flip={{ duration: motion }} transition:scale={{ start: 0.92, duration: motion * 0.8 }}>
                     {#if /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off)$/i.test(f.name)}<Box size={14} />{:else}<FileText size={14} />{/if}
                     <span class="fname">{f.name}</span>
-                    <button title="Remove" aria-label="Remove {f.name}" onclick={() => (files = files.filter((_, j) => j !== i))}><X size={12} /></button>
+                    <button title="Remove" aria-label="Remove {f.name}" onclick={() => (files = files.filter(file => file !== f))}><X size={12} /></button>
                 </span>
             {/each}
         </div>
-    {/if}
-    {#if picks.length || images.length}
-        <div class="thumbs">
-            {#each picks as p, i (p.description)}
-                <div class="thumb pick" title={p.description} style:--pick={p.color || "#1f6bff"} style:--pick-ink={pickInk(p.color || "#1f6bff")}>
-                    {#if p.thumb}<img src={p.thumb} alt="" draggable="false" />{/if}
-                    <span class="badge"><MousePointer2 size={10} strokeWidth={2.4} /></span>
-                    <span class="caption">{p.label}</span>
-                    <button title="Remove selection" aria-label="Remove selection: {p.label}" onclick={() => removePick(i)}><X size={12} /></button>
-                </div>
-            {/each}
-            {#each images as src, i (i + src.slice(-24))}
-                <div class="thumb">
-                    <img {src} alt="Attachment {i + 1}" />
-                    <button title="Remove" onclick={() => (images = images.filter((_, j) => j !== i))}><X size={12} /></button>
+    </div>
+    <div class="gallery-row" style:height={thumbHeight + "px"}>
+        <div class="thumbs" class:filled={thumbnails.length > 0} bind:offsetHeight={thumbHeight}>
+            {#each thumbnails as item, i (item.description ?? item)}
+                {@const pick = typeof item !== "string"}
+                {@const color = item.color || "#1f6bff"}
+                <div class="thumb" class:pick title={item.description} style:--pick={color} style:--pick-ink={pickInk(color)}
+                    animate:flip={{ duration: motion }} transition:scale={{ start: 0.88, duration: motion * 0.8 }}>
+                    {#if pick}
+                        {#if item.thumb}<img src={item.thumb} alt="" draggable="false" />{/if}
+                        <span class="badge"><MousePointer2 size={10} strokeWidth={2.4} /></span>
+                        <span class="caption">{item.label}</span>
+                        <button title="Remove selection" aria-label="Remove selection: {item.label}" onclick={() => removePick(picks.indexOf(item))}><X size={12} /></button>
+                    {:else}
+                        <img src={item} alt="Attachment {i - picks.length + 1}" />
+                        <button title="Remove" aria-label="Remove attachment {i - picks.length + 1}" onclick={() => (images = images.filter(src => src !== item))}><X size={12} /></button>
+                    {/if}
                 </div>
             {/each}
         </div>
-    {/if}
+    </div>
     <textarea
         bind:this={input}
         bind:value={text}
@@ -207,10 +218,17 @@
 </div>
 
 <style>
+    .gallery-row {
+        position: relative;
+        overflow: clip;
+        transition: height 0.24s var(--ease);
+    }
     .files {
         display: flex;
         flex-wrap: wrap;
         gap: 6px;
+    }
+    .files.filled {
         padding: 10px 12px 0;
     }
     .file {
@@ -293,6 +311,7 @@
         color: color-mix(in srgb, var(--muted) 32%, var(--text-2));
     }
     .row {
+        --control-size: 36px;
         display: flex;
         align-items: center;
         gap: 8px;
@@ -440,7 +459,9 @@
         display: flex;
         gap: 8px;
         flex-wrap: wrap;
-        margin: 4px 4px 8px;
+    }
+    .thumbs.filled {
+        padding: 4px 4px 8px;
     }
     .thumb {
         position: relative;
@@ -450,7 +471,6 @@
         overflow: hidden;
         border: 1px solid var(--line-2);
         background: #fff;
-        animation: pop 0.3s var(--spring);
     }
     .thumb img {
         width: 100%;

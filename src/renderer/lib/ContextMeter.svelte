@@ -1,21 +1,21 @@
 <script>
-    // How full this chat's context window is, as a small pill that fills from
+    // How full this chat's context window is, as a ring that fills from
     // blue through amber to red. Clicking it opens a breakdown of where the
     // tokens went, colour coded by part, kept inside the chat panel.
+    import { Info } from "@lucide/svelte";
     import { ui } from "./ui.svelte.js";
 
     // context: { parts: { system, tools, user, images, assistant, results }, exact }
     let { context = null } = $props();
     let open = $state(false);
     let trigger, pop = $state();
-    let pos = $state({ left: 0, bottom: 0, width: 300 });
 
     const PARTS = [
         { key: "system", label: "System prompt", color: "#8e8f99" },
         { key: "tools", label: "Tool definitions", color: "#8b5cf6" },
         { key: "user", label: "Your messages", color: "#3b82f6" },
         { key: "images", label: "Images", color: "#f59e0b" },
-        { key: "assistant", label: "Panda’s replies and tool calls", color: "#10b981" },
+        { key: "assistant", label: "Replies & tool calls", color: "#10b981" },
         { key: "results", label: "Tool results", color: "#06b6d4" },
     ];
 
@@ -25,6 +25,20 @@
     const used = $derived(rows.reduce((s, r) => s + r.tokens, 0));
     const share = $derived(Math.min(1, used / windowSize));
     const level = $derived(share >= 0.9 ? "bad" : share >= 0.7 ? "warn" : "ok");
+
+    const available = $derived(Math.max(0, windowSize - used));
+    const breakdown = $derived.by(() => {
+        if (!used) return "var(--track)";
+        let total = 0;
+        const stops = [];
+        for (const { tokens, color } of rows) {
+            if (!tokens) continue;
+            total += tokens;
+            stops.push(`${color} 0 ${100 * total / Math.max(windowSize, used)}%`);
+        }
+        stops.push("var(--track) 0 100%");
+        return `conic-gradient(${stops.join(", ")})`;
+    });
 
     // The fill's hue slides from blue (empty) through green and amber to red (full).
     const STOPS = [
@@ -42,20 +56,15 @@
         return `hsl(${hue.toFixed(0)} 88% 56%)`;
     });
 
-    const fmt = (n) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1000 ? (n / 1000).toFixed(n >= 1e5 ? 0 : 1) + "k" : String(n));
+    const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+    const fmt = n => compact.format(n).replace("K", "k");
     const pct = (n) => {
-        const v = (n / windowSize) * 100;
+        const v = Math.min(1, n / windowSize) * 100;
         return v > 0 && v < 1 ? "<1%" : Math.round(v) + "%";
     };
 
     function toggle() {
         if (open) return close();
-        const r = trigger.getBoundingClientRect();
-        // Stay inside the panel the composer sits in (the chat sidebar), right-aligned to the pill.
-        const panel = (trigger.closest(".side-inner") || trigger.closest(".composer") || document.body).getBoundingClientRect();
-        const width = Math.min(300, panel.width - 16);
-        const left = Math.min(Math.max(panel.left + 8, r.right + 6 - width), panel.right - 8 - width);
-        pos = { left, bottom: innerHeight - r.top + 8, width };
         open = true;
         ui.menu = true;
     }
@@ -86,184 +95,157 @@
     onclick={toggle}
     aria-haspopup="dialog"
     aria-expanded={open}
-    aria-label="Context used: {Math.round(share * 100)}%"
-    title="Context: {Math.round(share * 100)}% used ({fmt(used)} of {fmt(windowSize)} tokens)"
+    aria-label="Context used: {pct(used)}"
+    title="Context: {pct(used)} used ({fmt(used)} of {fmt(windowSize)} tokens)"
 >
-    <span class="pill" aria-hidden="true">
-        <span class="fill" style:width="max(var(--knob), {share * 100}%)" style:background={fillColor}></span>
-    </span>
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke-width="3" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" class="track" />
+        <circle cx="12" cy="12" r="9" class="fill" stroke={fillColor} transform="rotate(-90 12 12)"
+            pathLength="100" stroke-dasharray="100" stroke-dashoffset={100 * (1 - share)}
+            stroke-linecap={used ? "round" : "butt"} />
+    </svg>
 </button>
 
 {#if open}
-    <div class="pop" bind:this={pop} role="dialog" aria-label="Context window" style="left:{pos.left}px;bottom:{pos.bottom}px;width:{pos.width}px">
+    <div class="pop" bind:this={pop} role="dialog" aria-label="Context window">
         <div class="top">
-            <strong>Context window</strong>
-            <span class="big {level}">{Math.round(share * 100)}%</span>
-        </div>
-        <div class="sub">
-            {fmt(used)} of {fmt(windowSize)} tokens{#if model}<span class="dotsep">·</span>{model.label}{/if}
-        </div>
-        <div class="bar" aria-hidden="true">
-            {#each rows as r (r.key)}
-                {#if r.tokens}<span style="width:{(r.tokens / windowSize) * 100}%;background:{r.color}" title="{r.label}: {fmt(r.tokens)}"></span>{/if}
-            {/each}
+            <div class="chart {level}" style:background={breakdown}>
+                <strong>{pct(used)}</strong>
+            </div>
+            <div>
+                <h2>Context window</h2>
+                <div class="usage">{fmt(used)} of {fmt(windowSize)} tokens used</div>
+                <div class="source">
+                    {#if model}{model.label}<span aria-hidden="true"> · </span>{/if}
+                    {context?.exact ? "Last request" : "Estimated"}
+                </div>
+            </div>
         </div>
         <ul>
             {#each rows as r (r.key)}
                 <li class:zero={!r.tokens}>
-                    <span class="sw" style="background:{r.color}"></span>
-                    <span class="lbl">{r.label}</span>
-                    <span class="n">{fmt(r.tokens)}</span>
+                    <span class="sw" style:background={r.color}></span>
+                    <span>{r.label}</span>
+                    <span class="n" title="{r.tokens.toLocaleString()} tokens">{fmt(r.tokens)}</span>
                     <span class="p">{pct(r.tokens)}</span>
                 </li>
             {/each}
             <li class="free">
                 <span class="sw"></span>
-                <span class="lbl">Free</span>
-                <span class="n">{fmt(Math.max(0, windowSize - used))}</span>
-                <span class="p">{Math.max(0, 100 - Math.round(share * 100))}%</span>
+                <span>Available</span>
+                <span class="n" title="{available.toLocaleString()} tokens">{fmt(available)}</span>
+                <span class="p">{pct(available)}</span>
             </li>
         </ul>
         <p class="foot">
-            {context?.exact ? "Sized from the last request’s token count." : "Estimated; it is measured once Panda replies in this chat."}
-            Older images and tool output are trimmed automatically as the chat grows. Start a new chat for an unrelated change.
+            <Info size={14} aria-hidden="true" />
+            Panda trims older images and tool output as the chat grows.
         </p>
     </div>
 {/if}
 
 <style>
     .meter {
+        anchor-name: --context-meter;
         flex: none;
         display: grid;
         place-items: center;
-        height: 30px;
-        padding: 0 6px;
-        border-radius: 999px;
+        height: var(--control-size);
+        aspect-ratio: 1;
+        border-radius: 50%;
         transition: background 0.2s var(--ease);
     }
     .meter:hover,
     .meter[aria-expanded="true"] {
         background: var(--bg-3);
     }
-    /* A pill track; the fill is itself a pill, at least as wide as it is tall. */
-    .pill {
-        --knob: 11px;
-        display: flex;
-        width: 31px;
-        height: 15px;
-        padding: 2px;
-        border-radius: 999px;
-        /* A faint tint of the text colour: light grey on light, soft grey on dark. */
-        background: color-mix(in srgb, var(--text) 9%, transparent);
-        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 5%, transparent);
-    }
-    .fill {
-        height: 100%;
-        border-radius: 999px;
-        transition:
-            width 0.5s var(--ease),
-            background 0.5s var(--ease);
-    }
-    .dotsep {
-        margin: 0 5px;
-    }
+    .track { stroke: color-mix(in srgb, var(--text) 14%, transparent); }
+    .fill { transition: stroke-dashoffset .5s var(--ease), stroke .5s var(--ease); }
     .pop {
+        --track: color-mix(in srgb, var(--text) 10%, var(--surface));
         position: fixed;
+        right: anchor(--chat-panel right);
+        bottom: calc(anchor(--context-meter top) + 8px);
+        width: min(300px, anchor-size(--chat-panel width));
+        max-height: calc(100dvh - 90px);
+        overflow-y: auto;
         z-index: 80;
-        padding: 14px 14px 12px;
-        border-radius: 16px;
+        border-radius: 20px;
         background: var(--surface);
         border: 1px solid var(--line-2);
         box-shadow: var(--shadow-lg);
-        font-size: 12.5px;
-        animation: pop 0.25s var(--spring);
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        animation: pop .22s var(--ease);
         transform-origin: bottom right;
     }
     .top {
         display: flex;
-        align-items: baseline;
-        justify-content: space-between;
+        align-items: center;
+        gap: 14px;
+        padding: 18px 16px 16px;
     }
-    .top strong {
-        font-size: 13.5px;
-        font-weight: 680;
-        color: var(--text);
-    }
-    .big {
-        font-size: 18px;
-        font-weight: 720;
-        font-variant-numeric: tabular-nums;
-        color: var(--text);
-    }
-    .big.warn {
-        color: var(--warn);
-    }
-    .big.bad {
-        color: var(--bad);
-    }
-    .sub {
-        margin-top: 1px;
-        color: var(--muted);
-        font-variant-numeric: tabular-nums;
-    }
-    .bar {
-        display: flex;
-        gap: 1.5px;
-        height: 8px;
-        margin: 11px 0 10px;
-        border-radius: 999px;
-        overflow: hidden;
-        background: var(--bg-3);
-    }
-    .bar span {
-        min-width: 2px;
-        height: 100%;
-    }
-    ul {
-        margin: 0;
-        padding: 0;
-        list-style: none;
+    .chart, .chart strong {
         display: grid;
-        gap: 3px;
+        place-items: center;
+        border-radius: 50%;
+        aspect-ratio: 1;
+    }
+    .chart { width: 68px; flex: none; }
+    .chart strong {
+        width: 54px;
+        background: var(--surface);
+        font-size: 17px;
+        letter-spacing: -.5px;
+        font-weight: 710;
+    }
+    .chart.warn { color: var(--warn); }
+    .chart.bad { color: var(--bad); }
+    h2 {
+        margin: 0 0 2px;
+        font-size: 16px;
+        letter-spacing: -.35px;
+        font-weight: 700;
+    }
+    .usage { font-weight: 520; }
+    .source { margin-top: 2px; color: var(--text-2); font-size: 12px; }
+    ul {
+        margin: 0 16px;
+        padding: 9px 0 0;
+        border-top: 1px solid var(--line);
+        list-style: none;
     }
     li {
         display: grid;
-        grid-template-columns: 10px 1fr auto 38px;
+        grid-template-columns: 9px 1fr auto 38px;
         align-items: center;
-        gap: 8px;
-        padding: 3px 2px;
-        color: var(--text);
+        gap: 9px;
+        padding: 5px 1px;
+        font-weight: 510;
     }
-    li.zero {
-        opacity: 0.5;
-    }
-    .sw {
-        width: 10px;
-        height: 10px;
-        border-radius: 3px;
-    }
-    .free .sw {
-        background: var(--bg-3);
-        box-shadow: inset 0 0 0 1px var(--line-2);
-    }
+    .sw { width: 9px; height: 9px; border-radius: 50%; }
+    .free .sw { background: var(--track); }
     .free {
-        color: var(--muted);
         border-top: 1px solid var(--line);
-        margin-top: 3px;
-        padding-top: 6px;
+        margin-top: 9px;
+        padding-block: 12px;
+        font-weight: 650;
     }
-    .n,
-    .p {
-        text-align: right;
-        font-variant-numeric: tabular-nums;
-    }
-    .p {
-        color: var(--muted);
-    }
+    .n, .p { text-align: right; }
+    .n { font-weight: 630; }
+    .p, .zero { color: var(--text-2); }
+    .zero .sw { opacity: .45; }
     .foot {
-        margin: 10px 2px 0;
-        font-size: 11.5px;
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 12px 16px;
+        margin: 0;
+        font-size: 12px;
         line-height: 1.45;
-        color: var(--muted);
+        color: var(--text-2);
+        background: var(--bg-1);
+        border-top: 1px solid var(--line);
     }
+    .foot :global(svg) { flex: none; margin-top: 2px; }
 </style>

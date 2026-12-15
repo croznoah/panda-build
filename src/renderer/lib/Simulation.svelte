@@ -1,11 +1,12 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { Activity, Box, Scissors, Download, Grid3X3, LoaderCircle, MousePointer2, Pause, Play, RotateCcw, ChevronDown, History, GitCompare, SlidersHorizontal, Info, CircleCheck, X, ArrowUpRight, TriangleAlert, Layers } from "@lucide/svelte";
+    import { Activity, Sparkles, Box, Scissors, Download, Grid3X3, LoaderCircle, MousePointer2, Pause, Play, RotateCcw, ChevronDown, GitCompare, SlidersHorizontal, Info, CircleCheck, X, ArrowUpRight, TriangleAlert, Layers } from "@lucide/svelte";
     import { SimulationView, palette, range, support } from "./simulation-view.js";
+    import { partLabel } from "./part-label.js";
     import ViewCube from "./ViewCube.svelte";
     import Segmented from "./Segmented.svelte";
 
-    let { projectId, modelVersion, active, running, theme, askPanda } = $props();
+    let { previews = new Map(), projectId, modelVersion, active, running, theme, askPanda } = $props();
     const kinds = { connector:"Axial connector", spring:"Spring", stop:"One-sided stop", convection:"Convection", radiation:"Emissivity", impact:"Impact face", fixed:"Fixed", support:"Restrained", pin:"Radial pin", force:"Force", pressure:"Pressure", torque:"Torque", gravity:"Gravity", mass:"Attached mass", displacement:"Enforced move", temperature:"Temperature", heat:"Heat input" };
     const units = { connector:"N/mm", spring:"N/mm", stop:"N/mm", convection:"W/m²K", force:"N", pressure:"MPa", torque:"N·mm", heat:"W", temperature:"°C", gravity:"1 g", mass:"g", displacement:"mm" };
     const types = { Plastic:"Plastic deformation", Impact:"Plane impact", Harmonic:"Forced response", Nonlinear:"Finite deformation", Thermoelastic:"Thermal stress", Static:"Static stress", Modal:"Natural frequencies", Thermal:"Heat transfer", Buckling:"Linear buckling", Fatigue:"Fatigue", Drop:"Drop impact", Motion:"Hinge motion", Topology:"Topology", Flow:"Creeping flow", Mechanism:"Mechanism", TimeHistory:"Transient response", RandomVibration:"Random vibration", Insertion:"Snap-fit insertion", PrintWarp:"Print warping", Shell:"Thin-wall shell", Airflow:"Airflow & cooling" };
@@ -21,7 +22,7 @@
     let busy = $state(""), error = $state(""), mode = $state("setup"), fieldIndex = $state(0);
     let probe = $state(null), wire = $state(false), deform = $state(false), animate = $state(false);
     let progress = $state(0), returning = false;
-    let width = $state(0), height = $state(0), legendHeight = $state(0);
+    let width = $state(0), height = $state(0), legendHeight = $state(0), introHeight = $state(0);
     let panelWidth = $state(Number(localStorage.getItem("simulationWidth")) || 0);
     let panelHeight = $state(Number(localStorage.getItem("simulationHeight")) || 0);
     let drag = $state(null);
@@ -224,7 +225,29 @@
     const parameters = $derived(Object.entries(inputs).filter(([key]) => study?.[key] != null));
     const current = $derived(response?.history.findIndex((r) => r.id === result?.id) ?? -1);
     const other = $derived(response?.history.find((r, i) => i !== current && r.study.part === study?.part && r.study.type === study?.type));
-    const label = $derived(study?.parts?.join(" + ") || parts.find((p) => p.name === response?.part)?.label || response?.part);
+    const partNames = s => s.parts?.length ? s.parts : [s.part];
+    const partTitle = names => names.map(name => partLabel({name, info: parts.find(p => p.name === name)})).join(" + ");
+    const normalize = text => text.toLowerCase().replace(/[\s_-]+/g, "");
+    function runTitle(s, label) {
+        // Strip only a matching part prefix, preserving custom study titles.
+        const title = studyName(s);
+        const match = title.match(/^(.+?)\s*(?:[—–:]| - )\s*(.+)$/);
+        if (match && [label, partNames(s).join(" + ")].some(name => normalize(name) === normalize(match[1]))) return match[2];
+        return title;
+    }
+    const label = $derived(study ? partTitle(partNames(study)) : response && partTitle([response.part]));
+    const headerParts = $derived(study ? partNames(study).slice(0, 4) : []);
+    const groups = $derived.by(() => {
+        const byPart = new Map();
+        for (const [index, run] of (response?.history ?? []).entries()) {
+            const names = partNames(run.study);
+            const key = JSON.stringify(names);
+            if (!byPart.has(key)) byPart.set(key, {names, title: partTitle(names), runs: []});
+            const group = byPart.get(key);
+            group.runs.push({id: run.id, title: runTitle(run.study, group.title), type: types[run.study.type] || run.study.type, index});
+        }
+        return [...byPart.values()];
+    });
     const face = $derived(data?.faces.find((f) => f.id === probe?.id));
 
     onMount(() => {
@@ -247,9 +270,10 @@
         }
     });
     $effect(() => {
+        if (viewer?.data && data && (viewer.data !== data || viewer.field !== field)) viewer.fadePrevious();
         viewer?.show(data, conditions.flatMap(c => c.kind === "connector" ? [c,{...c,face:c.other}] : [c]), probe?.id, field, wire, theme, deform, pin, untrack(() => progress));
     });
-    $effect(() => viewer?.fit(playable ? legendHeight : 0));
+    $effect(() => viewer?.fit(playable ? legendHeight : data && !study ? introHeight : 0));
     $effect(() => viewer?.setSection(section, cut));
     $effect(() => {
         mode; fieldIndex; result;
@@ -310,6 +334,7 @@
             const next = await window.panda.simulation(projectId, { action:"load", ...args });
             if (next.error) throw Error(next.error);
             if (disposed) return;
+            suggestions = null;
             response = next;
             fieldIndex = 0;
             mode = next.result ? "results" : "setup";
@@ -337,6 +362,28 @@
         }
     }
 
+    const defaults = [
+        { label:"How much will this part bend under load?", prompt:"check stress and deflection under " },
+        { label:"Which frequencies will make this part vibrate most?", prompt:"find the first four natural frequencies. " },
+        { label:"How will heat spread through this part?", prompt:"simulate heat flow from " },
+    ];
+    let suggestions = $state.raw(null);
+    $effect(() => {
+        if (!active || running || busy || study || !response?.preview) return;
+        const { part, preview, history } = response;
+        const previousRuns = history.filter(r => r.study.part === part).slice(0, 3).map(r => ({
+            type: r.study.type, title: r.study.title, sameGeometry: r.study.revision === preview.revision,
+            metrics: Object.fromEntries(Object.entries(r.metrics || {}).filter(([,v]) => Number.isFinite(v)).slice(0, 6)),
+        }));
+        // A late reply must never replace suggestions for a different selection.
+        let stale = false;
+        const request = { action:"suggest", part, revision:preview.revision, preview:previews.get(part), previousRuns };
+        window.panda.simulation(projectId, request).catch(() => null).then(items => {
+            if (!stale) suggestions = Array.isArray(items) && items.length === 3 ? items : defaults;
+        });
+        return () => { stale = true; };
+    });
+
     function ask(text) {
         let context = result ? "For " + studyName(study) + " on " + study.part + (current > 0 ? " (run " + result.id.slice(0,8) + ")" : "") + ", " :
             response ? "For " + response.part + ", " : "";
@@ -344,9 +391,17 @@
             context += "at face " + probe.id + " near (" + probe.point.map(fmt).join(", ") + ") mm, ";
             if (field) context += "where " + field.name.toLowerCase() + " is " + fmt(probe.value) + " " + field.unit + ", ";
         }
-        askPanda(context + text);
+        askPanda(context ? context + text.replace(/^[A-Z](?=[a-z])/, c => c.toLowerCase()) : text);
     }
 </script>
+
+{#snippet testSkeleton()}
+    <div class="tests" aria-hidden="true">
+        {#each [65, 78, 70] as length}
+            <div class="placeholder"><span style:width={length + "%"}></span><i></i></div>
+        {/each}
+    </div>
+{/snippet}
 
 {#snippet metric(name, value, unit = "")}
     <div class="line compare"><span>{name}</span><b>{value}{#if unit}&nbsp;<em>{unit}</em>{/if}</b></div>
@@ -371,12 +426,30 @@
                 <div class="group">
                     {#if result}
                         <Segmented size="sm" bind:value={mode} options={[{id:"setup", label:"Setup"}, {id:"results", label:"Results"}]} />
-                    {:else if parts.length > 1 && !study}
-                        <select disabled={!!busy} class="badge" aria-label="View part" value={response.part} onchange={(e) => load({part:e.currentTarget.value})}>
-                            {#each parts as p}<option value={p.name}>{p.label || p.name}</option>{/each}
-                        </select>
                     {:else}
-                        <span class="badge"><Box size={14} /> {label}</span>
+                        {@const canPick = parts.length > 1 && !study}
+                        <div class="badge" class:picker={canPick} title={label}>
+                            {#if busy === "load"}<LoaderCircle class="spin" size={16}/>
+                            {:else if previews.get(response.part) && !study?.parts?.length}
+                                <img src={previews.get(response.part)} alt="" />
+                            {:else}<Box size={16} />{/if}
+                            <span>{label}</span>
+                            {#if canPick}
+                                <ChevronDown size={14} />
+                                <select disabled={!!busy} aria-label="View part" value={response.part} onchange={(e) => load({part:e.currentTarget.value})}>
+                                    {#each parts as p (p.name)}
+                                        <option value={p.name}>
+                                            {#if previews.get(p.name)}<img src={previews.get(p.name)} alt="" />
+                                            {:else}<Box size={20} />{/if}
+                                            <span class="run">
+                                                {partLabel({name:p.name, info:p})}
+                                                {#if p.size?.length}<small>{p.size.map(fmt).join(" × ")} mm</small>{/if}
+                                            </span>
+                                        </option>
+                                    {/each}
+                                </select>
+                            {/if}
+                        </div>
                     {/if}
                     <button class="icon" class:on={wire} title="Show mesh" aria-label="Show mesh" aria-pressed={wire} onclick={() => wire = !wire}><Grid3X3 size={16}/></button>
                     <button class="icon" class:on={section} title="Section view" aria-label="Section view" aria-pressed={!!section} onclick={() => section = section ? null : "X"}><Scissors size={16}/></button>
@@ -399,6 +472,7 @@
                     </div>
                 {/if}
                 {#if field}
+                    {#key field}
                     <div class="legend" bind:clientHeight={legendHeight}>
                         <div class="line"><b>{field.name === "Stress" ? "Surface stress" : field.name}</b><span>{field.unit}</span></div>
                         <div class="ramp" style:background={"linear-gradient(90deg," + (field.reverse ? [...palette].reverse() : palette).join(",") + ")"}></div>
@@ -428,19 +502,31 @@
                             </div>
                         {/if}
                     </div>
+                    {/key}
                     <small>{deform && field.vector ? "Exaggerated shape · " : ""}Hover to read values · click to ask about a spot</small>
                 {:else if !study}
-                    <div class="intro">
+                    <div class="intro" class:waiting={running} bind:clientHeight={introHeight}>
                         {#if running}
                             <h2><LoaderCircle size={17} class="spin"/> Waiting for study results</h2>
                         {:else}
-                            <h2><Activity size={18}/> New simulation</h2>
-                            <p>Describe a test in chat, or click a face to reference it.</p>
-                            <div class="group">
-                                <button onclick={() => ask("check stress and deflection under ")}>Apply a load <ArrowUpRight size={12}/></button>
-                                <button onclick={() => ask("find the first four natural frequencies. ")}>Find frequencies <ArrowUpRight size={12}/></button>
-                                <button onclick={() => ask("simulate heat flow from ")}>Test heat flow <ArrowUpRight size={12}/></button>
-                            </div>
+                            <h2><Sparkles size={17}/> Suggested simulations</h2>
+                            <p role="status">
+                                {#if busy}Preparing simulation view…
+                                {:else if !suggestions}Finding tests for {label}…
+                                {:else if suggestions === defaults}Choose a test or describe your own in chat.
+                                {:else}Based on your design and selected part.{/if}
+                            </p>
+                            {#if busy || !suggestions}
+                                {@render testSkeleton()}
+                            {:else}
+                                <div class="tests">
+                                    {#each suggestions as test, index}
+                                        <button title={test.prompt} style:--delay={index * 45 + "ms"} onclick={() => ask(test.prompt)}>
+                                            {test.label} <ArrowUpRight size={16}/>
+                                        </button>
+                                    {/each}
+                                </div>
+                            {/if}
                         {/if}
                     </div>
                 {:else if !probe}
@@ -448,9 +534,22 @@
                 {/if}
             </div>
         {/if}
-        {#if busy === "load" || !data}
+        {#if !data}
             <div class="veil">
-                {#if busy === "load"}<LoaderCircle class="spin" size={22}/> Preparing simulation view…
+                {#if busy === "load"}
+                    {@const thumbnail = previews.get(parts[0]?.name)}
+                    <div class="preparing" role="status">
+                        <div class="loading-part" aria-hidden="true">
+                            {#if thumbnail}<img src={thumbnail} alt="" />{:else}<Box size={52} strokeWidth={1.2}/>{/if}
+                        </div>
+                        Preparing simulation view…
+                    </div>
+                    <div class="bottom" aria-hidden="true">
+                        <div class="intro skeleton">
+                            <i></i><i></i>
+                            {@render testSkeleton()}
+                        </div>
+                    </div>
                 {:else}
                     <Activity size={32}/><h2>{error ? "Couldn’t load simulation" : "New simulation"}</h2>
                     <span>{error || "Describe a part and a test in chat. Results will appear here."}</span>
@@ -462,6 +561,8 @@
     </section>
 
     {#if study}
+        {@const runLabel = runTitle(study, label)}
+        {@const analysis = types[study.type] || study.type}
         <aside aria-label="Simulation details" id="simulation-details">
             <!-- A focusable ARIA window separator supports arrow keys as well as dragging. -->
             <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -480,23 +581,55 @@
                 onlostpointercapture={saveSize} onkeydown={resizeKey}
                 ondblclick={() => {resize(0); saveSize();}}></div>
             <header>
-                <div class="title"><h2 title={studyName(study)}>{studyName(study)}</h2><small>{label}</small></div>
+                {#key label}
+                    <div class="part-art" class:multiple={headerParts.length > 1} aria-hidden="true">
+                        {#each headerParts as name}
+                            {#if previews.get(name)}<img src={previews.get(name)} alt="" />
+                            {:else}<Box size={20} />{/if}
+                        {/each}
+                    </div>
+                {/key}
+                <div class="identity">
+                    <h2 title={label}>{label}</h2>
+                    {#if analysis && analysis !== runLabel && !stacked}<small>{analysis}</small>{/if}
+                </div>
                 {#if response.history.length > 1 || (!result && response.history.length)}
-                    <div class="history" title="View saved run">
-                        <History size={16}/><ChevronDown size={13}/>
-                        <select disabled={!!busy} aria-label="View saved run" value={result?.id || ""} onchange={(e) => load({key:e.currentTarget.value})}>
+                    <div class="history picker" title="View saved run">
+                        <span aria-hidden="true">Runs</span>
+                        {#if busy === "load"}<LoaderCircle class="spin" size={14}/>{:else}<ChevronDown size={14}/>{/if}
+                        <select disabled={!!busy} aria-label="Runs" value={result?.id || ""} onchange={(e) => load({key:e.currentTarget.value})}>
                             {#if !result}<option value="">Current setup</option>{/if}
-                            {#each response.history as r,i}
-                                <option value={r.id}>
-                                    <span>{studyName(r.study)}<small>{i === 0 ? "Latest" : i === 1 ? "Previous" : i + " runs ago"} · {r.study.part}</small></span>
-                                </option>
+                            {#each groups as group}
+                                <optgroup label={group.title}>
+                                    <legend>
+                                        {#each group.names as name}
+                                            {#if previews.get(name)}<img src={previews.get(name)} alt="" />
+                                            {:else}<Box size={18}/>{/if}
+                                        {/each}
+                                        {group.title}
+                                    </legend>
+                                    {#each group.runs as run}
+                                        <option value={run.id}>
+                                            <span class="run">
+                                                {run.title}
+                                                <small>
+                                                    {#if run.type && run.type !== run.title}<Activity size={14}/>{run.type}<span aria-hidden="true">·</span>{/if}
+                                                    {run.index === 0 ? "Latest" : run.index === 1 ? "Previous" : run.index + " runs ago"}
+                                                </small>
+                                            </span>
+                                        </option>
+                                    {/each}
+                                </optgroup>
                             {/each}
                         </select>
                     </div>
                 {/if}
+                {#key runLabel}
+                    <div class="run-title" title={studyName(study)}>{runLabel}</div>
+                {/key}
             </header>
             {#key (result?.id || study.revision) + mode}
-            <div class="content">
+            <div class="content" class:setup={mode === "setup"}>
                 {#if response.stale}
                     <p class="warning"><TriangleAlert size={15}/> Earlier geometry. Rerun on the current model in chat.</p>
                 {/if}
@@ -725,15 +858,24 @@
     .top, .bottom { position:absolute; left:16px; right:16px; pointer-events:none; display:flex; gap:10px; align-items:flex-start; justify-content:space-between; }
     .top { top:16px; }
     .top > *, .bottom > * { pointer-events:auto; }
-    .group, .line, .probe, .badge, header { display:flex; align-items:center; gap:8px; }
+    .group, .line, .probe, .badge { display:flex; align-items:center; gap:8px; }
     .group { flex-wrap:wrap; }
-    .line, header { justify-content:space-between; }
+    .line { justify-content:space-between; }
     .bottom { bottom:20px; flex-direction:column; align-items:center; }
     .bottom small { text-align:center; }
     .probe, .badge, .legend, .top .icon, .group :global(.segmented) {
         padding:9px 13px; background:var(--raised); backdrop-filter:blur(14px); border:1px solid var(--line);
         border-radius:20px; font-size:12px; font-weight:540; box-shadow:var(--shadow-sm);
     }
+    .top .group { min-width:0; }
+    .badge {
+        min-width:0; max-width:min(260px, 100%); height:36px; padding:0 11px;
+        font-size:13.5px; font-weight:630;
+    }
+    .badge > img { width:28px; height:26px; object-fit:contain; flex:none; }
+    .badge > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .badge > :global(svg) { flex:none; }
+    .badge.picker:hover, .badge.picker:has(:open) { background:var(--surface); border-color:var(--line-2); }
     .group :global(.segmented) { padding:3px; }
     .icon { display:grid; place-items:center; width:36px; height:36px; border:1px solid var(--line-2); border-radius:50%; flex:none; }
     .top .icon { padding:0; }
@@ -757,11 +899,29 @@
     h2,h3,p { margin:0; }
     h2 { font-size:18px; letter-spacing:-.55px; font-weight:660; }
     h3 { font-size:13px; font-weight:630; margin-bottom:11px; }
-    header, footer { padding:18px 20px; flex:none; }
-    header { border-bottom:1px solid var(--line); }
-    .title { min-width:0; }
-    .title > * { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
-    .title small { margin-top:3px; }
+    footer { padding:18px 20px; flex:none; }
+    header {
+        display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center;
+        gap:11px 10px; flex:none; padding:16px; border-bottom:1px solid var(--line);
+    }
+    .part-art {
+        display:grid; place-items:center; width:46px; height:46px;
+        color:var(--muted); animation:enter .25s var(--ease);
+    }
+    .part-art.multiple { grid-template-columns:repeat(2,1fr); grid-auto-rows:minmax(0,1fr); gap:2px; }
+    .part-art img {
+        width:100%; height:100%; min-width:0; min-height:0; object-fit:contain;
+        filter:drop-shadow(0 2px 2px rgb(0 0 0 / .12));
+    }
+    .identity h2 {
+        line-height:1.25; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    }
+    .identity small { margin-top:3px; font-weight:510; }
+    .run-title {
+        grid-column:1 / -1; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3;
+        overflow:hidden; overflow-wrap:anywhere; text-wrap:balance; font-size:15px; font-weight:610;
+        letter-spacing:-.2px; line-height:1.35; animation:enter .22s var(--ease);
+    }
     .section { display:flex; align-items:center; gap:2px; padding:4px 10px 4px 4px; border-radius:99px; background:var(--surface); border:1px solid var(--line); box-shadow:var(--shadow-sm); animation:pop .22s var(--ease); }
     .section button { width:26px; height:26px; border-radius:50%; font-size:11.5px; font-weight:600; color:var(--text-2); transition:background .2s, color .2s; }
     .section button:hover { background:var(--bg-2); }
@@ -807,25 +967,57 @@
     .stage :global(.sim-tip.on) { opacity:.94; }
     @keyframes draw { to { stroke-dashoffset:0; } }
     .history { background:var(--bg-1); border:1px solid var(--line); border-radius:99px; display:flex; gap:6px; align-items:center; }
-    .history { position:relative; padding:9px 10px; transition:background .2s; }
-    .history:has(:focus-visible) { outline:2px solid var(--text); }
-    .history select { cursor:pointer; opacity:0; position:absolute; inset:0; width:100%; }
-    .history select, .history select::picker(select) { appearance:base-select; }
-    .history select::picker(select) {
+    .history { padding:7px 9px 7px 12px; }
+    .picker { position:relative; transition:background .2s, border-color .2s; }
+    .history > span { font-size:13px; line-height:18px; font-weight:620; }
+    .picker:has(:focus-visible) { outline:2px solid var(--text); }
+    .picker select { cursor:pointer; opacity:0; position:absolute; inset:0; width:100%; appearance:base-select; }
+    .picker select::picker(select) {
+        appearance:base-select;
         inset:auto; top:anchor(bottom); right:anchor(right); margin-top:8px;
-        width:min(336px, 85vw); max-height:40vh; padding:5px; overflow:auto;
+        width:min(380px, 90vw); max-height:min(550px, 64vh); padding:8px; overflow:auto;
         color:var(--text); background:var(--surface); border:1px solid var(--line-2);
         border-radius:16px; box-shadow:var(--shadow-lg); font:500 13px var(--sans);
     }
-    .history select:open::picker(select) { animation:enter .2s var(--ease); }
-    .history option { padding:10px; border-radius:11px; white-space:normal; overflow-wrap:anywhere; transition:background .15s; }
-    .history option span { flex:1; min-width:0; line-height:1.35; }
-    .history option small { color:var(--text-2); margin-top:3px; font-size:11.5px; }
-    .history option:checked { background:var(--bg-1); font-weight:650; }
-    .history option:hover, .history option:focus-visible { background:var(--bg-2); }
-    .history :global(svg:last-of-type) { transition:transform .25s var(--ease); }
-    .history:has(:open) :global(svg:last-of-type) { transform:rotate(180deg); }
-    .content { flex:1; min-height:0; overflow:auto; padding:16px; animation:enter .26s var(--ease); overflow-wrap:anywhere; }
+    .badge select::picker(select) {
+        left:anchor(left); right:auto; width:min(320px, 90vw);
+    }
+    .badge option::checkmark { order:1; margin-left:auto; }
+    .badge option img { width:44px; height:38px; object-fit:contain; flex:none; }
+    .badge option small { font-variant-numeric:tabular-nums; }
+    .picker select:open::picker(select) { animation:enter .2s var(--ease); }
+    .history optgroup { padding:0; font:inherit; }
+    .history optgroup + optgroup { border-top:1px solid var(--line); margin-top:8px; padding-top:4px; }
+    .history legend {
+        display:flex; align-items:center; flex-wrap:wrap; gap:12px; padding:8px 12px 10px;
+        font-size:16px; font-weight:720; letter-spacing:-.3px; overflow-wrap:anywhere;
+    }
+    .history img { width:46px; height:40px; object-fit:contain; }
+    .picker option {
+        display:flex; align-items:center; gap:12px; padding:12px 14px; border-radius:13px;
+        white-space:normal; overflow-wrap:anywhere; font:640 15px/1.35 var(--sans);
+        transition:background .16s, box-shadow .16s;
+    }
+    .picker option::checkmark {
+        content:""; width:16px; height:16px; flex:none; visibility:visible;
+        border:1.5px solid var(--line-2); border-radius:50%;
+    }
+    .picker option:checked::checkmark {
+        border-color:var(--accent); background:var(--accent); box-shadow:inset 0 0 0 3px var(--surface);
+    }
+    .picker .run { min-width:0; }
+    .picker option small {
+        display:flex; align-items:center; gap:6px; flex-wrap:wrap; color:var(--text-2);
+        margin-top:5px; font-size:12.5px; font-weight:530;
+    }
+    .picker option:checked { background:var(--accent-bg); box-shadow:inset 0 0 0 1px var(--line-2); }
+    .picker option:hover, .picker option:focus-visible { background:var(--bg-2); }
+    .picker > :global(svg:last-of-type) { transition:transform .25s var(--ease); }
+    .picker:has(:open) > :global(svg:last-of-type) { transform:rotate(180deg); }
+    .content { flex:1; min-height:0; overflow:auto; padding:16px; animation:slide-in .3s var(--ease); overflow-wrap:anywhere; }
+    .content.setup { --offset:-12px; }
+    @keyframes slide-in { from { opacity:0; transform:translateX(var(--offset, 12px)); } }
+    .legend { animation:enter .24s var(--ease); }
     .content > * + * { margin-top:10px; }
     .content > h3 { margin:15px 3px 7px; }
     .content > h3:first-child { margin-top:0; }
@@ -915,17 +1107,69 @@
     .mark.fixture::before { background:#1baf83; }
     @keyframes enter { from {opacity:0; transform:translateY(6px)} to {opacity:1; transform:translateY(0)} }
     @media (prefers-reduced-motion:reduce) {
-        aside, .content, .section, .verdict, .segments .filled, .stage :global(.sim-pin span) { animation:none; }
-        .history select:open::picker(select) { animation:none; }
+        aside, .content, .legend, .section, .verdict, .segments .filled, .stage :global(.sim-pin span) { animation:none; }
+        .picker select:open::picker(select) { animation:none; }
         .trace { animation:none; stroke-dashoffset:0; }
         .area, .peak { animation:none; opacity:1; }
         aside *, aside *::before, aside *::after, details::details-content, summary :global(svg:last-child) { transition:none; }
     }
-    .intro { text-align:center; padding:16px; background:var(--raised); border-radius:18px; box-shadow:var(--shadow); }
-    .intro h2, .intro button, .probe button { display:flex; align-items:center; justify-content:center; gap:6px; }
-    .intro .group { margin-top:12px; justify-content:center; }
-    .intro button { padding:8px 12px; font-size:12px; background:var(--bg-2); border-radius:20px; }
-    .intro button:hover, .condition:hover { background:var(--bg-3); }
+    .veil:has(.preparing) { padding:16px 16px 20px; overflow:auto; }
+    .veil .bottom { position:static; width:100%; }
+    .preparing {
+        display:grid; justify-items:center; gap:18px; margin:auto;
+        color:var(--text-2); font-weight:570;
+    }
+    .loading-part {
+        display:grid; place-items:center; position:relative; width:clamp(76px, 14vh, 120px); aspect-ratio:1;
+        background:var(--surface); border:1px solid var(--line); border-radius:50%; box-shadow:var(--shadow);
+    }
+    .loading-part::after {
+        content:""; position:absolute; inset:-6px; border:2px solid transparent;
+        border-top-color:var(--text-2); border-radius:50%; animation:spin 1.35s linear infinite;
+    }
+    .loading-part img { width:68%; aspect-ratio:1; object-fit:contain; animation:breathe 2s ease-in-out infinite; }
+    @keyframes breathe { 50% { transform:translateY(-3px); } }
+    .intro {
+        width:min(590px, 100%); text-align:center; padding:18px; background:var(--raised);
+        backdrop-filter:blur(16px); border:1px solid var(--line); border-radius:20px; box-shadow:var(--shadow);
+    }
+    .intro.waiting { width:auto; }
+    .intro h2, .probe button { display:flex; align-items:center; justify-content:center; gap:7px; }
+    .intro p { margin-top:4px; font-size:13px; text-wrap:balance; }
+    .tests { display:grid; gap:7px; margin-top:15px; }
+    .tests button, .placeholder {
+        display:flex; align-items:center; justify-content:space-between; gap:12px;
+        min-height:44px; padding:10px 14px; border-radius:12px; border:1px solid var(--line-2);
+    }
+    .placeholder {
+        background:var(--bg-1); border-color:var(--line);
+    }
+    .skeleton > i, .placeholder > * {
+        display:block; border-radius:8px; background:linear-gradient(105deg,var(--bg-3) 35%,var(--bg-2) 50%,var(--bg-3) 65%);
+        background-size:250% 100%; animation:shimmer 1.6s linear infinite;
+    }
+    .skeleton > i { width:42%; height:18px; margin:4px auto 10px; }
+    .skeleton > i + i { width:60%; height:12px; margin-bottom:7px; }
+    .placeholder i { width:18px; height:18px; border-radius:6px; }
+    .placeholder span { height:11px; }
+    @keyframes shimmer { from { background-position:100% 0; } to { background-position:0 0; } }
+    .tests button {
+        background:var(--surface); box-shadow:var(--shadow-sm); font-size:14px; font-weight:570; text-align:left;
+        line-height:1.4; overflow-wrap:anywhere; animation:enter .26s var(--ease) var(--delay) backwards;
+        transition:background .16s, border-color .16s, transform .16s var(--ease);
+    }
+    .tests button :global(svg) { flex:none; color:var(--text-2); }
+    .tests button:hover { background:var(--bg-2); border-color:var(--muted); transform:translateY(-1px); }
+    .tests button:active { transform:scale(.99); }
+    .condition:hover { background:var(--bg-3); }
+    @container (max-width: 555px) {
+        .intro { padding:13px; }
+        .tests { margin-top:12px; gap:6px; }
+        .tests button, .placeholder { padding:9px 11px; font-size:13px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .loading-part::after, .loading-part img, .skeleton > i, .placeholder > *, .tests button { animation:none; }
+    }
     .warning { color:var(--warn); background:var(--warn-bg); padding:12px; border-radius:15px; }
     .grid { margin:14px 0; display:grid; grid-template-columns:repeat(3,1fr); gap:9px; font-size:11px; text-align:right; }
     .grid > :nth-child(3n+1) { text-align:left; }
@@ -950,7 +1194,11 @@
         .content { padding:12px 14px; }
         .fields { --row:38px; }
 
-        .title h2 { font-size:16px; }
+        header { row-gap:2px; }
+        .part-art { grid-row:1 / 3; }
+        .identity h2 { font-size:16px; }
+        .run-title { grid-column:2; font-size:13px; font-weight:510; color:var(--text-2); -webkit-line-clamp:2; }
+        .history { grid-column:3; grid-row:1 / 3; }
         h3 { margin-bottom:7px; }
         .top { top:7px; left:7px; right:7px; }
         .bottom { bottom:8px; gap:4px; }

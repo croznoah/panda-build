@@ -3,6 +3,7 @@
 import * as THREE from "three";
 import { pickColorFor, pickInk } from "./pick-color.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
+import { viewOrbit } from "./view-orbit.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
@@ -271,14 +272,7 @@ export class Viewer {
         const loop = () => {
             this.frame = requestAnimationFrame(loop);
             if (this.needsFit) this.resizeCanvas();
-            if (this.tween) {
-                const tw = this.tween;
-                const k = Math.min(1, (performance.now() - tw.t0) / tw.dur);
-                const e = 1 - Math.pow(1 - k, 3);
-                this.camera.position.lerpVectors(tw.fromPos, tw.toPos, e);
-                this.controls.target.lerpVectors(tw.fromTarget, tw.toTarget, e);
-                if (k >= 1) this.tween = null;
-            }
+            if (this.tween?.(performance.now())) this.tween = null;
             if (this.morph) this.stepMorph();
             this.controls.update();
             this.renderer.render(this.scene, this.camera);
@@ -427,8 +421,6 @@ export class Viewer {
         // Aim the empty 3D view at the plate so wheel zoom converges on its center.
         if (bedView) center.z = 0;
         const d = bedView ? new THREE.Vector3(1, -1, 1.8) : new THREE.Vector3(...dir);
-        // Straight down or up needs a hair of tilt so Z-up orbiting stays stable.
-        if (Math.abs(d.x) < 1e-6 && Math.abs(d.y) < 1e-6) d.y = -1e-4;
         d.normalize();
         const halfFov = THREE.MathUtils.degToRad(this.camera.fov / 2);
         let dist = (radius / Math.sin(halfFov)) * 1.18;
@@ -448,16 +440,12 @@ export class Viewer {
                 }
             }
         }
-        const position = center.clone().addScaledVector(d, dist);
         this.controls.maxDistance = Math.max(4000, dist * 6);
-        if (animate) {
-            this.tween = { fromPos: this.camera.position.clone(), toPos: position, fromTarget: this.controls.target.clone(), toTarget: center, t0: performance.now(), dur: 600 };
-            return;
+        this.tween = viewOrbit(this.controls, center, d, dist, animate);
+        if (this.tween(performance.now())) {
+            this.tween = null;
+            this.controls.update();
         }
-        this.tween = null;
-        this.camera.position.copy(position);
-        this.controls.target.copy(center);
-        this.controls.update();
     }
 
     view(name) {

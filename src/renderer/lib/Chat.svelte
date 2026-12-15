@@ -7,7 +7,7 @@
     ];
     import { tick } from "svelte";
     import { md } from "./markdown.js";
-    import { CircleAlert, MessageCircleQuestion, ArrowDown, Link2, DraftingCompass, Cog, MousePointer2, CornerDownRight } from "@lucide/svelte";
+    import { Timer, CircleAlert, MessageCircleQuestion, ArrowDown, Link2, DraftingCompass, Cog, MousePointer2, CornerDownRight } from "@lucide/svelte";
     import { chatBlocks } from "./chat-blocks.js";
     import ToolGroup from "./ToolGroup.svelte";
     import ProjectImage from "./ProjectImage.svelte";
@@ -33,7 +33,7 @@
         pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
     }
 
-    const fmtClock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?([AP])M/i, (_, a) => a.toLowerCase() + "m");
+    const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
     // Between steps nothing streams yet: hold the place with a "Thinking" label.
     const waiting = $derived.by(() => {
         if (!running) return false;
@@ -121,8 +121,14 @@
                     <div class="note">{block.text}</div>
                 {:else if block.kind === "turn"}
                     <div class="turn">
-                        <span>Worked for {fmtTime(block.seconds)}</span>
-                        {#if block.time}<span class="dot">·</span><span>{fmtClock(block.time)}</span>{/if}
+                        <span class="duration" title="Time spent on this reply">
+                            <Timer size={14} aria-hidden="true" />{fmtTime(block.seconds)}
+                        </span>
+                        {#if block.time}
+                            <time datetime={new Date(block.time).toISOString()} title={new Date(block.time).toLocaleString()}>
+                                {clock.format(block.time)}
+                            </time>
+                        {/if}
                     </div>
                 {/if}
             {/each}
@@ -338,10 +344,6 @@
     .bubble::selection {
         background: color-mix(in srgb, var(--on-accent) 28%, transparent);
     }
-    .assistant :global(table) {
-        display: block;
-        overflow-x: auto;
-    }
     .question {
         display: flex;
         gap: 10px;
@@ -376,14 +378,39 @@
     .error span {
         color: var(--text);
     }
-    .note,
-    .turn {
+    .note {
         display: flex;
         align-items: center;
         gap: 6px;
         font-size: 13px;
         color: var(--muted);
         margin: -2px 0 6px;
+    }
+    .turn, .duration {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .turn {
+        gap: 12px;
+        margin: -2px 2px 6px;
+        font-size: 12px;
+        font-weight: 520;
+        font-variant-numeric: tabular-nums;
+        color: var(--text-2);
+    }
+    .duration { font-weight: 610; }
+    .turn time {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+    .turn time::before {
+        content: "";
+        flex: 1;
+        height: 1px;
+        background: var(--line-2);
     }
     .user.steer .bubble {
         background: var(--surface);

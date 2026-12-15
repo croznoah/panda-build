@@ -2,7 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import { Viewer, layoutPrint } from "../src/renderer/lib/viewer.js";
+import { md } from "../src/renderer/lib/markdown.js";
 import { chatBlocks } from "../src/renderer/lib/chat-blocks.js";
+
+test("Markdown tables scroll independently and preserve alignment and safe inline formatting", () => {
+    const html = md("| Part | Load |\n| --- | ---: |\n| **Case** | 10 N |\n| <script> | 12 N |");
+    assert.match(html, /<div class="md-table"><table>/);
+    assert.match(html, /<th align="right">Load<\/th>/);
+    assert.match(html, /<td align="right">10 N<\/td>/);
+    assert.match(html, /<strong>Case<\/strong>/);
+    assert.doesNotMatch(html, /<script>/);
+});
 
 const command = { kind: "tool", id: "a", name: "bash" };
 const answer = { kind: "assistant", id: "b", text: "Finished" };

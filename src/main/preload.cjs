@@ -45,7 +45,6 @@ contextBridge.exposeInMainWorld("panda", {
         list: (id) => ipcRenderer.invoke("threads:list", id),
         open: (id, threadId) => ipcRenderer.invoke("threads:open", id, threadId),
         create: (id) => ipcRenderer.invoke("threads:create", id),
-        rename: (id, threadId, title) => ipcRenderer.invoke("threads:rename", id, threadId, title),
         remove: (id, threadId) => ipcRenderer.invoke("threads:delete", id, threadId),
     },
     agent: {

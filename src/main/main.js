@@ -7,6 +7,7 @@ import { Store, resolveIn, DEFAULT_CANVAS } from "./store.js";
 import { Sandbox } from "./sandbox.js";
 import { AgentBrowser } from "./agent-browser.js";
 import { createAdblock } from "./adblock.js";
+import { simulationSuggestions } from "./simulation-suggestions.js";
 import { runTurn, estimateContext } from "./agent.js";
 import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
 
@@ -464,10 +465,6 @@ function registerIpc() {
         store.setActiveThread(id, thread.id);
         return { thread, threads: store.threads(id), context: estimateContext(store, id, thread.id) };
     });
-    ipcMain.handle("threads:rename", (_e, id, tid, title) => {
-        store.updateThread(id, tid, { title: String(title || "") });
-        return store.threads(id);
-    });
     ipcMain.handle("threads:delete", async (_e, id, tid) => {
         if (runs.get(id)?.threadId === tid) return { error: "Stop the agent before deleting this chat." };
         const thread = store.threads(id).find((t) => t.id === tid);
@@ -624,6 +621,7 @@ function registerIpc() {
     // UI studies and scripts in the Simulation skill share the sandbox and file format.
     const simulations = new Map();
     ipcMain.handle("simulation:request", async (_e, id, request) => {
+        if (request.action === "suggest") return simulationSuggestions(store.meta(id), request, apiKey());
         if (!["load", "report"].includes(request.action)) return { error: "Unknown viewer action." };
         if (simulations.has(id)) return { error: "A simulation is already running." };
         const dir = store.dir(id);

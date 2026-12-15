@@ -9,10 +9,13 @@
     import Segmented from "./Segmented.svelte";
     import { ui, addPick, clearPicks } from "./ui.svelte.js";
 
-    let { projectId, version, active, root = "", canvas = { w: 220, d: 220, h: 250 }, edges = true, theme } = $props();
+    let { previews = $bindable(), projectId, version, active, root = "", canvas = { w: 220, d: 220, h: 250 }, edges = true, theme } = $props();
     let host;
     let viewer = $state.raw(null);
     let parts = $state([]);
+    $effect(() => {
+        previews = new Map(parts.map(p => [p.name, p.preview]));
+    });
     let layout = $state("assembled");
     let hidden = $state(new Set());
     let loading = $state(false);
@@ -364,7 +367,7 @@
             opacity 0.2s;
     }
     .part:hover {
-        background: var(--bg-2);
+        background: var(--accent-bg);
     }
     .part.off {
         opacity: 0.45;

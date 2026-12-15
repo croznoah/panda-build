@@ -16,7 +16,7 @@
     // running: the agent is working on this design; runningThread: in which chat.
     let {
         meta, timeline, info, usage, modelVersion, filesVersion, view, following, onfollow, notify, running, draft = $bindable(null),
-        threads = [], threadId = null, runningThread = null, threadUnread = {}, context = null, onthread, onnewthread, onrenamethread, ondeletethread,
+        chatList = $bindable(false), threads = [], threadId = null, runningThread = null, threadUnread = {}, context = null, onthread, onnewthread, ondeletethread,
         onhome, onsend, onstop, onrename, oncopy, onrestored, oncanvas, ontheme,
     } = $props();
     const liveHere = $derived(!!runningThread && runningThread === threadId);
@@ -47,13 +47,12 @@
     $effect(() => {
         if (sideOpen && side === "chat") unread = false;
     });
-    // A prompt handed to the chat (from the Simulation tab) needs the chat open.
-    $effect(() => {
-        if (draft) {
-            sideOpen = true;
-            side = "chat";
-        }
-    });
+    function askPanda(prompt) {
+        chatList = false;
+        sideOpen = true;
+        side = "chat";
+        draft = { prompt };
+    }
     const target = $derived(following && !preview ? view : null);
     const tool = $derived(liveHere ? timeline.at(-1) : null);
     const action = $derived(busyTitle ? `Working in “${busyTitle}”` : tool?.kind === "tool" && tool.status === "running"
@@ -211,23 +210,25 @@
     ]);
 </script>
 
-<div class="editor">
+<div class="editor" class:collapsed={!sideOpen} style:--side-width={sideWidth + "px"}>
     <header>
-        <button class="icon-btn back" title="All designs" onclick={onhome}><ArrowLeft size={19} /></button>
-        <input
-            class="title"
-            bind:value={titleDraft}
-            spellcheck="false"
-            aria-label="Design name"
-            onblur={commitTitle}
-            onkeydown={(e) => {
-                if (e.key === "Enter") e.currentTarget.blur();
-                if (e.key === "Escape") {
-                    titleDraft = meta.title;
-                    e.currentTarget.blur();
-                }
-            }}
-        />
+        <div class="design-name">
+            <button class="icon-btn back" title="All designs" onclick={onhome}><ArrowLeft size={19} /></button>
+            <input
+                class="title"
+                bind:value={titleDraft}
+                spellcheck="false"
+                aria-label="Design name"
+                onblur={commitTitle}
+                onkeydown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur();
+                    if (e.key === "Escape") {
+                        titleDraft = meta.title;
+                        e.currentTarget.blur();
+                    }
+                }}
+            />
+        </div>
         {#if running}
             <span class="status live"><span class="dot"></span><span class="action">{action}</span>
                 {#if usage}<span class="metrics">{fmtTime(usage.seconds)} · ${usage.cost.toFixed(2)}</span>{/if}</span>
@@ -249,8 +250,8 @@
     </header>
 
     <div class="body">
-        <aside class="side" id="sidebar" inert={!sideOpen} style="width:{sideOpen ? sideWidth : 0}px">
-            <div class="side-inner" style="width:{sideWidth}px">
+        <aside class="side" id="sidebar" inert={!sideOpen}>
+            <div class="side-inner">
                 <div class="side-card">
                 <div class="side-head">
                     <!-- Labels for every tab need about 115px each; narrower, show icons. -->
@@ -258,9 +259,11 @@
                 </div>
                 <div class="side-body">
                     <div class="pane" class:shown={side === "chat"}>
-                        <div class="chat-col">
-                            <ThreadBar {threads} {threadId} {runningThread} unread={threadUnread} onselect={onthread} onnew={onnewthread} onrename={onrenamethread} ondelete={ondeletethread} />
-                            <Chat {meta} {timeline} running={liveHere} {info} {onsend} {onstop} bind:draft />
+                        <div class="chat-col" class:overview={chatList}>
+                            <ThreadBar bind:chatList {threads} {threadId} {runningThread} unread={threadUnread} onselect={onthread} onnew={onnewthread} ondelete={ondeletethread} />
+                            {#if !chatList}
+                                <Chat {meta} {timeline} running={liveHere} {info} {onsend} {onstop} bind:draft />
+                            {/if}
                         </div>
                     </div>
                     <div class="pane" class:shown={side === "history"}>
@@ -280,18 +283,22 @@
                 </div>
                 </div>
                 <!-- The composer floats as its own card under the panel. -->
-                <Composer
-                    floating
-                    {onstop}
-                    running={liveHere}
-                    busyElsewhere={busyTitle}
-                    onshowbusy={() => ((side = "chat"), (sideOpen = true), onthread(runningThread))}
-                    {context}
-                    bind:draft
-                    projectId={meta.id}
-                    onsend={(...args) => ((side = "chat"), onsend(...args))}
-                    placeholder={!timeline.length ? (threads.length > 1 ? "Start a new conversation about this design…" : "Describe a part or paste a link…") : "Ask for changes or paste a link…"}
-                />
+                <div class="composer-slot" inert={chatList || side !== "chat"}>
+                    <div class="composer-card">
+                        <Composer
+                            floating
+                            {onstop}
+                            running={liveHere}
+                            busyElsewhere={busyTitle}
+                            onshowbusy={() => ((chatList = false), (side = "chat"), (sideOpen = true), onthread(runningThread))}
+                            {context}
+                            bind:draft
+                            projectId={meta.id}
+                            onsend={(...args) => ((chatList = false), (side = "chat"), onsend(...args))}
+                            placeholder={!timeline.length ? (threads.length > 1 ? "Start a new conversation about this design…" : "Describe a part or paste a link…") : "Ask for changes or paste a link…"}
+                        />
+                    </div>
+                </div>
             </div>
         </aside>
         <!-- Always shown, also with the panel hidden: dragging it out reopens the panel. -->
@@ -299,7 +306,7 @@
 
         <main class="stage" style="view-transition-name: design-hero">
             <Panel
-                askPanda={(prompt) => { sideOpen = true; side = "chat"; draft = { prompt }; }}
+                {askPanda}
                 {edges}
                 projectId={meta.id}
                 canvas={meta.canvas}
@@ -326,6 +333,8 @@
 
 <style>
     .editor {
+        --gap: 16px;
+        --inset: 12px;
         height: 100%;
         display: flex;
         flex-direction: column;
@@ -336,8 +345,19 @@
         flex: none;
         display: flex;
         align-items: center;
+        gap: var(--gap);
+        padding: 0 14px 0 var(--inset);
+    }
+    .design-name {
+        display: flex;
+        align-items: center;
         gap: 8px;
-        padding: 0 14px 0 12px;
+        flex: none;
+    }
+    .collapsed .design-name { width: min(466px, 40vw); }
+    .collapsed .side { width: 0; }
+    .design-name, .side, .side-inner {
+        width: var(--side-width);
     }
     .sidebar-toggle .panel-fill {
         opacity: 0;
@@ -356,7 +376,8 @@
     }
     .title {
         height: 38px;
-        width: min(420px, 40vw);
+        flex: 1;
+        min-width: 0;
         padding: 0 16px;
         border-radius: 999px;
         border: 1px solid transparent;
@@ -389,6 +410,7 @@
         white-space: nowrap;
     }
     .live {
+        min-width: 0;
         display: inline-flex;
         align-items: center;
         gap: 8px;
@@ -419,6 +441,7 @@
         background: var(--ok);
     }
     .actions {
+        flex: none;
         margin-left: auto;
         display: flex;
         align-items: center;
@@ -431,28 +454,31 @@
         flex: 1;
         min-height: 0;
         display: flex;
-        padding: 0 12px 12px;
-        --gap: 16px;
+        padding: 0 var(--inset) 12px;
     }
     .side {
         flex: none;
         overflow: hidden;
         display: flex;
         justify-content: flex-end;
+    }
+    .design-name, .side {
         transition: width 0.28s var(--ease);
     }
     @media (prefers-reduced-motion: reduce) {
-        .side { transition: none; }
+        .design-name, .side { transition: none; }
     }
+    :global(.app.dragging) .design-name,
     :global(.app.dragging) .side {
         transition: none;
     }
     .side-inner {
+        anchor-name: --chat-panel;
         flex: none;
         height: 100%;
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        overflow: clip;
     }
     .side-card {
         flex: 1;
@@ -494,7 +520,30 @@
         flex: 1;
         min-height: 0;
     }
+    /* Collapse the space below the panel while the intact composer slides offscreen. */
+    .composer-slot {
+        flex: none;
+        display: grid;
+        grid-template-rows: 1fr;
+        transition: grid-template-rows .32s cubic-bezier(.4, 0, .2, 1), opacity .22s ease-out .08s;
+    }
+    .composer-card { min-height: 0; min-width: 0; }
+    .composer-card > :global(.composer) { margin-top: 6px; }
+    .composer-slot[inert] {
+        grid-template-rows: 0fr;
+        opacity: 0;
+        visibility: hidden;
+        transition: grid-template-rows .32s cubic-bezier(.4, 0, .2, 1), opacity .22s ease-in, visibility 0s .32s;
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .composer-slot, .composer-slot[inert] { transition: none; }
+    }
+    .side-body { overflow: clip; }
+    .chat-col.overview { animation: show-list .28s var(--ease); }
+    @keyframes show-list { from { opacity: 0; transform: translateX(-28px); } }
+    @keyframes show-chat { from { opacity: 0; transform: translateX(32px); } }
     .chat-col {
+        animation: show-chat .3s var(--ease);
         display: flex;
         flex-direction: column;
     }

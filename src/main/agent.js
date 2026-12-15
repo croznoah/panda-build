@@ -255,9 +255,10 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                 signal,
                 onText: stream,
                 onReasoning: think,
-                // A retried request streams again from the start.
+                // Keep the visible summary from the interrupted attempt in the timeline.
                 onRetry: () => {
-                    drop(thinking);
+                    endThinking();
+                    if (thinking) patch(thinking, { interrupted: true });
                     drop(reply);
                     thinking = reply = null;
                 },

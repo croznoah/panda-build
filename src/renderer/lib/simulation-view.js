@@ -1,4 +1,5 @@
 import * as T from "three";
+import { viewOrbit } from "./view-orbit.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 export const palette = ["#2946bd", "#158dda", "#19bdad", "#e6ce42", "#f38234", "#cc3545"];
@@ -44,6 +45,7 @@ export class SimulationView {
         this.controls.cursorStyle = "grab";
         this.controls.minZoom = 0.2;
         this.controls.maxZoom = 40;
+        this.controls.addEventListener("start", () => (this.tween = null));
         this.controls.addEventListener("change", () => this.render());
         this.scene.add(new T.HemisphereLight(0xffffff, 0xc4ccdd, 1.6));
         const sun = new T.DirectionalLight(0xffffff, 2.2);
@@ -183,13 +185,39 @@ export class SimulationView {
         this.render();
     }
 
-    view(name) {
+    view(name, animate = true) {
         if (!this.center) return;
-        this.controls.target.copy(this.center);
-        this.camera.position.copy(this.center).addScaledVector(new T.Vector3(...directions[name]).normalize(), this.radius * 5);
-        this.camera.zoom = 1;
-        this.controls.update();
-        this.fit();
+        cancelAnimationFrame(this.orbitFrame);
+        this.tween = viewOrbit(this.controls, this.center, new T.Vector3(...directions[name]), this.radius * 5, animate);
+        const step = (now) => {
+            if (!this.tween) return;
+            const done = this.tween(now);
+            if (!this.controls.update()) this.render();
+            if (done) this.tween = null;
+            else this.orbitFrame = requestAnimationFrame(step);
+        };
+        step(performance.now());
+        if (!animate) this.fit();
+    }
+
+    // Keep one outgoing frame while replacing the mesh, including across different runs.
+    fadePrevious() {
+        this.previous?.remove();
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        const canvas = this.renderer.domElement;
+        const frame = document.createElement("canvas");
+        frame.width = canvas.width;
+        frame.height = canvas.height;
+        frame.style.cssText = "position:absolute;inset:0;pointer-events:none;background:var(--viewer-bg)";
+        // WebGL clears its drawing buffer after presentation.
+        this.renderer.render(this.scene, this.camera);
+        frame.getContext("2d").drawImage(canvas, 0, 0);
+        canvas.after(frame);
+        this.previous = frame;
+        frame.animate([{opacity:1}, {opacity:0}], {duration:260, easing:"ease-in-out"}).onfinish = () => {
+            frame.remove();
+            if (this.previous === frame) this.previous = null;
+        };
     }
 
     show(data, conditions, selected, field, wire, theme, deform, marker, progress) {
@@ -304,7 +332,7 @@ export class SimulationView {
                 this.objects.add(new T.ArrowHelper(dir, start, len, 0xef7225, len*0.3, len*0.17));
             }
         }
-        if (reset) this.view("iso");
+        if (reset) this.view("iso", false);
         this.objects.position.set(0,0,0);
         this.objects.quaternion.identity();
         // Reuse geometry while scrubbing. Only the pose and vertex buffers change.
@@ -392,7 +420,9 @@ export class SimulationView {
     }
 
     dispose() {
+        cancelAnimationFrame(this.orbitFrame);
         this.seek = null;
+        this.previous?.remove();
         this.resize.disconnect();
         this.controls.dispose();
         dispose(this.scene);

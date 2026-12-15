@@ -6,7 +6,6 @@
     import { slide } from "svelte/transition";
     import { cubicOut } from "svelte/easing";
     import ProjectImage from "./ProjectImage.svelte";
-    import Thinking from "./Thinking.svelte";
     import SimProgress from "./SimProgress.svelte";
     const anim = { duration: 220, easing: cubicOut };
 
@@ -142,9 +141,7 @@
                 {#each batches as batch (batch[0].id)}
                     {@const item = batch[0]}
                     {@const Icon = actions[item.name]?.[0] || FileText}
-                    {#if item.kind === "thinking"}
-                        <div class="thought"><Thinking {item} compact /></div>
-                    {:else if item.kind === "assistant"}
+                    {#if item.kind === "assistant"}
                         <div class="note">
                             <MessageSquareText size={14} />
                             {#if item.superseded}
@@ -173,9 +170,6 @@
 </div>
 
 <style>
-    .thought {
-        padding: 6px 12px 6px 11px;
-    }
     .group {
         border: 1px solid var(--line);
         border-radius: 15px;

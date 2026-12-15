@@ -8,7 +8,7 @@
     import { cubicOut } from "svelte/easing";
     import { md } from "./markdown.js";
 
-    let { item = null, compact = false } = $props();
+    let { item = null } = $props();
     let open = $state(false);
     let now = $state(Date.now());
     let clip = $state();
@@ -16,7 +16,7 @@
     const live = $derived(!item || item.streaming);
     // Reasoning summaries mark each phase with a bold line; the latest one names what it is doing.
     const heading = $derived.by(() => {
-        const all = [...(item?.text || "").matchAll(/\*\*([^*\n]{3,80})\*\*/g)];
+        const all = [...(item?.text || "").matchAll(/^\s*\*\*([^*\n]{3,80})\*\*\s*$/gm)];
         return all.at(-1)?.[1].trim() || "";
     });
     // The clipped window shows the body: heading lines are already the label.
@@ -43,7 +43,7 @@
 </script>
 
 {#if live}
-    <div class="thinking live" class:compact role="status" aria-live="polite">
+    <div class="thinking live" role="status" aria-live="polite">
         <div class="head">
             <Sparkle size={13} class="spark" />
             <span class="shimmer">{heading || "Thinking"}</span>
@@ -54,10 +54,12 @@
         {/if}
     </div>
 {:else if item.text?.trim()}
-    <div class="thinking done" class:compact>
+    <div class="thinking done">
         <button class="head" aria-expanded={open} onclick={() => (open = !open)}>
             <Sparkle size={13} />
-            <span>Thought for {fmt(item.seconds || 1)}</span>
+            <span class="label">{heading || "Thinking summary"}</span>
+            {#if item.interrupted}<span class="time">Interrupted</span>
+            {:else if item.seconds}<span class="time">{fmt(item.seconds)}</span>{/if}
             <ChevronRight size={13} class="chev" />
         </button>
         {#if open}
@@ -86,13 +88,15 @@
     }
     button.head {
         cursor: pointer;
+        max-width: 100%;
+        color: var(--text-2);
         border-radius: 8px;
         padding: 2px 6px 2px 2px;
         margin-left: -2px;
     }
-    button.head:hover {
-        color: var(--text-2);
-    }
+    button.head:hover, button.head[aria-expanded="true"] { color: var(--text); }
+    .head :global(svg), .time { flex: none; }
+    .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .head :global(.chev) {
         transition: transform 0.2s var(--ease);
     }
@@ -134,16 +138,13 @@
         mask-image: linear-gradient(to bottom, transparent 0, #000 60%);
         -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 60%);
     }
-    .compact .clip {
-        max-height: calc(1.5em * 3);
-    }
     .full {
         margin: 6px 0 4px 8px;
         padding: 2px 0 2px 12px;
         border-left: 2px solid var(--line-2);
         max-height: 360px;
         overflow-y: auto;
-        font-size: 12.5px;
+        font-size: 14px;
         line-height: 1.55;
         color: var(--text-2);
     }

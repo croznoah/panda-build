@@ -17,6 +17,7 @@
     // Chats of the open design. running maps a design to the chat its agent works in.
     let threads = $state([]);
     let threadId = $state(null);
+    let chatList = $state(false);
     let threadUnread = $state({});
     let context = $state(null);
     let running = $state({});
@@ -103,6 +104,7 @@
         }
         heroId = id;
         await load(id);
+        chatList = threads.some(t => t.messages);
         await transition(async () => {
             currentId = id;
             await tick();
@@ -112,7 +114,11 @@
 
     // ---- Chats within the open design
     async function openThread(tid) {
-        if (!currentId || !tid || tid === threadId) return;
+        if (!currentId || !tid) return;
+        if (tid === threadId) {
+            delete threadUnread[tid];
+            return;
+        }
         const data = await window.panda.threads.open(currentId, tid);
         threadId = data.thread.id;
         timeline = data.timeline;
@@ -131,9 +137,6 @@
             context = opened.context;
         }
         requestAnimationFrame(() => document.querySelector(".composer.floating textarea")?.focus());
-    }
-    async function renameThread(tid, title) {
-        threads = await window.panda.threads.rename(currentId, tid, title);
     }
     async function deleteThread(tid) {
         const r = await window.panda.threads.remove(currentId, tid);
@@ -186,8 +189,8 @@
             if (here) usage = null;
             running = { ...running, [e.projectId]: e.running ? e.threadId || true : false };
             if (!e.running) {
-                // A chat that finished out of view gets a dot in the switcher.
-                if (here && !inView) threadUnread = { ...threadUnread, [e.threadId]: true };
+                // A chat that finished out of view gets a dot in the chat list.
+                if (here && (!inView || chatList)) threadUnread = { ...threadUnread, [e.threadId]: true };
                 if (here) window.panda.threads.list(e.projectId).then((list) => e.projectId === currentId && (threads = list));
                 refreshProjects().then(() => {
                     const p = projects.find((x) => x.id === e.projectId);
@@ -298,10 +301,10 @@
             {threadId}
             runningThread={typeof running[currentId] === "string" ? running[currentId] : null}
             {threadUnread}
+            bind:chatList
             {context}
             onthread={openThread}
             onnewthread={newThread}
-            onrenamethread={renameThread}
             ondeletethread={deleteThread}
             bind:draft
             onhome={() => open(null)}

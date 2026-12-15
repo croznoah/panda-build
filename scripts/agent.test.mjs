@@ -163,7 +163,25 @@ test("a steering message that arrives after a stop stays in the history for the 
     assert.match(history.at(-1).content, /Make it blue/);
 });
 
-test("thinking joins the work group of the step it planned", () => {
+test("a retried stream keeps both visible summaries in saved chat history", async t => {
+    const { Store } = await import("../src/main/store.js");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "panda-retry-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const store = new Store(root);
+    const { id, dir } = store.create("Test");
+    const attempts = [
+        [{ choices: [{ delta: { reasoning: "First attempt" } }] }, { error: { message: "Interrupted" } }],
+        [{ choices: [{ delta: { reasoning: "Second attempt", content: "Done" } }] }],
+    ];
+    t.mock.method(globalThis, "fetch", async () => new Response(attempts.shift().map(chunk => "data: " + JSON.stringify(chunk) + "\n").join("")));
+    await runTurn({ store, projectId: id, text: "Check the model", ctx: { dir }, emit() {}, signal: new AbortController().signal });
+    const summaries = chatBlocks(store.load(id).timeline).filter(item => item.kind === "thinking");
+    assert.deepEqual(summaries.map(item => item.text), ["First attempt", "Second attempt"]);
+    assert.equal(summaries[0].interrupted, true);
+    assert.ok(summaries.every(item => !item.streaming));
+});
+
+test("thinking stays independently expandable in timeline order across tool steps", () => {
     const timeline = [
         { id: "u", kind: "user", text: "go" },
         { id: "t1", kind: "thinking", text: "plan", seconds: 2 },
@@ -175,8 +193,10 @@ test("thinking joins the work group of the step it planned", () => {
         { id: "a", kind: "assistant", text: "Done" },
     ];
     const blocks = chatBlocks(timeline);
-    assert.deepEqual(blocks.map((b) => b.kind), ["user", "assistant", "tools", "thinking", "assistant"]);
-    assert.deepEqual(blocks[2].items.map((i) => i.id), ["t1", "k", "t2", "k2"]);
+    assert.deepEqual(blocks.map(b => b.id), ["u", "t1", "p", "work-k", "t2", "work-k2", "t3", "a"]);
+    assert.deepEqual(blocks.filter(b => b.kind === "thinking"), timeline.filter(i => i.kind === "thinking"));
+    const live = { id: "next", kind: "thinking", text: "new", streaming: true };
+    assert.deepEqual(chatBlocks([...timeline, live, { ...live, id: "later" }]).slice(0, blocks.length), blocks);
     assert.equal(chatBlocks([...timeline.slice(0, 1), { id: "live", kind: "thinking", text: "x", streaming: true }]).at(-1).id, "live");
 });
 

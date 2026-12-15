@@ -11,6 +11,7 @@
 
     let { askPanda, projectId, canvas, theme, edges, tab = $bindable(), modelVersion, filesVersion, running, preview, onexitpreview, onrestore } = $props();
     let width = $state(900);
+    let previews = $state.raw(new Map());
     let simulationOpened = $state(false);
     $effect(() => {
         if (tab === "simulation") {
@@ -66,12 +67,12 @@
     {/if}
     <div class="body">
         <div class="pane" class:shown={tab === "model"}>
-            <ModelView {edges} {projectId} {canvas} {theme} version={modelVersion} active={tab === "model"} root={preview ? `.panda/versions/${preview.id}/files/` : ""} />
+            <ModelView bind:previews {edges} {projectId} {canvas} {theme} version={modelVersion} active={tab === "model"} root={preview ? `.panda/versions/${preview.id}/files/` : ""} />
         </div>
         {#if simulationOpened && !preview}
             <div class="pane" class:shown={tab === "simulation"}>
                 {#key projectId}
-                    <Simulation {projectId} {modelVersion} {theme} {askPanda} {running} active={tab === "simulation"} />
+                    <Simulation {previews} {projectId} {modelVersion} {theme} {askPanda} {running} active={tab === "simulation"} />
                 {/key}
             </div>
         {/if}

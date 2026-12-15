@@ -104,7 +104,7 @@
         align-items: center;
         min-width: 0;
         gap: 5px;
-        height: 36px;
+        height: var(--control-size);
         padding: 0 11px;
         border-radius: 999px;
         background: transparent;

@@ -3,8 +3,10 @@
 // proxy that holds the provider key, so students sign in with its token).
 export const DEFAULT_API_BASE = "https://openrouter.ai/api/v1";
 let apiBase = DEFAULT_API_BASE;
+let lunaVision = false;
 export function setApiBase(url) {
     const clean = String(url || "").trim().replace(/\/+$/, "");
+    if (clean !== apiBase) lunaVision = false;
     apiBase = /^https:\/\/[^\s]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/[^\s]*)?$/.test(clean) ? clean : DEFAULT_API_BASE;
     return apiBase;
 }
@@ -23,10 +25,13 @@ export const contextWindow = (id) => windows.get(id) || MODELS.find((m) => m.id 
 /** Read context lengths from the gateway's model list (OpenRouter publishes them). Failures keep the fallbacks. */
 export async function loadContextWindows() {
     try {
-        const response = await fetch(apiBase + "/models", { signal: AbortSignal.timeout(10000) });
+        const base = apiBase;
+        const response = await fetch(base + "/models", { signal: AbortSignal.timeout(10000) });
         if (!response.ok) return;
         const data = await response.json();
+        if (base !== apiBase) return;
         for (const m of data?.data || []) {
+            if (m.id === TITLE_MODEL) lunaVision = m.architecture?.input_modalities?.includes("image") === true;
             const n = Number(m.context_length || m.top_provider?.context_length);
             if (MODELS.some((x) => x.id === m.id) && n > 1000) windows.set(m.id, n);
         }
@@ -180,6 +185,24 @@ export const TITLE_MODEL = "openai/gpt-6-luna";
 export async function designName({ apiKey, text, signal }) {
     const request = String(text || "").trim().slice(0, 2000);
     if (!apiKey || !request) return null;
+    const reply = await lunaCompletion({
+        apiKey, signal, text: request, maxTokens: 24,
+        system: "You name CAD design projects. Reply with only the name: 2 to 5 words in Title Case naming the object being designed, " +
+            "with key specs only if they identify it (\"M8 Hex Bolt\", \"GoPro Handlebar Mount\"). No quotes, no punctuation at the end, no explanation. " +
+            "For a product link, name the product from the URL.",
+    });
+    const name = String(reply || "")
+        .split("\n")[0]
+        .replace(/^["'“”‘’`*#\s]+|["'“”‘’`*.\s]+$/g, "")
+        .replace(/^(Title|Name):\s*/i, "")
+        .trim();
+    return name && name.length <= 60 ? name : null;
+}
+
+export async function lunaCompletion({ apiKey, system, text, image, maxTokens, signal }) {
+    const content = image && lunaVision
+        ? [{ type: "text", text }, { type: "image_url", image_url: { url: image } }]
+        : text;
     const response = await fetch(endpoint(), {
         method: "POST",
         signal: signal ?? AbortSignal.timeout(15000),
@@ -191,26 +214,12 @@ export async function designName({ apiKey, text, signal }) {
         },
         body: JSON.stringify({
             model: TITLE_MODEL,
-            messages: [
-                {
-                    role: "system",
-                    content:
-                        "You name CAD design projects. Reply with only the name: 2 to 5 words in Title Case naming the object being designed, " +
-                        "with key specs only if they identify it (\"M8 Hex Bolt\", \"GoPro Handlebar Mount\"). No quotes, no punctuation at the end, no explanation. " +
-                        "For a product link, name the product from the URL.",
-                },
-                { role: "user", content: request },
-            ],
+            messages: [{ role: "system", content: system }, { role: "user", content }],
             reasoning: { effort: "none" },
-            max_tokens: 24,
+            max_tokens: maxTokens,
         }),
     }).catch(() => null);
     if (!response?.ok) return null;
     const data = await response.json().catch(() => null);
-    const name = String(data?.choices?.[0]?.message?.content || "")
-        .split("\n")[0]
-        .replace(/^["'“”‘’`*#\s]+|["'“”‘’`*.\s]+$/g, "")
-        .replace(/^(Title|Name):\s*/i, "")
-        .trim();
-    return name && name.length <= 60 ? name : null;
+    return data?.choices?.[0]?.message?.content || null;
 }
