@@ -37,18 +37,6 @@ contextBridge.exposeInMainWorld("panda", {
         exportAll: (id, kind, dir) => ipcRenderer.invoke("files:export", id, kind, dir),
         openExported: (target, mode) => ipcRenderer.invoke("files:openExported", target, mode),
     },
-    params: {
-        get: (id) => ipcRenderer.invoke("params:get", id),
-        set: (id, changes) => ipcRenderer.invoke("params:set", id, changes),
-        derived: (id) => ipcRenderer.invoke("params:derived", id),
-    },
-    variants: {
-        list: (id) => ipcRenderer.invoke("variants:list", id),
-        save: (id, name) => ipcRenderer.invoke("variants:save", id, name),
-        apply: (id, name) => ipcRenderer.invoke("variants:apply", id, name),
-        remove: (id, name) => ipcRenderer.invoke("variants:delete", id, name),
-    },
-    requirements: (id) => ipcRenderer.invoke("requirements:get", id),
     drawings: (id) => ipcRenderer.invoke("drawings:make", id),
     simulation: (id, request) => ipcRenderer.invoke("simulation:request", id, request),
     pick: (id, request) => ipcRenderer.invoke("pick:query", id, request),

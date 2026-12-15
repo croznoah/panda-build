@@ -298,7 +298,6 @@
                 {onfollow}
                 {view}
                 {target}
-                {notify}
                 {preview}
                 onexitpreview={() => (preview = null)}
                 onrestore={restore}

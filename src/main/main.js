@@ -9,7 +9,6 @@ import { Sandbox } from "./sandbox.js";
 import { AgentBrowser } from "./agent-browser.js";
 import { createAdblock } from "./adblock.js";
 import { runTurn } from "./agent.js";
-import { parseParams, parseDerived, applyParams } from "./params.js";
 import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE } from "./llm.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -63,8 +62,6 @@ let win, view, browser, store, sandbox, adblock;
 let adsBlocked = 0; // requests blocked on the current page
 const runs = new Map(); // projectId -> AbortController
 const pickers = new Map(); // projectId -> sandboxed face/edge picker (runtime/lib/pick.py)
-const paramQueue = new Map(); // projectId -> promise of the running parameter rebuild
-const userEdits = new Map(); // projectId -> Map(name -> { from, to }) of parameter edits the agent has not seen
 const watchers = new Map();
 let browserBounds = { x: 0, y: 0, width: 0, height: 0 };
 let browserVisible = false;
@@ -177,47 +174,6 @@ function sendBlockedSoon() {
     }, 300);
 }
 
-// Write new parameter values into model.py and re-run it. A failed run puts
-// the old file back so the model never stays broken.
-async function rebuildWithParams(id, changes) {
-    if (runs.has(id)) return { error: "Panda is working on this design. Try again when it finishes." };
-    const dir = store.dir(id);
-    const file = path.join(dir, "model.py");
-    let before;
-    try {
-        before = fs.readFileSync(file, "utf8");
-    } catch {
-        return { error: "This design has no model.py yet." };
-    }
-    const old = new Map(parseParams(before).map((p) => [p.name, p.text]));
-    let after;
-    try {
-        after = applyParams(before, changes);
-    } catch (error) {
-        return { error: error.message };
-    }
-    if (after === before) return { ok: true, params: parseParams(before) };
-    fs.writeFileSync(file, after);
-    const r = await sandbox.run(dir, "python model.py", { timeoutMs: 180000, onOutput: (data) => send("terminal:data", { projectId: id, data }) });
-    const tail = r.output.trim().split("\n").slice(-12).join("\n");
-    if (r.code !== 0 || r.timedOut) {
-        // The failed run may have cleared out/ before it broke: rebuild the old model.
-        fs.writeFileSync(file, before);
-        await sandbox.run(dir, "python model.py", { timeoutMs: 180000, onOutput: (data) => send("terminal:data", { projectId: id, data }) });
-        return { error: r.timedOut ? "The model took too long to rebuild." : "The model failed with these values, so they were put back.", output: tail };
-    }
-    const now = parseParams(after);
-    const edits = userEdits.get(id) || new Map();
-    for (const p of now) {
-        if (!(p.name in changes)) continue;
-        const from = edits.get(p.name)?.from ?? old.get(p.name);
-        if (from === p.text) edits.delete(p.name);
-        else edits.set(p.name, { from, to: p.text });
-    }
-    userEdits.set(id, edits);
-    return { ok: true, params: now, output: r.output.split("\n").filter((l) => l.startsWith("[")).slice(-12).join("\n") };
-}
-
 const shq = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
 
 // Engineering drawings (runtime/lib/drawing.py) from the current exports.
@@ -237,8 +193,8 @@ async function makeDrawings(id) {
     return { ok: true };
 }
 
-// Extra context for the agent's next turn: what the user pointed at and the
-// parameters they changed themselves.
+// Extra context for the agent's next turn: the latest simulation and what the
+// user pointed at.
 function turnContext(id, selections) {
     const lines = [];
     // Include small numerical summaries, never the mesh or the full field arrays.
@@ -248,12 +204,6 @@ function turnContext(id, selections) {
             lines.push("Latest simulation (check the STEP revision before reusing): " + fs.readFileSync(file, "utf8").slice(0, 3500));
         }
     } catch {}
-    const edits = userEdits.get(id);
-    if (edits?.size) {
-        lines.push("The user changed these parameters in model.py with the Parameters tab (already rebuilt, keep them unless asked):");
-        for (const [name, e] of edits) lines.push(`- ${name}: ${e.from} -> ${e.to}`);
-        userEdits.delete(id);
-    }
     const picked = (selections || []).filter((s) => s?.description).slice(0, 12);
     if (picked.length) {
         lines.push("The user selected these on the model (\"this\", \"here\" and \"these\" in the message refer to them). Coordinates are model.py coordinates in mm:");
@@ -584,82 +534,6 @@ function registerIpc() {
         return true;
     });
 
-    // Parameters tab: read and edit the numeric constants at the top of model.py.
-    ipcMain.handle("params:get", (_e, id) => {
-        try {
-            return parseParams(fs.readFileSync(path.join(store.dir(id), "model.py"), "utf8"));
-        } catch {
-            return [];
-        }
-    });
-    ipcMain.handle("params:derived", (_e, id) => {
-        try {
-            return parseDerived(fs.readFileSync(path.join(store.dir(id), "model.py"), "utf8"));
-        } catch {
-            return [];
-        }
-    });
-    ipcMain.handle("requirements:get", (_e, id) => {
-        try {
-            const list = JSON.parse(fs.readFileSync(path.join(store.dir(id), "out", "requirements.json"), "utf8"));
-            return Array.isArray(list) ? list.slice(0, 60) : [];
-        } catch {
-            return [];
-        }
-    });
-    // Named sets of parameter values (like a CAD design table), kept in .panda/variants.json.
-    const variantsFile = (id) => path.join(store.dir(id), ".panda", "variants.json");
-    const readVariants = (id) => {
-        try {
-            const list = JSON.parse(fs.readFileSync(variantsFile(id), "utf8"));
-            return Array.isArray(list) ? list : [];
-        } catch {
-            return [];
-        }
-    };
-    ipcMain.handle("variants:list", (_e, id) => readVariants(id));
-    ipcMain.handle("variants:save", (_e, id, name) => {
-        const clean = String(name || "").trim().slice(0, 40);
-        if (!clean) return { error: "Name the variant." };
-        let params;
-        try {
-            params = parseParams(fs.readFileSync(path.join(store.dir(id), "model.py"), "utf8"));
-        } catch {
-            return { error: "This design has no model.py yet." };
-        }
-        const values = Object.fromEntries(params.map((p) => [p.name, p.value]));
-        const list = readVariants(id).filter((v) => v.name !== clean);
-        list.push({ name: clean, values, savedAt: Date.now() });
-        fs.mkdirSync(path.dirname(variantsFile(id)), { recursive: true });
-        fs.writeFileSync(variantsFile(id), JSON.stringify(list, null, 1));
-        return { ok: true, variants: list };
-    });
-    ipcMain.handle("variants:delete", (_e, id, name) => {
-        const list = readVariants(id).filter((v) => v.name !== name);
-        fs.writeFileSync(variantsFile(id), JSON.stringify(list, null, 1));
-        return list;
-    });
-    ipcMain.handle("variants:apply", (_e, id, name) => {
-        const v = readVariants(id).find((x) => x.name === name);
-        if (!v) return { error: "Variant not found" };
-        let current;
-        try {
-            current = new Map(parseParams(fs.readFileSync(path.join(store.dir(id), "model.py"), "utf8")).map((p) => [p.name, p.value]));
-        } catch {
-            return { error: "This design has no model.py yet." };
-        }
-        // Only parameters that still exist and differ; ones added later keep their values.
-        const changes = Object.fromEntries(Object.entries(v.values).filter(([k, val]) => current.has(k) && current.get(k) !== val));
-        const job = (paramQueue.get(id) || Promise.resolve()).then(() => rebuildWithParams(id, changes));
-        paramQueue.set(id, job.catch(() => {}));
-        return job;
-    });
-    ipcMain.handle("params:set", (_e, id, changes) => {
-        const job = (paramQueue.get(id) || Promise.resolve()).then(() => rebuildWithParams(id, changes));
-        paramQueue.set(id, job.catch(() => {}));
-        return job;
-    });
-
     // UI studies and scripts in the Simulation skill share the sandbox and file format.
     const simulations = new Map();
     ipcMain.handle("simulation:request", async (_e, id, request) => {
@@ -701,7 +575,6 @@ function registerIpc() {
 
     ipcMain.handle("agent:send", async (_e, { projectId, text, images, selections, files }) => {
         if (runs.has(projectId)) return { error: "Already running" };
-        await paramQueue.get(projectId);
         const key = apiKey();
         if (!key) return { error: "Add an API key in Settings (an OpenRouter key, or the token for your class or club gateway)." };
         applyApiBase();

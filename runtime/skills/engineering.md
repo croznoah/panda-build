@@ -28,7 +28,7 @@ requirement("Clears the motor", clearance(bracket, motor), ">=", 0.5, "mm")
 requirement("Single printable solid", len(bracket.solids()) == 1, "is", True)
 ```
 
-The app shows the pass/fail list in the Parameters tab and on drawings. A
+The app shows the pass/fail list on drawings. A
 failing requirement is a bug: fix the design, or tell the user plainly which
 requirement cannot be met and why. Never edit a target to make it pass.
 
@@ -43,7 +43,7 @@ unified("1/4-20")          # tripod and US hardware, values in mm (.inch for inc
 b = bearing("608ZZ")       # bore 8, od 22, width 7; b.housing() pocket for a printed press fit
 fit("H7/g6", 8)            # machined fits: hole/shaft limits and clearance range
 ```
-Write these into parameters with a (standard) or (ISO ...) source tag, for
+Write these into model.py constants with a (standard) or (ISO ...) source tag, for
 example `HOLE_D = 5.5  # [mm] M5 clearance hole (ISO 273)`. For printed holes
 add the printing allowance from the system prompt and say so in the comment.
 Nut traps: across_corners + 0.3 for the hexagon, nut height + 0.2 for depth.

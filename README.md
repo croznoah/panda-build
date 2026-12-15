@@ -1,6 +1,6 @@
 # Panda Build
 
-A desktop CAD agent. Paste a product link, drop in photos, or describe a part. Panda researches it in its own browser, downloads the photos and dimensioned drawings, measures them, and writes a parametric CAD model you can print. Follow the design in Model, Parameters, Simulation, Browser, Terminal and Files.
+A desktop CAD agent. Paste a product link, drop in photos, or describe a part. Panda researches it in its own browser, downloads the photos and dimensioned drawings, measures them, and writes a parametric CAD model you can print. Follow the design in Model, Simulation, Browser, Terminal and Files.
 
 ## Using it
 
@@ -8,9 +8,8 @@ A desktop CAD agent. Paste a product link, drop in photos, or describe a part. P
 - **Editor.** The model panel takes most of the window. The chat sits on the left; hide it with the sidebar button or Ctrl+B, and resize it by dragging its edge.
 - **Terminal.** Type directly into the Bash prompt. Tab completes paths, Up and Down recall commands, and Ctrl+C interrupts a program. Use Ctrl+Shift+C and Ctrl+Shift+V to copy and paste. Shell state lasts while the design is open. The agent has a separate output tab. Both use the same project folder at `/work` without network access.
 - **Version history.** Each finished agent turn saves a snapshot of the design's files (references are kept separately). Open the history button to preview any version in the viewer, then restore it or save it as a copy. Restoring first saves the current state, so nothing is lost.
-- **Parameters.** Every key dimension in `model.py` is a slider, grouped by the script's `# --- Section ---` comments, with its unit and a badge for where it came from (drawing, spec, measured, standard, estimate). Estimated values are flagged so you know what to measure before you rely on the fit. Save the current values as a named **variant** (like a design table) and switch between them.
 - **Simulation.** Describe loads, fixtures, materials and desired studies in chat. Panda loads the simulation skill, writes a project Python script and runs it in the sandbox. Inspect setup overlays, mesh, stress, displacement and other fields in Simulation. Click a point to draft a follow-up question. Compare recent runs or export the selected PDF report. Changes and reruns go through chat.
-- **Requirements.** Give the agent numbers (load, envelope, mating parts, printer size). It records each one as a pass/fail check (`panda.requirement`) shown at the top of the Parameters tab and on drawings.
+- **Requirements.** Give the agent numbers (load, envelope, mating parts, printer size). It records each one as a pass/fail check (`panda.requirement`) shown on drawings.
 - **Standards and hand calculations.** `runtime/lib/standards.py` has ISO metric and unified threads, clearance and tap drills, socket head, nut and washer sizes, bearings, ISO 286 fits and materials. `runtime/lib/calcs.py` sizes beams and reports mass and safety factors, stating its assumptions.
 - **Attach CAD files.** Drop a STEP file (a motor, extrusion or board from a vendor) into the composer and the agent designs around its real geometry. PDFs, DXF and STL files are accepted too.
 - **Drawings.** Export → Drawings makes A3 sheets in third-angle projection (front, top, right and isometric views, overall dimensions, hole callouts and a hole table, requirements, title block with material and mass) as PDF, plus 1:1 DXF views for laser cutters and CAD.
@@ -71,7 +70,6 @@ src/main/        Electron main process
   tools.js         tool definitions and implementations
   agent-browser.js the agent's browser (digest, real input, search, downloads)
   sandbox.js       command runner: bubblewrap (Linux), Seatbelt (macOS), Git Bash (Windows)
-  params.js        Parameters tab: grouped constants of model.py, units, sources
   store.js         projects on disk, version snapshots, copies, thumbnails
 src/renderer/    Svelte 5 UI: Drive (home), Editor (chat, panels, history), theme tokens in app.css
 runtime/lib/     panda.py (export, checks, requirements, STEP import), standards.py, calcs.py,
