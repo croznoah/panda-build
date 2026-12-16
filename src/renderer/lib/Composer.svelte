@@ -22,8 +22,37 @@
     // CAD and document attachments: solids (STEP, IGES, BREP, FreeCAD) to design around, meshes (STL, 3MF, OBJ, PLY, glTF),
     // PDF datasheets and drawings, DXF and SVG outlines.
     let files = $state([]);
-    const thumbnails = $derived([...picks, ...images]);
-    let fileHeight = $state(0), thumbHeight = $state(0);
+    // Model selections, images and files share one row of same-size tiles.
+    const SOLID = /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off)$/i;
+    const tiles = $derived([
+        ...picks.map((item) => ({ kind: "pick", key: "pick:" + item.description, item })),
+        ...images.map((src) => ({ kind: "image", key: "image:" + src, src })),
+        ...files.map((file) => ({ kind: "file", key: "file:" + file.name, file })),
+    ]);
+    let thumbHeight = $state(0);
+    let strip = $state();
+    let lastCount = 0;
+    // Fade whichever edge has more tiles past it.
+    let moreLeft = $state(false), moreRight = $state(false);
+    function edges() {
+        if (!strip) return;
+        moreLeft = strip.scrollLeft > 1;
+        moreRight = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
+    }
+    // Bring a newly added attachment into view at the end of the row.
+    $effect(() => {
+        const count = tiles.length;
+        if (count > lastCount && strip) requestAnimationFrame(() => strip.scrollTo({ left: strip.scrollWidth, behavior: motion ? "smooth" : "auto" }));
+        lastCount = count;
+        requestAnimationFrame(edges);
+    });
+    // A plain mouse wheel scrolls the row sideways once it overflows.
+    function wheel(e) {
+        if (!strip || strip.scrollWidth <= strip.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        e.preventDefault();
+        strip.scrollLeft += e.deltaY;
+    }
+    const extension = (name) => name.split(".").pop().toUpperCase();
     const motion = $derived(prefersReducedMotion.current ? 0 : 240);
     const FILE_EXT = /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off|dxf|svg|pdf)$/i;
     const MAX_FILE = 50 * 1024 * 1024;
@@ -119,34 +148,34 @@
             <button onclick={() => window.panda.saveMat("letter")}>Letter</button>
         </div>
     {/if}
-    <!-- Measure the natural rows separately so wrapping and removing the last item can both animate. -->
-    <div class="gallery-row" style:height={fileHeight + "px"}>
-        <div class="files" class:filled={files.length > 0} bind:offsetHeight={fileHeight}>
-            {#each files as f (f.name)}
-                <span class="file" title="{f.name} ({(f.size / 1024 / 1024).toFixed(1)} MB)"
-                    animate:flip={{ duration: motion }} transition:scale={{ start: 0.92, duration: motion * 0.8 }}>
-                    {#if /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off)$/i.test(f.name)}<Box size={14} />{:else}<FileText size={14} />{/if}
-                    <span class="fname">{f.name}</span>
-                    <button title="Remove" aria-label="Remove {f.name}" onclick={() => (files = files.filter(file => file !== f))}><X size={12} /></button>
-                </span>
-            {/each}
-        </div>
-    </div>
+    <!-- Measure the row's natural height so adding the first item and removing the last both animate. -->
     <div class="gallery-row" style:height={thumbHeight + "px"}>
-        <div class="thumbs" class:filled={thumbnails.length > 0} bind:offsetHeight={thumbHeight}>
-            {#each thumbnails as item, i (item.description ?? item)}
-                {@const pick = typeof item !== "string"}
-                {@const color = item.color || "#1f6bff"}
-                <div class="thumb" class:pick title={item.description} style:--pick={color} style:--pick-ink={pickInk(color)}
+        <div class="thumbs" class:filled={tiles.length > 0} bind:offsetHeight={thumbHeight} bind:this={strip} onwheel={wheel} onscroll={edges}
+            class:more-left={moreLeft} class:more-right={moreRight}>
+            {#each tiles as tile (tile.key)}
+                {@const color = tile.item?.color || "#1f6bff"}
+                <div class="thumb" class:pick={tile.kind === "pick"} class:file={tile.kind === "file"}
+                    title={tile.kind === "pick" ? tile.item.description : tile.kind === "file" ? `${tile.file.name} (${(tile.file.size / 1024 / 1024).toFixed(1)} MB)` : undefined}
+                    style:--pick={tile.kind === "pick" ? color : null} style:--pick-ink={tile.kind === "pick" ? pickInk(color) : null}
                     animate:flip={{ duration: motion }} transition:scale={{ start: 0.88, duration: motion * 0.8 }}>
-                    {#if pick}
+                    {#if tile.kind === "pick"}
+                        {@const item = tile.item}
                         {#if item.thumb}<img src={item.thumb} alt="" draggable="false" />{/if}
                         <span class="badge"><MousePointer2 size={10} strokeWidth={2.4} /></span>
                         <span class="caption">{item.label}</span>
                         <button title="Remove selection" aria-label="Remove selection: {item.label}" onclick={() => removePick(picks.indexOf(item))}><X size={12} /></button>
+                    {:else if tile.kind === "image"}
+                        {@const n = images.indexOf(tile.src) + 1}
+                        <img src={tile.src} alt="Image {n}" />
+                        <button title="Remove" aria-label="Remove image {n}" onclick={() => (images = images.filter(src => src !== tile.src))}><X size={12} /></button>
                     {:else}
-                        <img src={item} alt="Attachment {i - picks.length + 1}" />
-                        <button title="Remove" aria-label="Remove attachment {i - picks.length + 1}" onclick={() => (images = images.filter(src => src !== item))}><X size={12} /></button>
+                        {@const f = tile.file}
+                        <span class="glyph">
+                            {#if SOLID.test(f.name)}<Box size={24} strokeWidth={1.6} />{:else}<FileText size={24} strokeWidth={1.6} />{/if}
+                            <span class="ext">{extension(f.name)}</span>
+                        </span>
+                        <span class="caption">{f.name}</span>
+                        <button title="Remove" aria-label="Remove {f.name}" onclick={() => (files = files.filter(file => file !== f))}><X size={12} /></button>
                     {/if}
                 </div>
             {/each}
@@ -224,45 +253,6 @@
         overflow: clip;
         transition: height 0.24s var(--ease);
     }
-    .files {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-    }
-    .files.filled {
-        padding: 10px 12px 0;
-    }
-    .file {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        max-width: 240px;
-        height: 28px;
-        padding: 0 4px 0 9px;
-        font-size: 12px;
-        color: var(--text);
-        background: var(--bg-2);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-    }
-    .fname {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .file button {
-        display: grid;
-        place-items: center;
-        width: 20px;
-        height: 20px;
-        padding: 0;
-        color: var(--text-2);
-        background: none;
-        border: 0;
-        border-radius: 5px;
-        cursor: pointer;
-    }
-    .file button:hover { background: var(--bg-3, var(--line)); }
     .composer {
         background: var(--surface);
         border: 1px solid var(--line);
@@ -462,19 +452,28 @@
         color: var(--text-2);
     }
     .mat-tip button:hover { background: var(--bg-2); color: var(--text); }
+    /* One row that scrolls sideways; the padding leaves room for the pick outline. */
     .thumbs {
         display: flex;
         gap: 8px;
-        flex-wrap: wrap;
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        scrollbar-width: none;
+        --fade-left: 0px;
+        --fade-right: 0px;
+        mask-image: linear-gradient(to right, transparent, #000 var(--fade-left), #000 calc(100% - var(--fade-right)), transparent);
     }
+    .thumbs.more-left { --fade-left: 28px; }
+    .thumbs.more-right { --fade-right: 28px; }
     .thumbs.filled {
         padding: 4px 4px 8px;
     }
     .thumb {
         position: relative;
-        width: 64px;
-        height: 64px;
-        border-radius: 14px;
+        flex: none;
+        width: 88px;
+        height: 88px;
+        border-radius: 16px;
         overflow: hidden;
         border: 1px solid var(--line-2);
         background: #fff;
@@ -485,14 +484,31 @@
         object-fit: cover;
     }
     .thumb.pick {
-        width: 76px;
-        height: 76px;
         background: var(--bg-2);
         border: 1.5px solid var(--pick);
     }
     .thumb.pick img {
         object-fit: contain;
-        padding: 2px 2px 14px;
+        padding: 4px 4px 18px;
+    }
+    .thumb.file {
+        background: var(--bg-2);
+        color: var(--text-2);
+    }
+    .glyph {
+        position: absolute;
+        inset: 0 0 18px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+    }
+    .ext {
+        font-size: 9.5px;
+        font-weight: 700;
+        letter-spacing: .4px;
+        color: var(--muted);
     }
     .thumb .badge {
         position: absolute;
@@ -512,8 +528,8 @@
         left: 0;
         right: 0;
         bottom: 0;
-        padding: 2px 5px 3px;
-        font-size: 10px;
+        padding: 3px 6px 4px;
+        font-size: 10.5px;
         font-weight: 600;
         line-height: 1.2;
         text-align: center;
@@ -525,12 +541,12 @@
     }
     .thumb button {
         position: absolute;
-        top: 3px;
-        right: 3px;
+        top: 4px;
+        right: 4px;
         display: grid;
         place-items: center;
-        width: 18px;
-        height: 18px;
+        width: 20px;
+        height: 20px;
         border-radius: 50%;
         background: rgba(0, 0, 0, 0.7);
         color: #fff;
