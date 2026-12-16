@@ -187,5 +187,133 @@ class AssemblyTests(unittest.TestCase):
             self.assertTrue(reqs[0]["passed"])
 
 
+    def test_follower_joint_moves_with_its_leader(self):
+        with TemporaryDirectory() as d:
+            write(d, {"model.py": """
+                from build123d import Box, Pos
+                import panda
+
+                panda.export(Pos(0, 0, -2) * Box(80, 40, 4), "frame")
+                panda.export(Pos(-10, 0, 3) * Box(4, 4, 6), "a")
+                panda.export(Pos(10, 0, 3) * Box(4, 4, 6), "b")
+                panda.joint("a", "frame", "a", "slider", axis=(1, 0, 0), range=(0, 15))
+                panda.joint("b", "frame", "b", "slider", axis=(1, 0, 0), range=(-15, 0), follows="a", ratio=-1)
+                r = panda.motion_check("a", steps=15, ignore=("frame",))
+                print("CLEAR", r["clear"])
+                """})
+            out = run(d)
+            # Alone, a stops 1 mm short of b; with b coming the other way they meet at 8 mm.
+            self.assertIn("CLEAR False", out)
+            joints = {j["name"]: j for j in json.loads(Path(d, "out/assembly.json").read_text())["joints"]}
+            self.assertEqual(joints["b"]["follows"], "a")
+            self.assertAlmostEqual(joints["a"]["clashes"][0]["from"], 8, delta=0.3)
+
+
+class ScaleTests(unittest.TestCase):
+    def test_copies_and_groups(self):
+        with TemporaryDirectory() as d:
+            write(d, {"model.py": """
+                from build123d import *
+                import panda
+
+                foot = Cylinder(5, 8)
+                panda.export(foot.moved(Location((-30, 0, 0))), "foot_0", group="Feet")
+                panda.export(Pos(30, 0, 0) * Cylinder(5, 8), "foot_1", group="Feet")
+                def bracket():
+                    return Box(20, 4, 10) + Pos(8, 5, 0) * Box(4, 14, 10) + Pos(-8, 3, 3) * Box(4, 2, 4)
+                panda.export(Pos(0, 40, 0) * bracket(), "left")
+                panda.export(Pos(40, 40, 0) * Rot(0, 0, 90) * bracket(), "left_2")
+                panda.export(Pos(-40, 40, 0) * mirror(bracket(), Plane.YZ), "right")
+                """})
+            run(d)
+            m = {p["name"]: p for p in json.loads(Path(d, "out/manifest.json").read_text())}
+            self.assertEqual(m["foot_1"]["instance_of"], "foot_0")
+            self.assertEqual(m["foot_0"]["group"], "Feet")
+            self.assertEqual(m["left_2"]["instance_of"], "left")
+            # A mirror image is the other hand, not a copy.
+            self.assertIsNone(m["right"]["instance_of"])
+
+
+class EngineeringOutputTests(unittest.TestCase):
+    def test_fits_tolerances_and_stackups(self):
+        with TemporaryDirectory() as d:
+            write(d, {"model.py": """
+                from build123d import *
+                import panda
+
+                panda.export(Box(60, 40, 10) - Cylinder(4, 10), "frame")
+                panda.export(Cylinder(4, 30), "pin")
+                panda.general_tolerance("f")
+                panda.fit("H7/g6", 8, hole=("frame", "pin bore"), shaft=("pin", "pin"))
+                panda.tolerance("frame", "height", 10, 0, -0.02)
+                panda.gdt("frame", "pin bore", "perpendicularity", 0.01, "A", diameter=True)
+                panda.stackup("Pin clearance", [("Bore", 8, 0.015, 0), ("Pin", 8, -0.005, -0.014, -1)], min=0)
+                panda.stackup("Lid gap", [("Box", 60, 0.1), ("Lid", 59.4, 0.1, -0.1, -1)], min=0.45)
+                """})
+            run(d)
+            tol = json.loads(Path(d, "out/tolerances.json").read_text())
+            self.assertEqual(tol["general"], "ISO 2768-f")
+            feats = {(f["part"], f["kind"]): f for f in tol["features"]}
+            self.assertEqual(feats[("frame", "fit")]["limits"], [8.0, 8.015])
+            self.assertEqual(feats[("pin", "fit")]["limits"], [7.986, 7.995])
+            self.assertEqual(feats[("frame", "size")]["limits"], [9.98, 10.0])
+            stack = {s["name"]: s for s in tol["stackups"]}
+            # Worst case of an H7/g6 pair is the fit's own clearance range.
+            self.assertEqual(stack["Pin clearance"]["worst"], [0.005, 0.029])
+            self.assertEqual(stack["Lid gap"]["worst"], [0.4, 0.8])
+            reqs = {r["name"]: r["passed"] for r in json.loads(Path(d, "out/requirements.json").read_text())}
+            self.assertTrue(reqs["Pin clearance (worst case)"])
+            self.assertFalse(reqs["Lid gap (worst case)"])
+
+    def test_dfm_finds_what_each_process_cannot_make(self):
+        import dfm
+        from build123d import Align, Axis, Box, BuildPart, BuildSketch, Cylinder, Pos, RectangleRounded, extrude, fillet, offset
+
+        pocket = Box(60, 40, 20) - Pos(0, 0, 5) * Box(16, 16, 10)
+        r = dfm.check(pocket, "cnc")
+        self.assertFalse(r["passed"])
+        self.assertIn("inside corners", [f["check"] for f in r["findings"]])
+        rounded = Box(60, 40, 20) - Pos(0, 0, 5) * fillet(Box(16, 16, 10).edges().filter_by(Axis.Z), 2)
+        self.assertTrue(dfm.check(rounded, "cnc")["passed"])
+
+        bent = Box(40, 20, 1.5, align=(Align.MIN, Align.CENTER, Align.MIN)) + Box(1.5, 20, 30, align=(Align.MIN, Align.CENTER, Align.MIN))
+        r = dfm.check(bent, "sheet")
+        self.assertEqual(r["thickness"], 1.5)
+        self.assertIn("bend radius", [f["check"] for f in r["findings"] if f["severity"] == "error"])
+
+        straight = Box(40, 30, 15) - Pos(0, 0, 2) * Box(36, 26, 15)
+        self.assertIn("draft", [f["check"] for f in dfm.check(straight, "molding")["findings"]])
+        with BuildPart() as cup:
+            with BuildSketch():
+                RectangleRounded(40, 30, 4)
+            extrude(amount=15, taper=2)
+            offset(amount=-2, openings=cup.faces().sort_by(Axis.Z)[-1])
+        self.assertTrue(dfm.check(cup.part, "molding")["passed"])
+
+
+class EditingTests(unittest.TestCase):
+    def test_probe_finds_the_parameter_behind_a_face(self):
+        with TemporaryDirectory() as d:
+            write(d, PROJECT)
+            run(d)
+            env = {**os.environ, "PYTHONPATH": str(LIB)}
+            spec = json.dumps({"part": "plate", "source": "plate", "point": [30, 0, 2.5], "normal": [1, 0, 0]})
+            r = subprocess.run([sys.executable, "-W", "ignore", "-m", "probe", spec], cwd=d, env=env, capture_output=True, text=True, timeout=300)
+            line = [l for l in r.stdout.splitlines() if l.startswith("{")][-1]
+            found = json.loads(line)["candidates"]
+            # The plate's end moves half as fast as its (centred) width.
+            self.assertEqual(found[0]["name"], "PLATE_W")
+            self.assertAlmostEqual(found[0]["rate"], 0.5, places=2)
+
+    def test_patched_params_follow_derived_values(self):
+        import params_info
+
+        src = "A = 10.0  # [mm] A (5..20)\nB = A * 2\nN = 3  # [count] N (1..6)\n"
+        out = params_info.patch_source(src, {"A": 12.5, "N": 4.4})
+        self.assertIn("A = 12.5", out)
+        self.assertIn("N = 4", out)
+        self.assertIn("B = A * 2", out)
+
+
 if __name__ == "__main__":
     unittest.main()

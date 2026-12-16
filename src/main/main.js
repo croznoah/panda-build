@@ -12,7 +12,8 @@ import { summarize, turnsOf } from "./versions.js";
 import { runTurn, estimateContext, saveRef } from "./agent.js";
 import { Progress, intentOf } from "./progress.js";
 import { watchTree } from "./watch-tree.js";
-import { readParams, applyEdits, parseBuild } from "./params.js";
+import { readParams, applyEdits, parseBuild, readSweep, narrowRanges, sweepBasis } from "./params.js";
+import { identities } from "./revisions.js";
 import { bomOf, bomCsv } from "./bom.js";
 import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
 
@@ -198,7 +199,8 @@ async function makeDrawings(id) {
     const meta = store.meta(id);
     const title = meta.title || "Panda Build design";
     const colors = shades(themeOf(meta), parts.length).join(",");
-    const r = await sandbox.run(dir, `python -W ignore -m drawing --title ${shq(title)} --colors ${shq(colors)} --png`, {
+    const revisions = JSON.stringify(identities(dir));
+    const r = await sandbox.run(dir, `python -W ignore -m drawing --title ${shq(title)} --colors ${shq(colors)} --revisions ${shq(revisions)} --png`, {
         timeoutMs: 240000,
         onOutput: (data) => send("terminal:data", { projectId: id, data }),
     });
@@ -242,7 +244,8 @@ function startRun({ projectId, threadId, text, images, selections, files }, key)
         onImage: (name, rel, caption) => (name === "render" || name === "compare") && track(() => progress.look(projectId, rel, caption)),
         onBuild: (intent) => track(() => progress.build(projectId, intentOf(intent))),
     };
-    const context = [takeParamEdits(projectId), turnContext(projectId, selections)].filter(Boolean).join("\n");
+    stopSweep(projectId);
+    const context = [takeParamEdits(projectId), sweepContext(projectId), turnContext(projectId, selections)].filter(Boolean).join("\n");
     const attachments = (Array.isArray(files) ? files : [])
         .filter((f) => f && typeof f.name === "string" && /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off|dxf|svg|pdf)$/i.test(f.name) && f.bytes instanceof ArrayBuffer && f.bytes.byteLength <= 50 * 1024 * 1024)
         .slice(0, 6)
@@ -257,6 +260,7 @@ function startRun({ projectId, threadId, text, images, selections, files }, key)
             }
             runs.delete(projectId);
             emit({ kind: "running", running: false });
+            if (!controller.signal.aborted) runSweep(projectId);
             // A message sent in the moment the turn was ending starts the next one.
             if (run.next && !controller.signal.aborted && store.threads(projectId).some((t) => t.id === run.next.threadId)) startRun(run.next, key);
         });
@@ -435,6 +439,68 @@ function takeParamEdits(id) {
     return list.length ? `The user changed these parameters in the parameters panel since your last turn (already written to the source and rebuilt): ${describeEdits(list)}. Keep these values unless asked otherwise.` : "";
 }
 
+// Range checks: after a build, build the design at each parameter's claimed
+// min and max in the background (runtime/lib/sweep.py) so the panel can say which
+// ranges hold. One at a time per design; Panda starting a turn stops it.
+const sweeps = new Map(); // projectId -> { controller, again, done, total }
+
+function runSweep(id) {
+    if (sweeps.has(id)) {
+        sweeps.get(id).again = true;
+        return;
+    }
+    if (runs.has(id)) return;
+    const dir = store.dir(id);
+    if (!fs.existsSync(path.join(dir, "out/manifest.json"))) return;
+    if (!fs.existsSync(path.join(dir, "params.py")) && !fs.existsSync(path.join(dir, "model.py"))) return;
+    const fresh = readSweep(dir);
+    if (fresh?.complete) return;
+    const entry = { controller: new AbortController(), again: false, done: 0, total: 0 };
+    sweeps.set(id, entry);
+    send("params:sweep", { projectId: id, running: true, done: 0, total: 0 });
+    let pending = "";
+    sandbox
+        .run(dir, "python -W ignore -m sweep --budget 300", {
+            timeoutMs: 330000,
+            echo: false,
+            signal: entry.controller.signal,
+            onOutput: (text) => {
+                pending += text;
+                const lines = pending.split(/\r?\n/);
+                pending = lines.pop();
+                for (const l of lines) {
+                    const m = l.match(/^\[sweep\] (\d+)\/(\d+)/);
+                    if (m) {
+                        entry.done = +m[1];
+                        entry.total = +m[2];
+                        send("params:sweep", { projectId: id, running: true, done: entry.done, total: entry.total });
+                    }
+                }
+            },
+        })
+        .catch((error) => console.error("Range check failed:", error.message))
+        .finally(() => {
+            sweeps.delete(id);
+            send("params:sweep", { projectId: id, running: false });
+            if (entry.again && !entry.controller.signal.aborted) runSweep(id);
+        });
+}
+
+function stopSweep(id) {
+    sweeps.get(id)?.controller.abort();
+}
+
+/** Ranges that failed the last range check, for Panda's next turn. */
+function sweepContext(id) {
+    const report = readSweep(store.dir(id));
+    const bad = Object.entries(report?.params || {}).filter(([, r]) => r.safe);
+    if (!bad.length) return "";
+    const end = (r) => [r.min, r.max].filter((e) => e.ok === false).map((e) => `at ${e.value}: ${e.reason}`).join("; ");
+    return "Range check (the app built the design at each parameter's stated min and max): these ranges do not hold. " +
+        bad.map(([name, r]) => `${name} works ${r.safe[0]} to ${r.safe[1]}, fails ${end(r)}`).join(". ") +
+        ". If your change touches these parameters or the user asks, make the ranges hold or narrow them to what works; otherwise leave them.";
+}
+
 async function setParams(id, edits) {
     if (runs.has(id)) return { error: "Panda is working on this design. Parameters unlock when it finishes." };
     const dir = store.dir(id);
@@ -450,7 +516,10 @@ async function setParams(id, edits) {
     if (!result.changes.length) return { ok: true, changes: [], skipped: true };
     fs.writeFileSync(file, result.text);
     const build = await rebuildModel(id);
-    if (build.ok) noteParamEdits(id, result.changes);
+    if (build.ok) {
+        noteParamEdits(id, result.changes);
+        runSweep(id);
+    }
     return { ...build, changes: result.changes };
 }
 
@@ -458,10 +527,63 @@ function registerIpc() {
     ipcMain.handle("model:bom", (_e, id) => bomOf(store.dir(id)));
     ipcMain.handle("params:read", async (_e, id) => {
         try {
-            return await readParams(sandbox, store.dir(id));
+            const dir = store.dir(id);
+            const info = await readParams(sandbox, dir);
+            if (info.error || !info.params?.length) return info;
+            const sweep = readSweep(dir);
+            // Opening the panel on a design whose ranges were never checked starts a check.
+            if (!sweep?.complete) runSweep(id);
+            const live = sweeps.get(id);
+            return { ...info, sweep, sweeping: live ? { done: live.done, total: live.total } : null };
         } catch (error) {
             return { error: error.message };
         }
+    });
+    // Which parameters move the face under a point, and how fast (runtime/lib/probe.py).
+    ipcMain.handle("params:probe", async (_e, id, request) => {
+        if (runs.has(id)) return { error: "Panda is working on this design." };
+        const dir = store.dir(id);
+        const spec = {
+            part: String(request?.part || ""),
+            source: request?.source ? String(request.source) : null,
+            point: (request?.point || []).slice(0, 3).map(Number),
+            normal: (request?.normal || []).slice(0, 3).map(Number),
+        };
+        if (!spec.part || spec.point.length !== 3 || spec.normal.length !== 3 || [...spec.point, ...spec.normal].some((v) => !Number.isFinite(v))) return { error: "Bad request" };
+        const r = await sandbox.run(dir, `python -W ignore -m probe ${shq(JSON.stringify(spec))}`, { timeoutMs: 120000, echo: false, onOutput: () => {} });
+        const line = r.output.split("\n").reverse().find((l) => l.trim().startsWith("{"));
+        try {
+            return line ? JSON.parse(line) : { error: "No answer from the probe" };
+        } catch {
+            return { error: "No answer from the probe" };
+        }
+    });
+    ipcMain.handle("params:narrow", async (_e, id) => {
+        if (runs.has(id)) return { error: "Panda is working on this design." };
+        const dir = store.dir(id);
+        const info = await readParams(sandbox, dir);
+        const sweep = readSweep(dir);
+        if (info.error || !info.file || !sweep) return { error: info.error || "Check the ranges first." };
+        const ranges = Object.entries(sweep.params).filter(([, r]) => r.safe).map(([name, r]) => ({ name, lo: r.safe[0], hi: r.safe[1] }));
+        const file = path.join(dir, info.file);
+        const result = narrowRanges(fs.readFileSync(file, "utf8"), info, ranges);
+        if (!result.changed.length) return { ok: true, changed: [] };
+        fs.writeFileSync(file, result.text);
+        // Only comments changed: the old result still describes the geometry, so carry it over.
+        try {
+            const report = JSON.parse(fs.readFileSync(path.join(dir, ".cache", "sweep.json"), "utf8"));
+            report.basis = sweepBasis(dir);
+            for (const r of ranges) {
+                const entry = report.params[r.name];
+                if (!entry) continue;
+                entry.min = { value: r.lo, ok: true, reason: null };
+                entry.max = { value: r.hi, ok: true, reason: null };
+                entry.safe = null;
+                entry.narrowed = true;
+            }
+            fs.writeFileSync(path.join(dir, ".cache", "sweep.json"), JSON.stringify(report, null, 1));
+        } catch {}
+        return { ok: true, changed: result.changed };
     });
     // Edits arriving while a rebuild runs are merged and applied once it finishes.
     ipcMain.handle("params:set", async (_e, id, edits) => {

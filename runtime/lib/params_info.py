@@ -58,9 +58,46 @@ def _section_name(comment):
     return name[:40] or None
 
 
+# Short forms CAD code uses for names, spelled out for labels. A one-letter word
+# counts only at the end of a name ("BOX_W" is the box's width, "W_BOX" is unclear).
+_WORDS = {
+    "dia": "diameter", "diam": "diameter", "rad": "radius", "thk": "thickness", "thick": "thickness",
+    "clr": "clearance", "clear": "clearance", "ht": "height", "hgt": "height", "len": "length", "wid": "width",
+    "ang": "angle", "deg": "angle", "off": "offset", "ofs": "offset", "ext": "extension", "int": "inner",
+    "od": "outer diameter", "id": "inner diameter", "defl": "deflection", "eps": "allowance", "tol": "tolerance",
+    "num": "count", "qty": "count", "cnt": "count", "pos": "position", "ctr": "centre", "sp": "spacing",
+    "dist": "distance", "max": "max", "min": "min", "mm": "", "rib": "rib", "fil": "fillet", "ch": "chamfer",
+    "bot": "bottom", "btm": "bottom", "lt": "left", "rt": "right", "fr": "front", "bk": "back",
+}
+_LAST = {"w": "width", "h": "height", "d": "diameter", "r": "radius", "t": "thickness", "l": "length", "z": "Z", "n": "count", "a": "angle", "x": "X", "y": "Y"}
+# Things that are round, so their D is a diameter rather than a depth.
+_ROUND = {"pin", "hole", "bore", "shaft", "rod", "boss", "screw", "bolt", "magnet", "tube", "pipe", "wire", "ball", "wheel", "pulley",
+          "spring", "axle", "knuckle", "pivot", "press", "dowel", "bearing", "nut", "insert", "thread", "post", "peg", "cyl", "cylinder",
+          "barrel", "bushing", "gear", "disc", "disk", "cap", "head", "counterbore", "cbore", "csk", "outer", "inner", "o", "i"}
+_FIRST = {"n": "number of", "x": "X", "y": "Y", "z": "Z"}
+
+
 def _humanize(name):
-    words = name.lower().split("_")
-    return " ".join(words).capitalize()
+    """BOX_W -> "Box width", N_RIBS -> "Number of ribs", PIN_PIVOT_D -> "Pin pivot diameter"."""
+    words = [w for w in re.split(r"[_\s]+", name.strip("_").lower()) if w]
+    if not words:
+        return name
+    out = []
+    for i, w in enumerate(words):
+        last, first = i == len(words) - 1, i == 0
+        if w == "d" and not first:
+            out.append("diameter" if words[i - 1] in _ROUND else "depth")
+        elif len(w) == 1 and not first and w in _LAST:
+            out.append(_LAST[w])
+        elif len(w) == 1 and first and len(words) > 1 and w in _FIRST:
+            out.append(_FIRST[w])
+        elif w in _WORDS:
+            if _WORDS[w]:
+                out.append(_WORDS[w])
+        else:
+            out.append(w)
+    text = " ".join(out) or " ".join(words)
+    return text[0].upper() + text[1:]
 
 
 def _describe(comment, name):
@@ -179,6 +216,24 @@ def read(path):
         }
         out.append(entry)
     return out
+
+
+def patch_source(source, overrides):
+    """source with the plain values of top-level NAME = <number> lines replaced."""
+    tree = ast.parse(source)
+    lines = source.splitlines(keepends=True)
+    edits = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in overrides and _literal(node.value) is not None and node.value.lineno == node.value.end_lineno:
+                value = overrides[name]
+                text = repr(int(round(value))) if isinstance(_literal(node.value), int) else repr(float(value))
+                edits.append((node.value.lineno, node.value.col_offset, node.value.end_col_offset, text))
+    for line, start, end, text in sorted(edits, reverse=True):
+        raw = lines[line - 1].encode("utf-8")
+        lines[line - 1] = (raw[:start] + text.encode() + raw[end:]).decode("utf-8")
+    return "".join(lines)
 
 
 def usage(params):

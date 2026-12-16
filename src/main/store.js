@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { summarize, turnsOf, kindOf, simVerdict } from "./versions.js";
+import { updateRevisions } from "./revisions.js";
 
 /** Default canvas: the build volume of a common 220 mm printer. */
 export const DEFAULT_CANVAS = { w: 220, d: 220, h: 250 };
@@ -275,6 +276,11 @@ export class Store {
         for (const key of ["prompt", "summary", "threadId", "turnId", "from"]) if (extra[key]) version[key] = String(extra[key]);
         list.push(version);
         fs.writeFileSync(path.join(dir, ".panda", "versions", "index.json"), JSON.stringify(list, null, 1));
+        try {
+            updateRevisions(dir, this.meta(id)?.title, vid);
+        } catch (error) {
+            console.error("Revisions:", error.message);
+        }
         return version;
     }
 
@@ -393,6 +399,8 @@ export class Store {
     saveImage(id, buffer, ext = "jpg") {
         const dir = this.dir(id);
         const name = `.panda/images/${Date.now()}-${randomUUID().slice(0, 6)}.${ext}`;
+        // Designs copied in by hand may not have the folder yet.
+        fs.mkdirSync(path.join(dir, ".panda", "images"), { recursive: true });
         fs.writeFileSync(path.join(dir, name), buffer);
         return name;
     }

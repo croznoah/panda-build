@@ -16,11 +16,30 @@ export function jointMatrix(joint, value) {
 }
 
 /**
+ * Every joint's value once coupled joints (panda.joint(follows=, ratio=)) are
+ * worked out from the joint that drives them: rest + ratio * the leader's move.
+ */
+export function drivenValues(joints = [], values = {}) {
+    const byName = new Map(joints.map((j) => [j.name, j]));
+    const out = {};
+    const get = (j, depth = 0) => {
+        if (j.name in out) return out[j.name];
+        const lead = j.follows && byName.get(j.follows);
+        const v = lead && depth < 32 ? Number(j.rest || 0) + Number(j.ratio ?? 1) * (get(lead, depth + 1) - Number(lead.rest || 0)) : Number(values[j.name] ?? j.rest ?? 0);
+        out[j.name] = v;
+        return v;
+    };
+    for (const j of joints) get(j);
+    return out;
+}
+
+/**
  * Part name -> Matrix4 for joint values (joint name -> value). A part follows
  * the joint that moves it and every joint above it in the chain.
  */
 export function jointPoses(joints = [], values = {}) {
     const byChild = new Map(joints.map((j) => [j.child, j]));
+    values = drivenValues(joints, values);
     const memo = new Map();
     const pose = (name, depth = 0) => {
         if (memo.has(name)) return memo.get(name);

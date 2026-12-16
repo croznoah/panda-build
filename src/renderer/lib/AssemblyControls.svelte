@@ -36,8 +36,9 @@
         <span class="top"><span class="label">Explode</span><span class="val">{Math.round(explode * 100)}%</span></span>
         <input type="range" min="0" max="1" step="0.01" bind:value={explode} />
     </label>
-    {#each joints as j (j.name)}
+    {#each joints.filter((j) => !j.follows) as j (j.name)}
         {@const v = value(j)}
+        {@const driven = joints.filter((k) => k.follows === j.name)}
         {@const clash = clashAt(j, v)}
         <label class="row" class:clash>
             <span class="top">
@@ -56,6 +57,11 @@
                 <span class="note"><CircleAlert size={11} /> {name(clash.part)} hits {name(clash.other)} here</span>
             {:else if j.clashes == null}
                 <span class="note quiet">Not checked for collisions</span>
+            {:else if j.min_gap}
+                <span class="note quiet">Clear over its travel · closest {j.min_gap.mm.toFixed(2)} mm at {+Number(j.min_gap.at).toFixed(1)}{unit(j)}</span>
+            {/if}
+            {#if driven.length}
+                <span class="note quiet">Also moves {driven.map((k) => `${k.label || name(k.child)}${k.ratio != null && k.ratio !== 1 ? ` (×${+Number(k.ratio).toFixed(3)})` : ""}`).join(", ")}</span>
             {/if}
         </label>
     {/each}

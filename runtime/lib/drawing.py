@@ -314,10 +314,38 @@ def surface_details(shape):
 
 HOLE_COLS = [("ID", 14), ("Ø", 15), ("VIEW", 18), ("HORIZ.", 24), ("VERT.", 24), ("LENGTH", 19)]
 FACE_COLS = [("SIZE", 40), ("AXIS", 22), ("LENGTH", 28), ("QTY", 24)]
+TOL_COLS = [("FEATURE", 40), ("SPECIFICATION", 42), ("LIMITS", 32)]
+TOL_ROWS = 8  # the most tolerance rows a main sheet gives room to
+
+
+def _dev(v, upper=True):
+    return ("+0" if upper else "−0") if abs(v) < 5e-7 else f"{'+' if v > 0 else '−'}{fmt(abs(v))}"
+
+
+def tolerance_rows(entries):
+    """Rows for a part's TOLERANCES table from out/tolerances.json features."""
+    rows = []
+    order = {"datum": 0, "size": 1, "fit": 2}
+    for e in sorted(entries, key=lambda e: order.get(e["kind"], 3)):
+        kind = e["kind"]
+        if kind == "datum":
+            rows.append((e["feature"], f"DATUM {e['letter']}", ""))
+        elif kind == "size":
+            up, lo = e["upper"], e["lower"]
+            spec = f"{fmt(e['nominal'])} ±{fmt(up)}" if abs(up + lo) < 1e-9 else f"{fmt(e['nominal'])} {_dev(up)}/{_dev(lo, False)}"
+            rows.append((e["feature"], spec, f"{e['limits'][0]:.3f} – {e['limits'][1]:.3f}"))
+        elif kind == "fit":
+            rows.append((e["feature"], f"Ø{fmt(e['nominal'])} {e['code']}  ({e['fit']})", f"{e['limits'][0]:.3f} – {e['limits'][1]:.3f}"))
+        elif kind.startswith("gdt:"):
+            frame = f"{e['symbol']}  {'Ø' if e.get('diameter') else ''}{fmt(e['value'])}" + (f"  |  {e['datums'].replace(' ', ' | ')}" if e.get("datums") else "")
+            rows.append((e["feature"], frame, e["characteristic"].upper()))
+    return rows
 ROWS_PER_COLUMN = 30
 
 
-def feature_data(shape):
+def feature_data(shape, reserve=0):
+    """reserve: table rows the main sheet keeps for other tables (tolerances)."""
+    budget = max(6, 16 - reserve)
     holes, surfaces = round_features(shape), surface_details(shape)
     # Coaxial steps share a centre mark and ID. Keep each diameter and length.
     centers = {}
@@ -330,8 +358,8 @@ def feature_data(shape):
         first = steps[0]
         first["steps"] = [(h["d"], h["length"]) for h in steps]
         groups.setdefault((first["axis"], first["d"]), []).append(first)
-    face_count = min(len(surfaces), max(6, 16 - len(holes)))
-    hole_count = min(len(holes), 16 - face_count)
+    face_count = min(len(surfaces), max(min(6, budget), budget - len(holes)))
+    hole_count = min(len(holes), budget - face_count)
     # Keep stepped bores together across the main sheet boundary.
     if hole_count < len(holes):
         used = 0
@@ -552,7 +580,7 @@ class LabelSpace:
             sheet.text(x, y, label, size=0.9, va="center", ha="center")
 
 
-def draw_part(part, shape, title, reqs, page, pages, color="#4f7fe0", features=None):
+def draw_part(part, shape, title, reqs, page, pages, color="#4f7fe0", features=None, tols=(), general="ISO 2768-m", ident=None):
     bb = shape.bounding_box()
     W, D, H = bb.size.X, bb.size.Y, bb.size.Z
     views = {name: project(shape, name) for name in VIEWS}
@@ -584,7 +612,9 @@ def draw_part(part, shape, title, reqs, page, pages, color="#4f7fe0", features=N
 
     # Isometric view in the upper right, scaled to fit its box.
     holes, groups, surfaces, hole_count, round_count, _ = features or feature_data(shape)
-    table_top = 64 + sum(6 * (count + 2) + 4 for count in (hole_count, round_count) if count)
+    tol_rows = tolerance_rows(tols)
+    tol_count = min(len(tol_rows), TOL_ROWS)
+    table_top = 64 + sum(6 * (count + 2) + 4 for count in (hole_count, round_count, tol_count) if count)
     iso_s = min(117 / max(iso_w, 1e-6), min(140, 260 - table_top) / max(iso_h, 1e-6))
     ix, iy = 342, (table_top + 294) / 2
     icx, icy = (iso_ext[0] + iso_ext[2]) / 2, (iso_ext[1] + iso_ext[3]) / 2
@@ -649,6 +679,8 @@ def draw_part(part, shape, title, reqs, page, pages, color="#4f7fe0", features=N
         labels.leader(s, *leader)
 
     y = table_top
+    if tol_rows:
+        y = schedule(s, y, "TOLERANCES", TOL_COLS, tol_rows[:tol_count], len(tol_rows))
     if table:
         y = schedule(s, y, "HOLE TABLE", HOLE_COLS, table[:hole_count], len(table))
     if surfaces:
@@ -660,7 +692,7 @@ def draw_part(part, shape, title, reqs, page, pages, color="#4f7fe0", features=N
     s.line([(MARGIN, y0 + TITLE_H), (410, y0 + TITLE_H)], THICK)
     s.text(14, 48, "GENERAL NOTES", weight="bold")
     notes = ["Dimensions in millimetres. Do not scale drawing.",
-             "General tolerances per ISO 2768-m unless specified.",
+             f"General tolerances per {general} unless specified.",
              "Views use third-angle projection."]
     if holes:
         notes.append("Hole coordinates originate at each view’s lower left.")
@@ -670,6 +702,10 @@ def draw_part(part, shape, title, reqs, page, pages, color="#4f7fe0", features=N
         notes.append("Repeated hole IDs denote coaxial steps.")
     if s.overflow:
         notes.append("Additional features on the following sheet.")
+    if len(tol_rows) > tol_count:
+        notes.append(f"{len(tol_rows) - tol_count} more tolerances in tolerances.json.")
+    if any(e["kind"] == "fit" for e in tols):
+        notes.append("Fits per ISO 286; limits in the tolerance table.")
     if "FDM" in str(part.get("process")).upper():
         notes.append("Verify printed hole sizes before fitting.")
     for i, note in enumerate(notes, 1):
@@ -693,6 +729,8 @@ def draw_part(part, shape, title, reqs, page, pages, color="#4f7fe0", features=N
     s.rect(x0, y0, TITLE_W, TITLE_H, THICK)
     s.text(234, 48.5, title, 1.0, color=SECONDARY, width=126)
     s.text(234, 41, part.get("label") or part["name"], 1.85, weight="bold", width=126)
+    if ident:
+        s.text(362, 48.5, f"{ident.get('number', '')}   REV {ident.get('rev', '—')}", 0.95, ha="right", weight="bold")
     s.line([(365, 38), (365, 54)])
     s.text(387.5, 46, "Panda Build", 1.55, weight="bold", ha="center", va="center")
 
@@ -710,7 +748,7 @@ def draw_part(part, shape, title, reqs, page, pages, color="#4f7fe0", features=N
                 (39, "PROCESS", part.get("process") or "—"),
                 (30, "MASS", f"{part['mass_g']} g" if part.get("mass_g") else "—"),
                 (55, "SIZE (W × D × H)", f"{fmt(W)} × {fmt(D)} × {fmt(H)} mm")])
-    fields(10, [(35, "DATE", datetime.date.today().isoformat()), (35, "TOLERANCE", "ISO 2768-m"),
+    fields(10, [(35, "DATE", datetime.date.today().isoformat()), (35, "TOLERANCE", general),
                 (33, "PROJECTION", "Third angle"), (29, "SCALE", scale_text(scale)),
                 (20, "SIZE", "A3"), (28, "SHEET", f"{page} / {pages}")])
 
@@ -838,6 +876,7 @@ def main(argv=None):
     ap.add_argument("--parts", default="")
     ap.add_argument("--colors", default="#4f7fe0", help="Comma-separated project shades in manifest order")
     ap.add_argument("--png", action="store_true")
+    ap.add_argument("--revisions", default="{}", help="JSON: part name -> {number, rev}")
     args = ap.parse_args(argv)
     try:
         with open(os.path.join(OUT, "manifest.json"), encoding="utf-8") as f:
@@ -849,6 +888,17 @@ def main(argv=None):
             reqs = json.load(f)
     except Exception:
         reqs = []
+    try:
+        with open(os.path.join(OUT, "tolerances.json"), encoding="utf-8") as f:
+            tolerances = json.load(f)
+    except Exception:
+        tolerances = {}
+    general = tolerances.get("general") or "ISO 2768-m"
+    try:
+        idents = json.loads(args.revisions)
+    except ValueError:
+        idents = {}
+    tols_of = lambda name: [e for e in tolerances.get("features", []) if e.get("part") == name]
     wanted = [p for p in args.parts.split(",") if p]
     parts = [p for p in manifest if not p.get("reference") and (not wanted or p["name"] in wanted)]
     if not parts:
@@ -861,7 +911,7 @@ def main(argv=None):
     colors = [palette[p["name"]] for p in parts]
     shapes = [import_step(os.path.join(OUT, "step", f"{part['name']}.step")) for part in parts]
     covers = math.ceil(len(parts) / ASSEMBLY_LIMIT) if len(parts) > 1 else 0
-    features = [feature_data(shape) for shape in shapes]
+    features = [feature_data(shape, min(len(tols_of(p["name"])), TOL_ROWS)) for p, shape in zip(parts, shapes)]
     pages = len(parts) + covers + sum(data[-1] for data in features)
     with PdfPages(os.path.join(folder, "drawings.pdf")) as book:
         for page in range(1, covers + 1):
@@ -873,7 +923,7 @@ def main(argv=None):
         page = covers
         for part, shape, color, data in zip(parts, shapes, colors, features):
             page += 1
-            sheet, views, scale = draw_part(part, shape, title, reqs, page, pages, color, data)
+            sheet, views, scale = draw_part(part, shape, title, reqs, page, pages, color, data, tols_of(part["name"]), general, idents.get(part["name"]))
             overflow = sheet.overflow
             with PdfPages(os.path.join(folder, f"{part['name']}.pdf")) as single:
                 for index in range(data[-1] + 1):

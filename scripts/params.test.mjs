@@ -4,10 +4,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as THREE from "three";
-import { applyEdits, formatValue, parseBuild } from "../src/main/params.js";
+import { applyEdits, formatValue, parseBuild, narrowRanges, sweepBasis } from "../src/main/params.js";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { measureBetween } from "../src/renderer/lib/measure.js";
 import { replyMismatches, planDeviation } from "../src/main/checks.js";
 import { bomOf, bomCsv } from "../src/main/bom.js";
-import { jointPoses, explodePoses, clashAt } from "../src/renderer/lib/assembly.js";
+import { updateRevisions, identities, revLetter, prefixOf } from "../src/main/revisions.js";
+import { jointPoses, explodePoses, clashAt, drivenValues } from "../src/renderer/lib/assembly.js";
 
 const SOURCE = `# == Plate ==
 PLATE_T = 4.0  # [mm] Plate thickness (2..8)
@@ -77,8 +81,19 @@ test("bill of materials merges hardware and writes CSV", () => {
     assert.deepEqual(bom.printed.map((p) => p.name), ["lid"]);
     assert.equal(bom.hardware[0].qty, 4);
     const csv = bomCsv(bom).split("\n");
-    assert.equal(csv[1], "Printed,Lid,1,50 x 40 x 3 mm,4.2,,");
-    assert.equal(csv[3], 'Hardware,"Magnet, note",1,,,,');
+    assert.equal(csv[1], "Printed,,,,Lid,1,50 x 40 x 3 mm,4.2,,");
+    assert.equal(csv[3], 'Hardware,,,,"Magnet, note",1,,,,');
+    fs.rmSync(dir, { recursive: true });
+});
+
+test("copies of a part count toward it and groups stay together", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bom-"));
+    fs.mkdirSync(path.join(dir, "out"));
+    fs.writeFileSync(path.join(dir, "out/manifest.json"), JSON.stringify([
+        { name: "foot_0", group: "Feet" }, { name: "plate", group: "Frame" }, { name: "foot_1", group: "Feet", instance_of: "foot_0" }, { name: "foot_2", group: "Feet", instance_of: "foot_0" }, { name: "peg", group: "Feet" },
+    ]));
+    const bom = bomOf(dir);
+    assert.deepEqual(bom.printed.map((p) => [p.name, p.qty]), [["foot_0", 3], ["peg", 1], ["plate", 1]]);
     fs.rmSync(dir, { recursive: true });
 });
 
@@ -101,4 +116,78 @@ test("joint chains pose children with their parents", () => {
     const stack = explodePoses([{ name: "base", box: new THREE.Box3(new THREE.Vector3(-5, -5, 0), new THREE.Vector3(5, 5, 10)) }, { name: "lid", box: new THREE.Box3(new THREE.Vector3(-5, -5, 10), new THREE.Vector3(5, 5, 12)) }], 1);
     assert.equal(stack.has("base"), false);
     assert.ok(new THREE.Vector3().applyMatrix4(stack.get("lid")).z > 0);
+});
+
+test("revisions move on when a part's geometry changes and come back with it", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rev-"));
+    fs.mkdirSync(path.join(dir, "out"));
+    const write = (w) => fs.writeFileSync(path.join(dir, "out/manifest.json"), JSON.stringify([{ name: "base", size: [w, 40, 10], volume_cm3: w / 10 }, { name: "pin", size: [8, 8, 30], volume_cm3: 1.5 }, { name: "pin_2", size: [8, 8, 30], volume_cm3: 1.5, instance_of: "pin" }, { name: "wall", reference: true }]));
+    write(60);
+    updateRevisions(dir, "Pin Block", "1");
+    assert.deepEqual(identities(dir), { base: { number: "PB-001", rev: "A" }, pin: { number: "PB-002", rev: "A" }, pin_2: { number: "PB-002", rev: "A" } });
+    write(70);
+    updateRevisions(dir, "Pin Block", "2");
+    assert.equal(identities(dir).base.rev, "B");
+    assert.equal(identities(dir).pin.rev, "A");
+    write(60);
+    updateRevisions(dir, "Pin Block", "3");
+    assert.equal(identities(dir).base.rev, "A");
+    write(80);
+    updateRevisions(dir, "Pin Block", "4");
+    assert.equal(identities(dir).base.rev, "C");
+    assert.equal(revLetter(7), "H");
+    assert.equal(revLetter(8), "J");
+    assert.equal(revLetter(24), "AA");
+    assert.equal(prefixOf("Two-Compartment Hinged Pill Box"), "TCHP");
+    fs.rmSync(dir, { recursive: true });
+});
+
+test("narrowing a range rounds inward and keeps the rest of the comment", () => {
+    const text = "WALL = 2.4  # [mm] Wall thickness (1.2..4) design\nKN = 3  # [count] Knuckles (2..7)\n";
+    const info = { params: [{ name: "WALL", line: 1, end_col: 11 }, { name: "KN", line: 2, end_col: 6, integer: true }] };
+    const r = narrowRanges(text, info, [{ name: "WALL", lo: 1.6, hi: 2.625 }, { name: "KN", lo: 2.4, hi: 5.6 }]);
+    assert.deepEqual(r.changed, ["WALL", "KN"]);
+    assert.equal(r.text, "WALL = 2.4  # [mm] Wall thickness (1.6..2.62) design\nKN = 3  # [count] Knuckles (3..5)\n");
+});
+
+test("the sweep basis hashes the same files the same way as the Python side", () => {
+    const python = fileURLToPath(new URL("../runtime/py/bin/python", import.meta.url));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "basis-"));
+    fs.mkdirSync(path.join(dir, "parts", "sub"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "parts", "__pycache__"));
+    fs.writeFileSync(path.join(dir, "params.py"), "A = 1  # [mm] A (0..2)\n");
+    fs.writeFileSync(path.join(dir, "model.py"), "import panda\n");
+    fs.writeFileSync(path.join(dir, "parts", "box.py"), "def build(): pass\n");
+    fs.writeFileSync(path.join(dir, "parts", "sub", "x.py"), "X = 1\n");
+    fs.writeFileSync(path.join(dir, "parts", "__pycache__", "box.py"), "ignored\n");
+    const before = sweepBasis(dir);
+    if (fs.existsSync(python)) {
+        const lib = fileURLToPath(new URL("../runtime/lib", import.meta.url));
+        const py = execFileSync(python, ["-c", "import sweep; print(sweep.basis())"], { cwd: dir, env: { ...process.env, PYTHONPATH: lib } }).toString().trim().split("\n").pop();
+        assert.equal(py, before);
+    }
+    fs.writeFileSync(path.join(dir, "parts", "box.py"), "def build(): return 1\n");
+    assert.notEqual(sweepBasis(dir), before);
+    fs.rmSync(dir, { recursive: true });
+});
+
+test("two clicked points give distance, parts and the gap between parallel faces", () => {
+    const m = measureBetween({ point: [0, 0, 0], normal: [0, 0, 1] }, { point: [3, 4, 10], normal: [0, 0, -1] });
+    assert.equal(+m.distance.toFixed(4), +Math.hypot(3, 4, 10).toFixed(4));
+    assert.deepEqual([m.dx, m.dy, m.dz], [3, 4, 10]);
+    assert.equal(m.gap, 10);
+    assert.equal(m.angle, null);
+    const a = measureBetween({ point: [0, 0, 0], normal: [1, 0, 0] }, { point: [5, 0, 0], normal: [0, 1, 0] });
+    assert.equal(+a.angle.toFixed(3), 90);
+});
+
+test("a follower joint moves by its ratio of the leader's move", () => {
+    const joints = [
+        { name: "a", parent: "frame", child: "ga", kind: "revolute", origin: [0, 0, 0], axis: [0, 0, 1], range: [0, 360], rest: 0 },
+        { name: "b", parent: "frame", child: "gb", kind: "revolute", origin: [30, 0, 0], axis: [0, 0, 1], range: [-720, 720], rest: 10, follows: "a", ratio: -2 },
+    ];
+    assert.deepEqual(drivenValues(joints, { a: 45, b: 999 }), { a: 45, b: 10 - 90 });
+    const q = new THREE.Vector3(40, 0, 0).applyMatrix4(jointPoses(joints, { a: 45 }).get("gb"));
+    // gb turns -90 degrees about (30, 0): (40, 0) goes to (30, -10).
+    assert.deepEqual(q.toArray().map((v) => +v.toFixed(6) + 0), [30, -10, 0]);
 });

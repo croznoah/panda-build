@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld("panda", {
     params: {
         read: (id) => ipcRenderer.invoke("params:read", id),
         set: (id, edits) => ipcRenderer.invoke("params:set", id, edits),
+        narrow: (id) => ipcRenderer.invoke("params:narrow", id),
+        probe: (id, request) => ipcRenderer.invoke("params:probe", id, request),
     },
     simulation: (id, request) => ipcRenderer.invoke("simulation:request", id, request),
     pick: (id, request) => ipcRenderer.invoke("pick:query", id, request),
@@ -78,6 +80,7 @@ contextBridge.exposeInMainWorld("panda", {
         simulation: on("simulation:changed"),
         files: on("files:changed"),
         progress: on("progress:changed"),
+        sweep: on("params:sweep"),
         terminal: on("terminal:data"),
         browser: on("browser:state"),
         render: on("render:request"),

@@ -1,6 +1,7 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Box, History, ScanEye, SlidersHorizontal, Move3d } from "@lucide/svelte";
+    import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Box, History, ScanEye, SlidersHorizontal, Move3d, Ruler, Scissors, FlipVertical2, Grab, ChevronRight } from "@lucide/svelte";
+    import { measureBetween, mm } from "./measure.js";
     import ParamsPanel from "./ParamsPanel.svelte";
     import AssemblyControls from "./AssemblyControls.svelte";
     import { jointPoses, explodePoses, combinePoses } from "./assembly.js";
@@ -139,7 +140,7 @@
             .filter((p) => !p.reference)
             .map((p) => ({ ...p, name: "ghost:" + p.name, ghost: true, color: ghostColor(untrack(() => theme)) }));
         if (mine !== seq) {
-            for (const p of nextGhosts) p.geometry.dispose();
+            for (const p of nextGhosts) (p.geometry.dispose(), p.edges?.dispose());
             return;
         }
         const oldGhosts = ghosts;
@@ -158,7 +159,7 @@
         viewer.show([...parts, ...ghosts], { hidden, edges, from });
         if (!previewing) ui.shown = { projectId, parts: parts.length };
         // The outgoing meshes stay on screen while they animate away.
-        setTimeout(() => [...old, ...oldGhosts].forEach((p) => p.geometry?.dispose?.()), from ? 900 : 0);
+        setTimeout(() => [...old, ...oldGhosts].forEach((p) => (p.geometry?.dispose?.(), p.edges?.dispose?.())), from ? 900 : 0);
         loading = false;
         loaded = true;
     }
@@ -216,11 +217,37 @@
     });
 
     function toggle(name) {
+        toggleAll([name]);
+    }
+    // Hide every one of names if any shows, else show them all.
+    function toggleAll(names) {
         const next = new Set(hidden);
-        next.has(name) ? next.delete(name) : next.add(name);
+        const hide = names.some((n) => !next.has(n));
+        for (const n of names) hide ? next.add(n) : next.delete(n);
         hidden = next;
         viewer.setHidden(hidden);
     }
+
+    // The parts list: copies of a part fold into its row, and named groups
+    // (panda.export(group=)) into sections that open and close.
+    let shutGroups = $state(new Set());
+    const partRows = $derived.by(() => {
+        const names = new Set(parts.map((p) => p.name));
+        return parts
+            .filter((p) => !p.info?.instance_of || !names.has(p.info.instance_of))
+            .map((p) => ({ p, names: [p.name, ...parts.filter((q) => q.info?.instance_of === p.name).map((q) => q.name)] }));
+    });
+    const partSections = $derived.by(() => {
+        const out = [];
+        for (const row of partRows) {
+            const g = row.p.info?.group || "";
+            let sec = out.find((x) => x.name === g);
+            if (!sec) out.push((sec = { name: g, rows: [] }));
+            sec.rows.push(row);
+        }
+        return out;
+    });
+    const grouped = $derived(partSections.some((x) => x.name));
 
     // ---- parameters panel and motion ----------------------------------
     let paramsOpen = $state(localStorage.getItem("paramsOpen") === "1");
@@ -289,6 +316,212 @@
         return () => removeEventListener("keydown", key);
     });
 
+    // ---- measure and section ---------------------------------------------
+    let measuring = $state(false);
+    let marks = $state([]); // up to two measured points
+    let markSeq = 0;
+    let labelEl = $state();
+    let section = $state(null); // { axis, at, flip } while cutting
+    let sectionOpen = $state(false);
+    let sectionSpan = $state({ min: 0, max: 100 });
+    $effect(() => {
+        if (ui.picking) {
+            measuring = false;
+            pushing = false;
+        }
+    });
+
+    // ---- push/pull: drag a face to change the parameter that drives it --------
+    let pushing = $state(false);
+    let drag = $state(null); // { part, candidates, pick, mm, status, message, param }
+    let paramInfo = null; // params:read for this model version
+    let probeCache = new Map();
+    const canPush = $derived(canParams && layout === "assembled" && !locked);
+    $effect(() => {
+        if (!canPush) pushing = false;
+    });
+    $effect(() => {
+        if (pushing) measuring = false;
+    });
+    $effect(() => {
+        if (measuring) pushing = false;
+    });
+    $effect(() => {
+        version;
+        projectId;
+        paramInfo = null;
+        probeCache = new Map();
+    });
+    $effect(() => {
+        viewer?.setDragging(pushing && active, { grab: onGrab, move: (v, m) => drag && (drag = { ...drag, mm: v, fine: m.shift }), release: onRelease });
+        if (!pushing) drag = null;
+    });
+    const fmtV = (p, v) => (p.integer ? String(Math.round(v)) : String(+Number(v).toFixed(Math.abs(v) >= 100 ? 1 : 2)));
+    // The value the drag asks for: the face moves rate mm per unit of the parameter.
+    function target(d) {
+        const c = d?.candidates?.[d.pick];
+        const p = c && paramInfo?.params.find((q) => q.name === c.name);
+        if (!p) return null;
+        let v = p.value + d.mm / c.rate;
+        if (p.min != null) v = Math.max(p.min, v);
+        if (p.max != null) v = Math.min(p.max, v);
+        // Round to a friendly step unless Shift is held: 0.5 mm on larger sizes, 0.1 below 10.
+        const grid = p.integer ? 1 : d.fine ? 0.01 : p.unit === "mm" || !p.unit ? (Math.abs(p.value) >= 10 ? 0.5 : 0.1) : 1;
+        v = Math.round(v / grid) * grid;
+        v = p.integer ? Math.round(v) : Math.round(v * 100) / 100;
+        const limit = paramInfo.sweep?.params?.[p.name]?.safe;
+        const risky = limit && (v < limit[0] - 1e-9 || v > limit[1] + 1e-9);
+        return { p, value: v, risky };
+    }
+    async function onGrab(hit) {
+        if (!parts.some((q) => q.name === hit.part && !q.reference)) {
+            drag = { status: "none", message: "That is reference geometry; it has no parameters", mm: 0 };
+            return;
+        }
+        const source = parts.find((q) => q.name === hit.part)?.info?.source || null;
+        drag = { part: hit.part, candidates: null, pick: 0, mm: 0, status: "probing", message: "Finding the dimension that drives this face…" };
+        const key = `${hit.part}|${hit.local.map((v) => v.toFixed(1))}|${hit.normal.map((v) => v.toFixed(2))}`;
+        const mine = drag;
+        if (!paramInfo) paramInfo = await window.panda.params.read(projectId);
+        let r = probeCache.get(key);
+        if (!r) {
+            r = await window.panda.params.probe(projectId, { part: hit.part, source, point: hit.local, normal: hit.normal });
+            if (!r?.error) probeCache.set(key, r);
+        }
+        if (drag !== mine && drag?.part !== hit.part) return;
+        const candidates = (r?.candidates || []).filter((c) => paramInfo?.params?.some((p) => p.name === c.name));
+        if (r?.error || !candidates.length) {
+            drag = { ...drag, status: "none", message: r?.error ? `Couldn’t probe this face: ${r.error}` : "No parameter moves this face. Ask Panda to add one." };
+            return;
+        }
+        drag = { ...drag, candidates, status: drag.released ? "commit" : "ready" };
+        if (drag.released) commitDrag();
+    }
+    function onRelease(v) {
+        if (!drag) return;
+        drag = { ...drag, mm: v, released: true };
+        if (drag.status === "ready") commitDrag();
+    }
+    async function commitDrag() {
+        const t = target(drag);
+        if (!t || Math.abs(t.value - t.p.value) < (t.p.integer ? 0.5 : 0.005)) {
+            drag = null;
+            viewer?.setDragArrow(null);
+            return;
+        }
+        drag = { ...drag, status: "rebuilding", message: `${t.p.label} ${fmtV(t.p, t.p.value)} → ${fmtV(t.p, t.value)}${t.p.unit ? " " + t.p.unit : ""}` };
+        const r = await window.panda.params.set(projectId, [{ name: t.p.name, value: t.value }]);
+        viewer?.setDragArrow(null);
+        if (!drag) return;
+        const bad = r?.requirements?.filter((q) => !q.passed) || [];
+        drag = {
+            ...drag,
+            status: r?.ok ? (bad.length ? "warn" : "done") : "error",
+            message: r?.ok ? `${drag.message} · ${bad.length ? `${bad.length} check${bad.length === 1 ? "" : "s"} fail: ${bad[0].text}` : "rebuilt, checks pass"}` : `Didn’t build: ${r?.error || "unknown error"}`,
+        };
+        paramInfo = null;
+        probeCache = new Map();
+    }
+    $effect(() => {
+        if (!pushing || !active) return;
+        const key = (e) => {
+            if (e.key === "Tab" && drag?.candidates?.length > 1 && drag.status === "ready") {
+                e.preventDefault();
+                drag = { ...drag, pick: (drag.pick + 1) % drag.candidates.length };
+            } else if (e.key === "Escape") {
+                e.stopImmediatePropagation();
+                if (drag) {
+                    drag = null;
+                    viewer?.setDragArrow(null);
+                } else pushing = false;
+            }
+        };
+        addEventListener("keydown", key, true);
+        return () => removeEventListener("keydown", key, true);
+    });
+    const dragTarget = $derived(drag?.status === "ready" ? target(drag) : null);
+    $effect(() => {
+        viewer?.setMeasuring(measuring && active, onMeasure);
+        if (!measuring) marks = [];
+    });
+    $effect(() => {
+        viewer?.setMeasureMarks(marks.map((m) => m.point));
+    });
+    $effect(() => {
+        projectId;
+        layout;
+        untrack(() => {
+            marks = [];
+            section = null;
+            sectionOpen = false;
+        });
+    });
+    $effect(() => {
+        viewer?.setSection(section ? { ...section } : null);
+    });
+    const measured = $derived(marks.length === 2 ? measureBetween(marks[0], marks[1]) : null);
+    // Keep the distance label on the middle of the line as the view moves.
+    $effect(() => {
+        if (!viewer) return;
+        viewer.onFrame = () => {
+            if (!labelEl || marks.length < 2) return;
+            const mid = [0, 1, 2].map((i) => (marks[0].point[i] + marks[1].point[i]) / 2);
+            const s = viewer.toScreen(mid);
+            labelEl.style.visibility = s ? "visible" : "hidden";
+            if (s) labelEl.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -140%)`;
+        };
+        return () => viewer && (viewer.onFrame = null);
+    });
+    async function onMeasure(hit) {
+        if (!hit) return;
+        const mark = { ...hit, feature: null, id: ++markSeq };
+        marks = marks.length >= 2 ? [mark] : [...marks, mark];
+        // Name the feature under the click from the exact B-rep (the assembled working files only).
+        if (layout === "assembled" && canPick && parts.some((p) => p.name === hit.part && !p.reference)) {
+            const r = await window.panda.pick(projectId, { part: hit.part, point: hit.local, tol: hit.tol });
+            const i = marks.findIndex((m) => m.id === mark.id);
+            if (i >= 0 && r?.label) marks[i] = { ...marks[i], feature: r.label };
+        }
+    }
+    function openSection() {
+        if (section) {
+            section = null;
+            sectionOpen = false;
+            return;
+        }
+        setAxis("z");
+        sectionOpen = true;
+    }
+    function setAxis(axis) {
+        const box = viewer?.contentBox();
+        if (!box || box.isEmpty()) return;
+        const k = { x: "x", y: "y", z: "z" }[axis];
+        sectionSpan = { min: +box.min[k].toFixed(2), max: +box.max[k].toFixed(2) };
+        section = { axis, at: +((box.min[k] + box.max[k]) / 2).toFixed(2), flip: section?.flip || false };
+    }
+    $effect(() => {
+        if (!active) return;
+        const key = (e) => {
+            if (e.ctrlKey || e.metaKey || e.altKey || ui.menu || ui.lightbox || ui.settings || ui.picking) return;
+            if (e.target.closest?.("input, textarea, [contenteditable=true], select")) return;
+            if (e.key.toLowerCase() === "d" && canPush && parts.length) {
+                e.preventDefault();
+                pushing = !pushing;
+            } else if (e.key.toLowerCase() === "m" && parts.length) {
+                e.preventDefault();
+                measuring = !measuring;
+            } else if (e.key === "Escape" && measuring) {
+                e.stopImmediatePropagation();
+                if (marks.length) marks = [];
+                else measuring = false;
+            }
+        };
+        addEventListener("keydown", key, true);
+        return () => removeEventListener("keydown", key, true);
+    });
+    const markText = (m) => [m.feature ? m.feature[0].toUpperCase() + m.feature.slice(1) : "Point", m.wall != null ? `wall ${mm(m.wall)} mm` : null].filter(Boolean).join(" · ");
+    const at = (m) => m.point.map((v) => v.toFixed(1)).join(", ");
+
     // Selecting takes over the view: the layout switch and parts list step aside.
     const selecting = $derived(ui.picking && canPick);
     const pickState = $derived(pickBusy ? "busy" : pickNote ? "note" : "idle");
@@ -334,6 +567,11 @@
             {:else}<span></span>{/if}
             {#if parts.length}
                 <div class="tools float" class:away={selecting} inert={selecting}>
+                    <button class="tool" class:on={measuring} onclick={() => (measuring = !measuring)} aria-pressed={measuring} title="Measure (M)"><Ruler size={15} /></button>
+                    {#if canPush}
+                        <button class="tool" class:on={pushing} onclick={() => (pushing = !pushing)} aria-pressed={pushing} title="Push/pull faces to change dimensions (D)"><Grab size={15} /></button>
+                    {/if}
+                    <button class="tool" class:on={!!section} onclick={openSection} aria-pressed={!!section} title={section ? "Remove section" : "Section view"}><Scissors size={15} /></button>
                     {#if canMove}
                         <button class="tool" class:on={motionOpen} onclick={() => (motionOpen = !motionOpen)} aria-pressed={motionOpen} title={joints.length ? "Move joints and explode" : "Exploded view"}>
                             <Move3d size={15} />{#if joints.length}<span class="badge">{joints.length}</span>{/if}
@@ -346,6 +584,60 @@
             {/if}
             <span class="grow"></span>
             <ViewCube {viewer} />
+        </div>
+    {/if}
+
+    {#if section && sectionOpen && !selecting}
+        <div class="section-card" class:lower={measuring || pushing} transition:fly={{ y: -8, duration: ms(200), easing: cubicOut }}>
+            <Segmented size="sm" value={section.axis} onchange={(v) => setAxis(v)} options={[{ id: "x", label: "X" }, { id: "y", label: "Y" }, { id: "z", label: "Z" }]} />
+            <input type="range" min={sectionSpan.min} max={sectionSpan.max} step={Math.max(0.05, (sectionSpan.max - sectionSpan.min) / 400)} value={section.at} oninput={(e) => (section = { ...section, at: Number(e.currentTarget.value) })} aria-label="Section position" />
+            <span class="section-at">{section.axis.toUpperCase()} {mm(section.at)}</span>
+            <button class="tool" onclick={() => (section = { ...section, flip: !section.flip })} title="Keep the other side" aria-label="Flip section"><FlipVertical2 size={14} /></button>
+            <button class="tool" onclick={() => ((section = null), (sectionOpen = false))} title="Remove section" aria-label="Remove section"><X size={14} /></button>
+        </div>
+    {/if}
+
+    {#if measuring && !selecting}
+        <div class="measure-wrap" transition:fly={{ y: -10, duration: ms(240), easing: cubicOut }}>
+            <div class="measure-bar" role="status" aria-live="polite">
+                <Ruler size={14} />
+                {#if !marks.length}
+                    <span>Click a point on the model. A second click measures between them.</span>
+                {:else if marks.length === 1}
+                    <span><b>{markText(marks[0])}</b> <span class="muted">at {at(marks[0])}</span></span>
+                    <span class="muted">· click a second point</span>
+                {:else if measured}
+                    <span><strong>{mm(measured.distance)} mm</strong></span>
+                    <span class="muted">X {mm(measured.dx)} · Y {mm(measured.dy)} · Z {mm(measured.dz)}</span>
+                    {#if measured.gap != null}<span>· faces {mm(measured.gap)} mm apart</span>{:else if measured.angle != null}<span>· faces at {measured.angle.toFixed(1)}°</span>{/if}
+                {/if}
+                {#if marks.length === 2 && (marks[0].feature || marks[1].feature)}
+                    <span class="muted feat">{markText(marks[0])} → {markText(marks[1])}</span>
+                {/if}
+                <button class="done" onclick={() => (measuring = false)} title="Stop measuring (Esc)">Done</button>
+            </div>
+        </div>
+        {#if marks.length === 2 && measured}
+            <span class="measure-label" bind:this={labelEl}>{mm(measured.distance)} mm</span>
+        {/if}
+    {/if}
+
+    {#if pushing && !selecting}
+        <div class="measure-wrap" transition:fly={{ y: -10, duration: ms(240), easing: cubicOut }}>
+            <div class="measure-bar" class:warn={drag?.status === "error" || drag?.status === "warn" || dragTarget?.risky} role="status" aria-live="polite">
+                {#if drag?.status === "probing" || drag?.status === "rebuilding"}<LoaderCircle size={14} class="spin" />{:else}<Grab size={14} />{/if}
+                {#if !drag}
+                    <span>Drag a face to push or pull it. Panda finds the dimension that drives it.</span>
+                {:else if drag.status === "ready" && dragTarget}
+                    <span><strong>{dragTarget.p.label} {fmtV(dragTarget.p, dragTarget.p.value)} → {fmtV(dragTarget.p, dragTarget.value)}{dragTarget.p.unit ? " " + dragTarget.p.unit : ""}</strong></span>
+                    <span class="muted">face {drag.mm >= 0 ? "+" : ""}{mm(drag.mm)} mm{drag.fine ? "" : " · Shift for fine steps"}</span>
+                    {#if dragTarget.risky}<span>· outside the range that builds</span>{/if}
+                    {#if drag.candidates.length > 1}<span class="muted">· Tab: {drag.candidates.map((c, i) => (i === drag.pick ? "" : paramInfo?.params.find((p) => p.name === c.name)?.label)).filter(Boolean).join(", ")}</span>{/if}
+                {:else}
+                    <span>{drag.message}</span>
+                {/if}
+                <button class="done" onclick={() => (pushing = false)} title="Stop (Esc)">Done</button>
+            </div>
         </div>
     {/if}
 
@@ -446,15 +738,32 @@
             {#if parts.some((p) => p.overflow)}
                 <div class="overflow" role="status">Layout exceeds the build volume</div>
             {/if}
-            {#each parts as p (p.name)}
-                <button class="part" class:off={hidden.has(p.name)} onclick={() => toggle(p.name)} aria-pressed={!hidden.has(p.name)} title={hidden.has(p.name) ? "Show part" : "Hide part"}>
-                    <img class="preview" src={p.preview} alt="" draggable="false" />
-                    <span class="ptext">
-                        <span class="pname" title={p.name}>{partLabel(p)}{#if p.reference}<span class="reftag">reference</span>{/if}</span>
-                        <span class="dims">{p.info.size.map(fmt).join(" × ")} mm</span>
-                    </span>
-                    {#if hidden.has(p.name)}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
-                </button>
+            {#each partSections as sec (sec.name)}
+                {@const all = sec.rows.flatMap((r) => r.names)}
+                {@const shut = grouped && sec.name && shutGroups.has(sec.name)}
+                {#if grouped && sec.name}
+                    <div class="pgroup" class:off={all.every((n) => hidden.has(n))}>
+                        <button class="pgroup-name" onclick={() => (shutGroups = shutGroups.has(sec.name) ? new Set([...shutGroups].filter((g) => g !== sec.name)) : new Set([...shutGroups, sec.name]))} aria-expanded={!shut}>
+                            <span class="chev" class:open={!shut}><ChevronRight size={12} /></span>{sec.name}<span class="pcount">{all.length}</span>
+                        </button>
+                        <button class="pgroup-eye" onclick={() => toggleAll(all)} onpointerenter={() => viewer?.setFocus(new Set(all))} onpointerleave={() => viewer?.setFocus(null)} title={all.every((n) => hidden.has(n)) ? "Show group" : "Hide group"} aria-label={`Show or hide ${sec.name}`}>
+                            {#if all.every((n) => hidden.has(n))}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
+                        </button>
+                    </div>
+                {/if}
+                {#if !shut}
+                    {#each sec.rows as { p, names } (p.name)}
+                        {@const off = names.every((n) => hidden.has(n))}
+                        <button class="part" class:nested={grouped && sec.name} class:off onclick={() => toggleAll(names)} aria-pressed={!off} title={off ? "Show part" : "Hide part"}>
+                            <img class="preview" src={p.preview} alt="" draggable="false" />
+                            <span class="ptext">
+                                <span class="pname" title={names.join(", ")}>{names.length > 1 ? partLabel(p).replace(/[\s_-]*\d+$/, "") : partLabel(p)}{#if names.length > 1}<span class="reftag">×{names.length}</span>{/if}{#if p.reference}<span class="reftag">reference</span>{/if}</span>
+                                <span class="dims">{p.info.size.map(fmt).join(" × ")} mm</span>
+                            </span>
+                            {#if off}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
+                        </button>
+                    {/each}
+                {/if}
             {/each}
             {#each planned as p (p.name)}
                 <div class="part planned" title="Planned: Panda has not built this part yet">
@@ -528,6 +837,97 @@
     }
     .grow {
         flex: 1;
+    }
+    .section-card {
+        position: absolute;
+        top: 62px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 6px 5px 8px;
+        border-radius: 14px;
+        background: var(--raised);
+        backdrop-filter: blur(14px);
+        border: 1px solid var(--line);
+        box-shadow: var(--shadow);
+        z-index: 3;
+    }
+    .section-card.lower {
+        top: 116px;
+    }
+    .section-card input[type="range"] {
+        width: 180px;
+        accent-color: var(--accent);
+    }
+    .section-at {
+        min-width: 64px;
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--muted);
+    }
+    .measure-wrap {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 62px;
+        display: flex;
+        justify-content: center;
+        pointer-events: none;
+        z-index: 4;
+    }
+    .measure-bar {
+        pointer-events: auto;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        max-width: min(760px, calc(100% - 40px));
+        min-height: 40px;
+        padding: 6px 6px 6px 14px;
+        border-radius: 14px;
+        background: var(--raised);
+        backdrop-filter: blur(14px);
+        border: 1px solid var(--line);
+        box-shadow: var(--shadow);
+        font-size: 12.5px;
+        color: var(--text);
+    }
+    .measure-bar.warn {
+        color: var(--warn);
+    }
+    .measure-bar strong {
+        font-family: var(--mono);
+        font-weight: 650;
+    }
+    .measure-bar b {
+        font-weight: 600;
+    }
+    .measure-bar .muted {
+        color: var(--muted);
+    }
+    .measure-bar .feat {
+        flex-basis: 100%;
+        font-size: 11.5px;
+    }
+    .measure-bar .done {
+        margin-left: auto;
+    }
+    .measure-label {
+        position: absolute;
+        left: 0;
+        top: 0;
+        padding: 2px 7px;
+        border-radius: 7px;
+        background: #e8823a;
+        color: #fff;
+        font-family: var(--mono);
+        font-size: 11.5px;
+        font-weight: 650;
+        pointer-events: none;
+        z-index: 3;
+        white-space: nowrap;
     }
     .tools {
         display: flex;
@@ -773,6 +1173,54 @@
     }
     .part.off {
         opacity: 0.45;
+    }
+    .part.nested {
+        padding-left: 14px;
+    }
+    .pgroup {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 0 12px 0 4px;
+        margin-top: 2px;
+        color: var(--muted);
+    }
+    .pgroup.off {
+        opacity: 0.5;
+    }
+    .pgroup-name {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-height: 28px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text);
+        text-align: left;
+    }
+    .pgroup .chev {
+        display: inline-grid;
+        transition: transform 0.18s var(--ease);
+    }
+    .pgroup .chev.open {
+        transform: rotate(90deg);
+    }
+    .pcount {
+        margin-left: 4px;
+        font-weight: 500;
+        color: var(--muted);
+    }
+    .pgroup-eye {
+        display: grid;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 8px;
+        color: var(--muted);
+    }
+    .pgroup-eye:hover {
+        background: var(--accent-bg);
     }
     .preview {
         width: 42px;

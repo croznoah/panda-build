@@ -60,8 +60,16 @@ import time
 import trimesh
 from build123d import Location, Shape, export_step, export_stl
 
-OUT = "out"
-CACHE = ".cache"
+# The app's range sweep and face-drag probes run model.py with other parameter
+# values into a scratch folder: PANDA_PARAMS (JSON overrides), PANDA_OUT, PANDA_CACHE
+# (the design's shared cache) and PANDA_SWEEP=1 (measure, write no mesh files).
+OUT = os.environ.get("PANDA_OUT") or "out"
+CACHE = os.environ.get("PANDA_CACHE") or ".cache"
+_SWEEP = os.environ.get("PANDA_SWEEP") == "1"
+try:
+    _overrides = json.loads(os.environ.get("PANDA_PARAMS") or "{}")
+except ValueError:
+    _overrides = {}
 _started = False
 _manifest = []
 _requirements = []
@@ -80,7 +88,8 @@ def _begin():
     shutil.rmtree(OUT, ignore_errors=True)
     for sub in ("", "print", "step"):
         os.makedirs(os.path.join(OUT, sub), exist_ok=True)
-    _prune_cache()
+    if not _SWEEP:
+        _prune_cache()
 
 
 # ---------------------------------------------------------------------------
@@ -214,12 +223,31 @@ def _params():
         return {}
     import importlib
 
+    if _overrides:
+        module = patched_params(_overrides)
+        return {k: v for k, v in vars(module).items() if _PARAM_NAME.match(k)}
     if "params" in sys.modules:
         module = importlib.reload(sys.modules["params"])
     else:
         sys.path.insert(0, os.getcwd()) if os.getcwd() not in sys.path else None
         module = importlib.import_module("params")
     return {k: v for k, v in vars(module).items() if _PARAM_NAME.match(k)}
+
+
+def patched_params(overrides, path="params.py"):
+    """params.py run with some plain values replaced (derived values follow), installed
+    as the params module so `from params import X` sees the new values."""
+    import types
+
+    from params_info import patch_source
+
+    with open(path, encoding="utf-8") as f:
+        source = patch_source(f.read(), overrides)
+    module = types.ModuleType("params")
+    module.__file__ = os.path.abspath(path)
+    exec(compile(source, module.__file__, "exec"), module.__dict__)
+    sys.modules["params"] = module
+    return module
 
 
 def _local_module(name):
@@ -365,6 +393,51 @@ def _build_worker(job):
         return name, None, f"{type(error).__name__}: {error}\n{traceback.format_exc(limit=6)}"
 
 
+def _forked_builds(jobs, limit):
+    """_build_worker for each job, each in its own forked process, limit at a time.
+    A process that dies (OpenCascade can segfault on hard geometry) gives that part
+    an error instead of hanging the build, as a crashed multiprocessing.Pool worker would."""
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("fork")
+
+    def child(job, result_file):
+        try:
+            out = _build_worker(job)
+        except BaseException as exc:  # noqa: BLE001
+            out = (job[0], None, f"{type(exc).__name__}: {exc}")
+        with open(result_file, "w") as f:
+            json.dump(out, f)
+        # The part's own [warning] lines go to the build log too.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
+
+    results, pending, running = {}, list(jobs), {}
+    while pending or running:
+        while pending and len(running) < limit:
+            job = pending.pop(0)
+            result_file = job[2] + f".{os.getpid()}.result"
+            proc = ctx.Process(target=child, args=(job, result_file))
+            proc.start()
+            running[proc] = (job, result_file)
+        time.sleep(0.02)
+        for proc in [p for p in running if not p.is_alive()]:
+            job, result_file = running.pop(proc)
+            proc.join()
+            try:
+                with open(result_file) as f:
+                    results[job[0]] = tuple(json.load(f))
+                os.remove(result_file)
+            except (OSError, ValueError):
+                code = proc.exitcode
+                why = f"signal {-code}" if code is not None and code < 0 else f"exit {code}"
+                results[job[0]] = (job[0], None, f"the build process crashed ({why}) inside OpenCascade, usually on a fillet, "
+                                   "shell or boolean of hard geometry. Build this part alone to find the step: "
+                                   f"python -c \"import sys; sys.path.insert(0, 'parts'); import {job[0]}; {job[0]}.build()\"")
+    return [results[job[0]] for job in jobs]
+
+
 def parts(*names, **overrides_by_name):
     """Several parts at once: {name: shape}. Uncached ones build in parallel.
     parts("arm", "base", arm={"length": 90}) passes overrides to one part's build()."""
@@ -381,11 +454,8 @@ def parts(*names, **overrides_by_name):
         else:
             jobs.append((name, over, path, key, used))
     if len(jobs) > 1 and (os.cpu_count() or 1) > 1:
-        import multiprocessing
-
         try:
-            with multiprocessing.get_context("fork").Pool(min(len(jobs), os.cpu_count())) as pool:
-                results = pool.map(_build_worker, [(n, o, p) for n, o, p, _k, _u in jobs])
+            results = _forked_builds([(n, o, p) for n, o, p, _k, _u in jobs], min(len(jobs), os.cpu_count()))
         except Exception as error:
             print(f"[parts] parallel build unavailable ({error}); building one at a time")
             results = [_build_worker((n, o, p)) for n, o, p, _k, _u in jobs]
@@ -448,8 +518,76 @@ def _relative_matrix(src, dst):
         return None
 
 
-def export(shape, name, print_pose=None, color=None, reference=False, label=None, material=None, process=None):
+def _same_as(shape, name):
+    """The earlier exported part this one is a copy of (same solid, moved), or None:
+    the same B-rep moved (shape.moved / Location * shape) or an identical rebuild,
+    judged by volume, area and sorted size."""
+    sig = _signature(shape)
+    for other, info in list(_instances.items()):
+        if other == name:
+            continue
+        try:
+            if info["wrapped"] is not None and shape.wrapped.IsPartner(info["wrapped"]):
+                return info["root"]
+        except Exception:
+            pass
+        a = info["sig"]
+        if a and sig and all(abs(x - y) <= 1e-4 * max(1.0, abs(x)) for x, y in zip(a, sig)) and _rigid_match(info["shape"], shape):
+            return info["root"]
+    return None
+
+
+def _rigid_match(a, b):
+    """True when a turn and a shift (no mirroring) puts a exactly onto b: the
+    principal axes are lined up each proper way and the leftover volume checked.
+    A mirrored (left/right) part is not a copy. Unsure cases answer False."""
+    try:
+        import itertools
+
+        import numpy as np
+        from build123d import CenterOf
+        from OCP.gp import gp_Trsf
+        from OCP.TopLoc import TopLoc_Location
+
+        ca, cb = a.center(CenterOf.MASS), b.center(CenterOf.MASS)
+        wa, va = np.linalg.eigh(np.array(a.matrix_of_inertia))
+        wb, vb = np.linalg.eigh(np.array(b.matrix_of_inertia))
+        if np.any(np.abs(wa - wb) > 1e-3 * max(1.0, float(np.max(np.abs(wa))))):
+            return False
+        tol = 1e-4 * max(1.0, a.volume)
+        # A plain shift first: the usual copy, and the one symmetric parts' axes can't pin down.
+        turns = [np.eye(3)] + [(vb * np.array(signs)) @ va.T for signs in itertools.product((1, -1), repeat=3)]
+        for r in turns:
+            if np.linalg.det(r) < 0:  # that one mirrors
+                continue
+            t = np.array([cb.X, cb.Y, cb.Z]) - r @ np.array([ca.X, ca.Y, ca.Z])
+            trsf = gp_Trsf()
+            trsf.SetValues(*r[0], t[0], *r[1], t[1], *r[2], t[2])
+            moved = a.moved(Location(TopLoc_Location(trsf)))
+            if (moved - b).volume + (b - moved).volume < tol:
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def _signature(shape):
+    try:
+        bb = shape.bounding_box().size
+        return (round(shape.volume, 4), round(shape.area, 4), *sorted(round(v, 4) for v in (bb.X, bb.Y, bb.Z)))
+    except Exception:
+        return None
+
+
+_instances = {}
+
+
+def export(shape, name, print_pose=None, color=None, reference=False, label=None, material=None, process=None, group=None):
     """Export one part. print_pose: a Location/Rot applied before laying it on the bed.
+    group: the subassembly it belongs to, such as "Hinge" or "Drive train": the
+    parts list folds each group, and drawings and the BOM keep them together.
+    Exporting the same solid again at another place (shape.moved(loc)) is
+    recorded as a copy: the BOM counts it, the viewer lists them as one row.
     label: the name shown to the user, such as "Main bracket" (defaults to name).
     material: a standards.MATERIALS key such as "PETG" or "AL6061" (mass and title block).
     process: how it is made, such as "FDM", "laser cut 3 mm", "CNC" (title block).
@@ -472,6 +610,12 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
             pose = Location(print_pose).to_tuple()
         except Exception:
             pose = repr(print_pose)
+    group = str(group).strip()[:60] if group else None
+    copy_of = None if reference else _same_as(shape, name)
+    if not reference:
+        _instances[name] = {"wrapped": getattr(shape, "wrapped", None), "shape": shape, "sig": _signature(shape), "root": copy_of or name}
+    if _SWEEP:
+        return _export_measure(shape, name, source, reference, label, group, copy_of)
     key = _digest("export", shape_key(shape), pose)
     cached = _cache_path("export", key)
     files = {"stl": os.path.join(OUT, f"{name}.stl"), "print": os.path.join(OUT, "print", f"{name}.stl"), "step": os.path.join(OUT, "step", f"{name}.step")}
@@ -516,6 +660,9 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
         "print_matrix": geom["print_matrix"],
         # The parts/<file>.py it was built from, so the app knows which parameters shape it.
         "source": source,
+        "group": group,
+        # The first exported part this is a copy of (same solid at another place).
+        "instance_of": copy_of,
     }
     if material:
         try:
@@ -529,6 +676,8 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
     with open(os.path.join(OUT, "manifest.json"), "w") as f:
         json.dump(_manifest, f, indent=1)
     flags = ["reference, not printed"] if reference else []
+    if copy_of:
+        flags.append(f"copy of {copy_of}")
     if not info["valid"]:
         flags.append("INVALID B-REP")
     if not mesh["watertight"]:
@@ -540,6 +689,33 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
         f"{info['volume_cm3']} cm3, print {pb[0]:.1f} x {pb[1]:.1f} x {pb[2]:.1f}"
         + (" | " + ", ".join(flags) if flags else " | ok")
     )
+    return info
+
+
+class StopBuild(BaseException):
+    """Raised by export() when PANDA_STOP_AFTER names the part just exported: the
+    app's face-drag probe needs that one part, not the rest of model.py."""
+
+    def __init__(self, shape):
+        super().__init__("stop")
+        self.shape = shape
+
+
+def _export_measure(shape, name, source, reference, label, group=None, copy_of=None):
+    """Sweep mode: what the checks need, without meshing or writing files."""
+    _shapes[name] = shape
+    if os.environ.get("PANDA_STOP_AFTER") == name:
+        raise StopBuild(shape)
+    size = shape.bounding_box().size
+    info = {
+        "name": name, "size": [round(size.X, 2), round(size.Y, 2), round(size.Z, 2)],
+        "volume_cm3": round(shape.volume / 1000, 3), "solids": len(shape.solids()), "valid": bool(shape.is_valid),
+        "reference": bool(reference), "label": label, "source": source,
+        "group": group, "instance_of": copy_of,
+    }
+    _manifest.append(info)
+    with open(os.path.join(OUT, "manifest.json"), "w") as f:
+        json.dump(_manifest, f, indent=1)
     return info
 
 
@@ -588,6 +764,168 @@ _OPS = {
     "<=": lambda v, t: v <= t, "<": lambda v, t: v < t, ">=": lambda v, t: v >= t, ">": lambda v, t: v > t,
     "==": lambda v, t: abs(v - t) <= 1e-6, "between": lambda v, t: t[0] <= v <= t[1],
 }
+
+
+# ---------------------------------------------------------------------------
+# Tolerances, fits, GD&T and stack-ups: out/tolerances.json, drawn on each part's sheet
+# ---------------------------------------------------------------------------
+
+_tol = {"general": "ISO 2768-m", "features": [], "stackups": []}
+
+# Characteristic -> the symbol drawn in the feature control frame.
+GDT = {
+    "flatness": "⏥", "straightness": "—", "circularity": "○", "cylindricity": "/○/",
+    "perpendicularity": "⊥", "parallelism": "∥", "angularity": "∠",
+    "position": "⊕", "concentricity": "◎", "symmetry": "≡",
+    "profile": "◠", "line profile": "⌒", "runout": "↗", "total runout": "↗↗",
+}
+
+
+def _write_tol():
+    _begin()
+    with open(os.path.join(OUT, "tolerances.json"), "w") as f:
+        json.dump(_tol, f, indent=1)
+
+
+def _add_feature(entry):
+    key = (entry["part"], entry["feature"], entry["kind"])
+    _tol["features"][:] = [e for e in _tol["features"] if (e["part"], e["feature"], e["kind"]) != key] + [entry]
+    _write_tol()
+
+
+def general_tolerance(cls="m"):
+    """The ISO 2768 class for every dimension without its own tolerance: "f" fine,
+    "m" medium (the default), "c" coarse, "v" very coarse. Shown on every drawing."""
+    cls = str(cls).strip().lower()[-1:]
+    if cls not in "fmcv":
+        raise ValueError('general_tolerance takes "f", "m", "c" or "v"')
+    _tol["general"] = f"ISO 2768-{cls}"
+    _write_tol()
+
+
+def tolerance(part, feature, nominal, upper, lower=None, unit="mm"):
+    """A toleranced size on a part's drawing, with signed deviations as ISO writes
+    them: tolerance("bracket", "slot width", 6, 0.1) is 6 ±0.1;
+    tolerance("bracket", "boss height", 12, 0, -0.05) is 12 +0/−0.05.
+    lower defaults to -upper. Returns the (low, high) limits."""
+    upper = float(upper)
+    lower = -abs(upper) if lower is None else float(lower)
+    if lower > upper:
+        upper, lower = lower, upper
+    nominal = float(nominal)
+    lo, hi = nominal + lower, nominal + upper
+    _add_feature({"part": part, "feature": str(feature)[:40], "kind": "size", "nominal": nominal,
+                  "upper": upper, "lower": lower, "limits": [round(lo, 4), round(hi, 4)], "unit": unit})
+    return lo, hi
+
+
+def fit(spec, size, hole=None, shaft=None):
+    """An ISO 286 fit between a hole and a shaft: fit("H7/g6", 8, hole=("frame", "pin bore"),
+    shaft=("pin", "pin")). Each side gets its limits on its own drawing. Returns
+    standards.fit(spec, size): hole and shaft limits, clearance range and kind."""
+    from standards import fit as _iso_fit
+
+    info = _iso_fit(spec, size)
+    hole_code, shaft_code = spec.split("/")
+    for side, where, code in (("hole", hole, hole_code), ("shaft", shaft, shaft_code)):
+        if where:
+            part, feature = where
+            lo, hi = info[side]
+            _add_feature({"part": part, "feature": str(feature)[:40], "kind": "fit", "nominal": float(size), "code": code,
+                          "fit": spec, "side": side, "limits": [lo, hi], "unit": "mm", "fit_kind": info["kind"]})
+    print(f"[fit] Ø{size} {spec}: {info['kind']}, clearance {info['min_clearance']:+.4f} to {info['max_clearance']:+.4f} mm")
+    return info
+
+
+def datum(part, letter, feature):
+    """Name a datum feature on a part's drawing: datum("frame", "A", "bottom face")."""
+    letter = str(letter).strip().upper()[:2]
+    _add_feature({"part": part, "feature": str(feature)[:40], "kind": "datum", "letter": letter})
+
+
+def gdt(part, feature, characteristic, value, datums="", diameter=False):
+    """A geometric tolerance (feature control frame) on a part's drawing:
+    gdt("frame", "pin bore", "position", 0.05, "A B", diameter=True)
+    gdt("plate", "top face", "flatness", 0.1). characteristic is one of GDT."""
+    kind = str(characteristic).lower().strip()
+    if kind not in GDT:
+        raise ValueError(f"characteristic must be one of {sorted(GDT)}")
+    datums = " ".join(str(datums).replace(",", " ").upper().split())
+    _add_feature({"part": part, "feature": str(feature)[:40], "kind": "gdt:" + kind, "characteristic": kind,
+                  "symbol": GDT[kind], "value": float(value), "diameter": bool(diameter), "datums": datums})
+
+
+def stackup(name, dims, min=None, max=None, unit="mm"):
+    """Tolerance stack-up of a gap or length made of several dimensions, checked
+    worst case (and given statistically, RSS). dims is a list of
+    (label, nominal, upper, lower, direction): signed deviations as in tolerance()
+    (lower defaults to -upper), direction +1 adds to the gap and -1 takes from it
+    (default +1). A fit's limits go in as they are: ("Pin", 8, -0.005, -0.014, -1).
+        stackup("Lid side gap", [("Box inside", 60, 0.1), ("Lid plug", 59.4, 0.1, -0.1, -1)], min=0.1)
+    Recorded as a requirement on the worst case. Returns the result."""
+    rows = []
+    nominal = wc_lo = wc_hi = mid = var = 0.0
+    for d in dims:
+        d = list(d) + [None] * (5 - len(d))
+        label, n, upper, lower, sign = d[:5]
+        upper = float(upper or 0)
+        lower = -abs(upper) if lower is None else float(lower)
+        if lower > upper:
+            upper, lower = lower, upper
+        sign = -1 if (sign is not None and float(sign) < 0) else 1
+        n = float(n)
+        lo, hi = n + lower, n + upper
+        nominal += sign * n
+        wc_lo += lo if sign > 0 else -hi
+        wc_hi += hi if sign > 0 else -lo
+        mid += sign * (lo + hi) / 2
+        var += ((hi - lo) / 2) ** 2
+        rows.append({"label": str(label)[:40], "nominal": n, "upper": upper, "lower": lower, "direction": sign})
+    rss = var ** 0.5
+    wc_lo, wc_hi = round(wc_lo, 6), round(wc_hi, 6)
+    out = {"name": str(name)[:60], "dims": rows, "nominal": round(nominal, 4), "worst": [round(wc_lo, 4), round(wc_hi, 4)],
+           "rss": [round(mid - rss, 4), round(mid + rss, 4)], "min": min, "max": max, "unit": unit}
+    print(f"[stackup] {name}: nominal {nominal:.3f} {unit}, worst case {wc_lo:.3f} to {wc_hi:.3f}, RSS {mid - rss:.3f} to {mid + rss:.3f}")
+    if min is not None and max is not None:
+        worst = wc_lo if wc_lo < min else wc_hi if wc_hi > max else wc_lo
+        out["passed"] = requirement(f"{name} (worst case)", worst, "between", (min, max), unit, "stack-up")
+    elif min is not None:
+        out["passed"] = requirement(f"{name} (worst case)", wc_lo, ">=", min, unit, "stack-up")
+    elif max is not None:
+        out["passed"] = requirement(f"{name} (worst case)", wc_hi, "<=", max, unit, "stack-up")
+    _tol["stackups"][:] = [x for x in _tol["stackups"] if x["name"] != out["name"]] + [out]
+    _write_tol()
+    return out
+
+
+_dfm = {}
+
+
+def dfm(name, process="cnc", strict=False, **options):
+    """Check an exported part can be made by process: "cnc" (3-axis milling),
+    "sheet" (sheet metal) or "molding" (injection moulding). Options override
+    dfm.PROCESSES, such as dfm("bracket", "cnc", tool_radius=1.5) or
+    dfm("cover", "molding", pull=(0, 0, 1), draft=1.5). Prints each finding,
+    writes out/dfm.json and records a requirement that fails on errors (and on
+    warnings too with strict=True). Returns the report."""
+    import dfm as _dfm_mod
+
+    if name not in _shapes:
+        raise KeyError(f"dfm: export {name!r} first")
+    started = time.time()
+    report = _dfm_mod.check(_shapes[name], process, **options)
+    report["seconds"] = round(time.time() - started, 2)
+    _dfm[name] = report
+    with open(os.path.join(OUT, "dfm.json"), "w") as f:
+        json.dump(_dfm, f, indent=1)
+    errors = sum(f["severity"] == "error" for f in report["findings"])
+    warns = len(report["findings"]) - errors
+    for f in report["findings"]:
+        print(f"[dfm] {name} {f['severity'].upper()} {f['check']}: {f['message']}" + (f" (at {f['at']})" if f.get("at") else ""))
+    ok = not errors and not (strict and warns)
+    summary = "no issues" if not report["findings"] else f"{errors} error{'s' if errors != 1 else ''}, {warns} warning{'s' if warns != 1 else ''}"
+    requirement(f"{name} makeable by {report['process']} ({summary})", ok, "is", True, "", "dfm")
+    return report
 
 
 def requirement(name, value, op, target, unit="", source=""):
@@ -997,6 +1335,49 @@ def _edge_list(shape, edges):
     return [e for e in edges if isinstance(e, Edge)]
 
 
+def _guarded(fn):
+    """fn() in a forked child, so a crash inside OpenCascade (hard fillets can
+    segfault it) fails only that attempt instead of the whole build. The result
+    comes back pickled; a crash raises RuntimeError like any other failure."""
+    if os.environ.get("PANDA_UNGUARDED") == "1" or not hasattr(os, "fork"):
+        return fn()
+    import pickle
+
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        try:
+            data = pickle.dumps(("ok", fn()))
+        except BaseException as exc:  # noqa: BLE001
+            data = pickle.dumps(("err", f"{type(exc).__name__}: {exc}"))
+        with os.fdopen(w, "wb") as f:
+            f.write(data)
+        os._exit(0)
+    os.close(w)
+    import select
+
+    data, deadline = b"", time.time() + float(os.environ.get("PANDA_GUARD_SECONDS") or 120)
+    with os.fdopen(r, "rb", buffering=0) as f:
+        while True:
+            ready, _, _ = select.select([f], [], [], max(0.0, deadline - time.time()))
+            if not ready:  # hung: give up on this attempt
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+                raise RuntimeError("OpenCascade crashed (hung past the time limit)")
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            data += chunk
+    _, status = os.waitpid(pid, 0)
+    if not data:
+        raise RuntimeError(f"OpenCascade crashed (wait status {status})")
+    kind, value = pickle.loads(data)
+    if kind == "err":
+        raise RuntimeError(value)
+    return value
+
+
 def _round(shape, edges, size, minimum, what, op):
     shape = getattr(shape, "part", shape)
     picked = _edge_list(shape, edges)
@@ -1005,25 +1386,28 @@ def _round(shape, edges, size, minimum, what, op):
         return shape
     minimum = size / 4 if minimum is None else minimum
     s = size
+    crashed = 0
     while s >= minimum - 1e-9:
         try:
-            res = op(shape, s, picked)
+            res = _guarded(lambda: op(shape, s, picked))
             if _sane(res, shape):
                 if s < size - 1e-9:
                     warn(f"{what}: {size:g} mm did not fit, used {s:g} mm on {len(picked)} edge(s)")
                 return res
-        except Exception:
-            pass
+        except Exception as exc:
+            crashed += "crashed" in str(exc)
         s = round(s * 0.7, 3)
     # Edge by edge, keeping every edge that still rounds at the smallest size.
     kept, best = [], None
     for e in sorted(picked, key=lambda e: -e.length)[:60]:
         try:
-            res = op(shape, minimum, kept + [e])
+            res = _guarded(lambda: op(shape, minimum, kept + [e]))
             if _sane(res, shape):
                 kept, best = kept + [e], res
-        except Exception:
-            pass
+        except Exception as exc:
+            crashed += "crashed" in str(exc)
+    if crashed:
+        print(f"[{what}] OpenCascade crashed on {crashed} attempt(s); those were skipped")
     if best is not None:
         warn(f"{what}: {size:g} mm did not fit; {len(kept)}/{len(picked)} edge(s) done at {minimum:g} mm, the rest left sharp")
         return best
@@ -1123,19 +1507,26 @@ def _save_assembly():
         json.dump(_assembly, f, indent=1)
 
 
-def joint(name, parent, child, kind="revolute", origin=(0, 0, 0), axis=(0, 0, 1), range=(0, 90), rest=0.0, label=None):
+def joint(name, parent, child, kind="revolute", origin=(0, 0, 0), axis=(0, 0, 1), range=(0, 90), rest=0.0, label=None,
+          follows=None, ratio=1.0):
     """Record how an exported part moves relative to another, so the viewer can
     move it and motion_check can sweep it. kind: "revolute" (range in degrees,
     about axis through origin) or "slider" (range in mm along axis). rest is the
-    joint value the parts were exported at. Children of child move with it."""
+    joint value the parts were exported at. Children of child move with it.
+    follows="other_joint", ratio=r: this joint is driven by another (meshing gears:
+    ratio = -teeth_driver / teeth_driven; rack and pinion: mm per degree); it moves
+    when that one does and has no slider of its own."""
     if kind not in ("revolute", "slider"):
         raise ValueError('kind must be "revolute" or "slider"')
     lo, hi = float(range[0]), float(range[1])
     if not lo <= float(rest) <= hi:
         raise ValueError(f"joint {name}: rest {rest} is outside range {range}")
+    if follows is not None and not any(j["name"] == follows for j in _assembly["joints"]):
+        raise ValueError(f"joint {name}: follows {follows!r}, which is not a joint yet; declare the driving joint first")
     entry = {
         "name": str(name), "label": str(label or name), "parent": str(parent), "child": str(child), "kind": kind,
         "origin": [float(v) for v in origin], "axis": [float(v) for v in axis], "range": [lo, hi], "rest": float(rest),
+        "follows": str(follows) if follows else None, "ratio": float(ratio),
         "clashes": None,
     }
     _assembly["joints"] = [j for j in _assembly["joints"] if j["name"] != entry["name"]] + [entry]
@@ -1167,52 +1558,214 @@ def _posed(shape, j, value):
     return shape.moved(Location(Vector(*j["axis"]).normalized() * delta))
 
 
-def motion_check(name, steps=12, ignore=(), tolerance=0.5):
+def _driven(name, value):
+    """Joint values when joint `name` is at value: it, and every joint that follows it."""
+    values = {name: value}
+    changed = True
+    while changed:
+        changed = False
+        for j in _assembly["joints"]:
+            if j.get("follows") in values and j["name"] not in values:
+                lead = next(k for k in _assembly["joints"] if k["name"] == j["follows"])
+                values[j["name"]] = j["rest"] + j.get("ratio", 1.0) * (values[lead["name"]] - lead["rest"])
+                changed = True
+    return values
+
+
+def _pose(part, values):
+    """An exported part moved by the joints above it (nearest first), at these joint values."""
+    shape = _shapes[part]
+    name, seen = part, set()
+    while name not in seen:
+        seen.add(name)
+        j = next((j for j in _assembly["joints"] if j["child"] == name), None)
+        if j is None:
+            break
+        if j["name"] in values:
+            shape = _posed(shape, j, values[j["name"]])
+        name = j["parent"]
+    return shape
+
+
+_MESHES = {}
+
+
+def _manifold(shape):
+    """A watertight mesh of a shape for fast motion checks (None when it is not one)."""
+    import numpy as np
+
+    key = shape_key(shape)
+    if key not in _MESHES:
+        try:
+            import manifold3d
+
+            verts, tris = shape.tessellate(0.05, 0.2)
+            # OCC meshes face by face; weld the shared edges so the mesh is closed.
+            tm = trimesh.Trimesh(np.array([(v.X, v.Y, v.Z) for v in verts]), np.array(tris), process=True)
+            tm.merge_vertices(digits_vertex=4)
+            mesh = manifold3d.Mesh(vert_properties=np.asarray(tm.vertices, dtype=np.float32), tri_verts=np.asarray(tm.faces, dtype=np.uint32))
+            m = manifold3d.Manifold(mesh)
+            _MESHES[key] = m if str(m.status()).replace(" ", "").lower().endswith("noerror") and not m.is_empty() else None
+        except Exception:
+            _MESHES[key] = None
+    return _MESHES[key]
+
+
+def _joint_matrix(j, value):
+    import numpy as np
+
+    delta = value - j["rest"]
+    m = np.eye(4)
+    axis = np.array(j["axis"], float)
+    axis /= np.linalg.norm(axis)
+    if j["kind"] == "slider":
+        m[:3, 3] = axis * delta
+        return m
+    t = np.radians(delta)
+    k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    r = np.eye(3) + np.sin(t) * k + (1 - np.cos(t)) * k @ k
+    o = np.array(j["origin"], float)
+    m[:3, :3] = r
+    m[:3, 3] = o - r @ o
+    return m
+
+
+def _pose_matrix(part, values):
+    import numpy as np
+
+    m, name, seen = np.eye(4), part, set()
+    while name not in seen:
+        seen.add(name)
+        j = next((j for j in _assembly["joints"] if j["child"] == name), None)
+        if j is None:
+            break
+        if j["name"] in values:
+            m = _joint_matrix(j, values[j["name"]]) @ m
+        name = j["parent"]
+    return m
+
+
+def motion_check(name, steps=12, ignore=(), tolerance=0.5, refine=3):
     """Sweep a joint through its range and report where moving parts overlap the
-    rest of the assembly (overlap above tolerance mm3). Returns {"clear": bool,
-    "clashes": [{"from", "to", "part", "other", "worst_mm3"}]}, saves the clashes
-    for the viewer's slider, and prints a summary.
+    rest of the assembly, or each other (overlap above tolerance mm3). Joints that
+    follow it move too. It samples finely on meshes, looks again between samples
+    wherever parts come within 0.3 mm, narrows each clash's ends, and records the
+    closest approach. Returns {"clear": bool, "clashes": [{"from", "to", "part",
+    "other", "worst_mm3"}], "min_gap": mm}, saves them for the viewer's slider, and
+    prints a summary.
         r = motion_check("lid_hinge")
         requirement("Lid opens fully without hitting the base", r["clear"], "is", True)"""
     j = next((j for j in _assembly["joints"] if j["name"] == name), None)
     if j is None:
         raise ValueError(f"motion_check: no joint named {name}; call joint() first")
-    moving = [n for n in _moving(j["child"]) if n in _shapes]
+    driven = list(_driven(name, j["rest"]))
+    moving = []
+    for k in _assembly["joints"]:
+        if k["name"] in driven:
+            moving += [n for n in _moving(k["child"]) if n in _shapes and n not in moving]
     still = [n for n in _shapes if n not in moving and n not in ignore]
     if not moving:
         raise ValueError(f"motion_check: export {j['child']} before checking its motion")
+    linked = lambda a, b: any({k["child"], k["parent"]} == {a, b} for k in _assembly["joints"])
+    pairs = [(m, o) for m in moving for o in still] + [
+        (a, b) for i, a in enumerate(moving) for b in moving[i + 1:] if not linked(a, b)]
+    meshes = {n: _manifold(_shapes[n]) for n in moving + still}
+    exact = any(meshes[n] is None for pair in pairs for n in pair)
     lo, hi = j["range"]
-    values = [lo + (hi - lo) * i / max(1, steps) for i in range(steps + 1)]
-    hits = {}
-    for v in values:
-        for m in moving:
-            posed = _posed(_shapes[m], j, v)
-            for o in still:
-                vol = _overlap(posed, _shapes[o])
+    probe = {}
+
+    def at(v):
+        """({pair: overlap mm3}, {pair: gap mm} for pairs that do not overlap) at joint value v."""
+        v = round(v, 6)
+        if v in probe:
+            return probe[v]
+        values = _driven(name, v)
+        found, gaps = {}, {}
+        if exact:
+            # Not every part meshes cleanly: fall back to B-rep booleans (slower, no gaps).
+            posed = {n: _pose(n, values) for n in moving}
+            for a, b in pairs:
+                sa, sb = posed.get(a, _shapes[a]), posed.get(b, _shapes[b])
+                vol = _overlap(sa, sb)
                 if vol is not None and vol > tolerance:
-                    hits.setdefault((m, o), []).append((v, vol))
+                    found[(a, b)] = vol
+        else:
+            placed = {n: meshes[n].transform(_pose_matrix(n, values)[:3, :]) if n in moving else meshes[n] for n in moving + still}
+            for a, b in pairs:
+                vol = (placed[a] ^ placed[b]).volume()
+                if vol > tolerance:
+                    found[(a, b)] = vol
+                else:
+                    gaps[(a, b)] = placed[a].min_gap(placed[b], 2.0)
+        probe[v] = (found, gaps)
+        return probe[v]
+
+    # Pairs that touch where the parts were exported (a lid resting on its box,
+    # knuckles around a pin) are in contact by design: closeness there is no news.
+    resting = {p for p, g in at(j["rest"])[1].items() if g < 0.05} | set(at(j["rest"])[0])
+
+    rest_gap = at(j["rest"])[1]
+
+    def gap(v):
+        return min((g for p, g in at(v)[1].items() if p not in resting), default=float("inf"))
+
+    def closing(v):
+        """The smallest gap that is tighter than at rest: parts coming together.
+        A knuckle turning around its pin keeps its gap and is not news."""
+        return min((g for p, g in at(v)[1].items() if p not in resting and g < rest_gap.get(p, float("inf")) - 0.05),
+                   default=float("inf"))
+
+    n = max(1, steps) * (1 if exact else 4)
+    values = [lo + (hi - lo) * i / n for i in range(n + 1)]
+    for v in values:
+        at(v)
+
+    def refine_between(a, b, depth):
+        if depth <= 0:
+            return
+        mid = (a + b) / 2
+        if len(probe) > 400:
+            return
+        if closing(mid) < 0.3 or set(at(mid)[0]) - resting:
+            refine_between(a, mid, depth - 1)
+            refine_between(mid, b, depth - 1)
+
+    if not exact:
+        for a, b in zip(values, values[1:]):
+            if min(closing(a), closing(b)) < 0.3:
+                refine_between(a, b, refine)
+    for _ in range(4):
+        known = sorted(probe)
+        for a, b in zip(known, known[1:]):
+            if set(at(a)[0]) != set(at(b)[0]) and b - a > (hi - lo) / 1000:
+                at((a + b) / 2)
+    known = sorted(probe)
     clashes = []
-    step = (hi - lo) / max(1, steps)
-    for (m, o), found in hits.items():
-        # Merge neighbouring steps into ranges.
-        start = prev = found[0][0]
-        worst = found[0][1]
-        for v, vol in found[1:] + [(None, 0)]:
-            if v is not None and v - prev <= step * 1.01:
-                prev, worst = v, max(worst, vol)
-                continue
-            clashes.append({"from": round(start, 3), "to": round(prev, 3), "part": m, "other": o, "worst_mm3": round(worst, 2)})
-            if v is not None:
-                start = prev = v
-                worst = vol
+    for pair in {p for v in known for p in at(v)[0]}:
+        run = None
+        for v in known + [None]:
+            vol = at(v)[0].get(pair) if v is not None else None
+            if vol is not None:
+                run = [v, v, vol] if run is None else [run[0], v, max(run[2], vol)]
+            elif run is not None:
+                clashes.append({"from": round(run[0], 3), "to": round(run[1], 3), "part": pair[0], "other": pair[1], "worst_mm3": round(run[2], 2)})
+                run = None
+    clashes.sort(key=lambda c: (c["from"], c["part"]))
+    gaps = [(gap(v), v) for v in known if gap(v) != float("inf")]
+    closest = min(gaps) if gaps else None
     j["clashes"] = clashes
+    j["min_gap"] = None if closest is None or closest[0] >= 2.0 else {"mm": round(closest[0], 3), "at": round(closest[1], 3)}
+    for k in _assembly["joints"]:
+        if k.get("follows") and k["name"] in driven and k["name"] != name:
+            k["clashes"] = []
     _save_assembly()
     unit = "deg" if j["kind"] == "revolute" else "mm"
     if not clashes:
-        print(f"[motion] {name}: clear over {lo:g} to {hi:g} {unit} ({steps + 1} positions)")
+        near = f", closest {closest[0]:.2f} mm at {closest[1]:g} {unit}" if j["min_gap"] else ""
+        print(f"[motion] {name}: clear over {lo:g} to {hi:g} {unit} ({len(known)} positions{near})")
     for c in clashes:
         print(f"[motion] {name}: CLASH {c['part']} / {c['other']} from {c['from']:g} to {c['to']:g} {unit}, up to {c['worst_mm3']} mm3")
-    return {"clear": not clashes, "clashes": clashes}
+    return {"clear": not clashes, "clashes": clashes, "min_gap": j["min_gap"]["mm"] if j["min_gap"] else None}
 
 
 def hardware(name, qty=1, spec=None, note=None):

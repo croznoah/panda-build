@@ -52,7 +52,7 @@ from panda import export, interference, clearance, sweep_morph, blend
 - Replace thin metal with thicker plastic where it carries load, and say so.
 
 # Parameters the user changed
-A message can say the user changed parameters in the panel since your last turn. Those values are already in params.py and built: keep them, and adapt the rest of the design to them when asked.
+A message can say the user changed parameters in the panel since your last turn (by typing a value or by dragging a face of the model). Those values are already in params.py and built: keep them, and adapt the rest of the design to them when asked. A message can also list parameter ranges the app found don't hold (the design breaks a check or fails to build inside them). When you fix them, make the design work across the range or narrow the range in params.py to what works, then run python -W ignore -m sweep to confirm.
 
 # What the user points at
 A message can end with notes the app adds: faces or edges the user selected on the model with their exact geometry and model coordinates ("this", "here" and "these" refer to them). Find the selected feature in model.py by those coordinates and sizes, change exactly that, and say which feature you changed.

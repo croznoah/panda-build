@@ -13,7 +13,8 @@
         const id = meta.id;
         window.panda.bom(id).then((r) => id === meta.id && (bom = r));
     });
-    const totalVolume = $derived(bom ? bom.printed.reduce((t, p) => t + (p.volume_cm3 || 0), 0) : 0);
+    const totalVolume = $derived(bom ? bom.printed.reduce((t, p) => t + (p.volume_cm3 || 0) * (p.qty || 1), 0) : 0);
+    const printedCount = $derived(bom ? bom.printed.reduce((t, p) => t + (p.qty || 1), 0) : 0);
     const fmtSize = (s) => s.map((v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1))).join(" × ");
     const theme = $derived(themeOf(meta));
     const custom = $derived(!SWATCHES.some((s) => s.hex === theme));
@@ -173,10 +174,11 @@
     {#if bom && (bom.printed.length || bom.hardware.length)}
         <section>
             <h4>Bill of materials</h4>
-            <p class="sub">{bom.printed.length} printed part{bom.printed.length === 1 ? "" : "s"}{totalVolume ? ` · ${totalVolume.toFixed(1)} cm³ of plastic` : ""}{bom.hardware.length ? ` · ${bom.hardware.reduce((t, h) => t + h.qty, 0)} bought` : ""}</p>
+            <p class="sub">{printedCount} printed part{printedCount === 1 ? "" : "s"}{totalVolume ? ` · ${totalVolume.toFixed(1)} cm³ of plastic` : ""}{bom.hardware.length ? ` · ${bom.hardware.reduce((t, h) => t + h.qty, 0)} bought` : ""}</p>
             <ul class="bom">
-                {#each bom.printed as p (p.name)}
-                    <li><span class="qty">1×</span><span class="item">{p.label}</span><span class="meta">{p.size ? fmtSize(p.size) + " mm" : ""}</span></li>
+                {#each bom.printed as p, i (p.name)}
+                    {#if p.group && p.group !== bom.printed[i - 1]?.group}<li class="bgroup">{p.group}</li>{/if}
+                    <li><span class="qty">{p.qty || 1}×</span><span class="item">{p.label}{#if p.number}<span class="pn" title="Part number and revision">{p.number} {p.rev}</span>{/if}</span><span class="meta">{p.size ? fmtSize(p.size) + " mm" : ""}</span></li>
                 {/each}
                 {#each bom.hardware as h, i (i)}
                     <li class="hw" title={h.note || ""}><span class="qty">{h.qty}×</span><span class="item">{h.name}</span><span class="meta">{h.spec || ""}</span></li>
@@ -198,6 +200,20 @@
 </div>
 
 <style>
+    .bom .pn {
+        margin-left: 6px;
+        font-family: var(--mono);
+        font-size: 10.5px;
+        color: var(--muted);
+    }
+    .bom .bgroup {
+        display: block;
+        padding: 8px 0 2px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        color: var(--muted);
+    }
     .bom {
         list-style: none;
         margin: 10px 0 0;

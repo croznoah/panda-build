@@ -85,9 +85,40 @@ faces), never from photos. Check clearance() and interference() against it.
   an extruded 2D profile; inside corners need no fillet but tabs and slots need
   0.1 to 0.2 mm kerf allowance. The user exports DXF from the Export menu.
 - CNC / machined: inside corners need a radius >= tool radius (3 mm is safe),
-  no undercuts, holes at standard drill sizes; put fits (fit()) on the drawing.
+  no undercuts, holes at standard drill sizes; put fits on the drawing.
 - Sheet metal: constant thickness, bend radius >= thickness, holes >= 2 x
   thickness from bends.
+- Injection moulding: even walls (1–4 mm), draft on every wall along the pull
+  (1° or more), no undercuts, inside corners rounded.
+
+Check any part that isn't printed with panda.dfm after export. It measures the
+B-rep for its process and records a requirement:
+
+```python
+panda.dfm("bracket", "cnc")                       # tool_radius=1.0, min_wall=0.8 ...
+panda.dfm("cover", "sheet")                       # thickness and bend radius measured
+panda.dfm("housing", "molding", pull=(0, 0, 1), draft=1)
+```
+Each finding prints with where it is ([dfm] bracket ERROR inside corners ...
+(at [x, y, z])). Fix errors in the geometry; explain any warning you leave.
+
+## Tolerances, fits and stack-ups
+Machined and moulded parts get tolerances where they matter; everything else
+falls under the general class on the drawing.
+
+```python
+panda.general_tolerance("m")                      # ISO 2768 f / m / c / v
+panda.fit("H7/g6", 8, hole=("frame", "pin bore"), shaft=("pin", "pin"))
+panda.tolerance("frame", "slot width", 6, 0.1)    # 6 ±0.1
+panda.tolerance("frame", "boss height", 12, 0, -0.05)   # 12 +0/−0.05 (signed deviations)
+panda.datum("frame", "A", "bottom face")
+panda.gdt("frame", "pin bore", "position", 0.05, "A B", diameter=True)
+panda.stackup("Lid side gap", [("Box inside", 60, 0.1), ("Lid plug", 59.4, 0.1, -0.1, -1)], min=0.1)
+```
+They go into each part's TOLERANCES table on its drawing. A stack-up sums the
+dimensions that make a gap (direction -1 takes away from it), checks the worst
+case as a requirement and prints the RSS range. Use one wherever several
+parts' tolerances decide a fit: a lid in a box, a shaft through two bearings.
 
 ## 6. Drawings
 When the user wants drawings, or the part is made by anything but FDM, run:
@@ -96,8 +127,10 @@ When the user wants drawings, or the part is made by anything but FDM, run:
 python -W ignore -m drawing --title "Motor bracket" --png
 ```
 It writes out/drawings/<part>.pdf/.dxf/.png with third-angle views, measured
-features, sections and shaded isometrics. Multi-part drawings.pdf starts with
-exploded views and parts lists. Each manifest entry counts as one item.
+features, sections, shaded isometrics, the tolerance table and each part's
+number and revision (the app keeps them; a revision moves on when a saved
+version changes the part). Multi-part drawings.pdf starts with exploded views
+and parts lists.
 Inspect assembly-1.png when present and any additional feature sheets. Check the PNG with
 view_image and fix the model if a view reveals a problem. The user can also
 export drawings from the Export menu at any time.

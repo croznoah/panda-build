@@ -19,6 +19,55 @@ export function parseParts(parts) {
     });
 }
 
+let meshWorker = null;
+let meshSeq = 0;
+const meshJobs = new Map();
+
+/**
+ * parseParts in a worker: the same result, plus each part's outline edges
+ * (p.edges) so showing it again needs no edge pass. Falls back to the main
+ * thread if the worker can't start.
+ */
+export async function parsePartsAsync(parts) {
+    if (!parts.length) return [];
+    if (!meshWorker && typeof Worker !== "undefined") {
+        try {
+            meshWorker = new Worker(new URL("./mesh.worker.js", import.meta.url), { type: "module" });
+            meshWorker.onmessage = ({ data }) => {
+                meshJobs.get(data.id)?.(data.parts);
+                meshJobs.delete(data.id);
+            };
+            meshWorker.onerror = () => {
+                for (const done of meshJobs.values()) done(null);
+                meshJobs.clear();
+                meshWorker = null;
+            };
+        } catch {
+            meshWorker = null;
+        }
+    }
+    if (!meshWorker) return parseParts(parts);
+    const id = ++meshSeq;
+    // Same file twice (an instanced part) is parsed once.
+    const buffers = parts.map((p) => p.buffer.slice(0));
+    const result = await new Promise((resolve) => {
+        meshJobs.set(id, resolve);
+        meshWorker.postMessage({ id, buffers }, buffers);
+    });
+    if (!result) return parseParts(parts);
+    return parts.map((p, i) => {
+        const r = result[i];
+        if (!r || r.error) return parseParts([p])[0];
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.BufferAttribute(r.position, 3));
+        geometry.setAttribute("normal", new THREE.BufferAttribute(r.normal, 3));
+        geometry.computeBoundingBox();
+        const edges = new THREE.BufferGeometry();
+        edges.setAttribute("position", new THREE.BufferAttribute(r.edges, 3));
+        return { name: p.name, geometry, edges, color: p.color || PALETTE[i % PALETTE.length] };
+    });
+}
+
 // Pack the print STLs without changing their scale or which face rests on the bed.
 // Try the corners beside each placed footprint and allow quarter turns around Z.
 export function layoutPrint(parsed, canvas = { w: 220, d: 220 }, gap = 8) {
@@ -88,7 +137,7 @@ function buildMeshes(parsed, { edges = true, clipping = null, monochrome = false
             // A ghost's outline shows where its shape departs from the solid one.
             if (p.ghost) {
                 const lines = new THREE.LineSegments(
-                    new THREE.EdgesGeometry(p.geometry, 28),
+                    p.edges || new THREE.EdgesGeometry(p.geometry, 28),
                     new THREE.LineBasicMaterial({ color: p.color, transparent: true, opacity: 0.85, depthWrite: false }),
                 );
                 lines.renderOrder = 4;
@@ -108,7 +157,7 @@ function buildMeshes(parsed, { edges = true, clipping = null, monochrome = false
         }
         if (edges) {
             const lines = new THREE.LineSegments(
-                new THREE.EdgesGeometry(p.geometry, 28),
+                p.edges || new THREE.EdgesGeometry(p.geometry, 28),
                 new THREE.LineBasicMaterial({ color: "#1a1410", transparent: true, opacity: 0.55, clippingPlanes: clipping }),
             );
             lines.position.copy(mesh.position);
@@ -352,6 +401,7 @@ export class Viewer {
             if (this.focusing) this.stepFocus();
             this.controls.update();
             this.renderer.render(this.scene, this.camera);
+            this.onFrame?.();
         };
         loop();
     }
@@ -382,7 +432,8 @@ export class Viewer {
         this.finishMorph();
 
         if (old) this.scene.remove(old);
-        this.group = buildMeshes(parsed, { edges });
+        this.lastShow = { parsed, hidden, edges };
+        this.group = buildMeshes(parsed, { edges, clipping: this.sectionOn ? [this.sectionPlane] : null });
         this.setHidden(hidden);
         // Each part's exported place, before any morph moves it: joints and explode pose from here.
         for (const child of this.group.children) {
@@ -531,6 +582,7 @@ export class Viewer {
     }
 
     setHidden(hidden) {
+        if (this.lastShow) this.lastShow.hidden = hidden;
         // Keep hidden parts in the scene bounds so the bed and orbit target stay fixed.
         for (const child of this.group.children) child.visible = !hidden.has(child.name);
     }
@@ -687,6 +739,243 @@ export class Viewer {
         el.addEventListener("pointerdown", down);
         el.addEventListener("pointerup", up);
         this.pickHandlers = { down, up };
+    }
+
+    /**
+     * Section view: cut every part with a plane across axis ("x", "y" or "z") at
+     * `at` mm, keeping the side below it (or above it with flip). null removes it.
+     * Moving the plane only updates it; turning it on or off rebuilds the meshes.
+     */
+    setSection(section) {
+        this.sectionPlane ??= new THREE.Plane();
+        const on = !!section;
+        if (on) {
+            const n = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }[section.axis];
+            const sign = section.flip ? 1 : -1;
+            this.sectionPlane.normal.set(n[0] * sign, n[1] * sign, n[2] * sign);
+            this.sectionPlane.constant = -sign * section.at;
+        }
+        if (on !== !!this.sectionOn) {
+            this.sectionOn = on;
+            if (this.lastShow && this.group) {
+                const keep = this.autoFrame;
+                this.autoFrame = false;
+                this.show(this.lastShow.parsed, { hidden: this.lastShow.hidden, edges: this.lastShow.edges });
+                this.autoFrame = keep;
+            }
+        }
+    }
+
+    /** Where a world point lands on screen, in CSS pixels of the canvas, or null behind the camera. */
+    toScreen(point) {
+        const v = new THREE.Vector3(...point).project(this.camera);
+        if (v.z > 1) return null;
+        const el = this.renderer.domElement;
+        return { x: ((v.x + 1) / 2) * el.clientWidth, y: ((1 - v.y) / 2) * el.clientHeight };
+    }
+
+    /**
+     * Measure mode: a click (not a drag) on a part calls onHit with the point
+     * (snapped to a nearby mesh corner), the face normal, and the wall thickness
+     * straight through the part from there. All in world (= model) millimetres.
+     */
+    setMeasuring(on, onHit) {
+        const el = this.renderer.domElement;
+        if (this.measureHandlers) {
+            el.removeEventListener("pointerdown", this.measureHandlers.down);
+            el.removeEventListener("pointerup", this.measureHandlers.up);
+            this.measureHandlers = null;
+        }
+        if (!this.pickHandlers) {
+            this.controls.cursorStyle = on ? "crosshair" : "grab";
+            el.style.cursor = on ? "crosshair" : "";
+        }
+        if (!on) return;
+        let start = null;
+        const down = (e) => (start = e.button === 0 ? { x: e.clientX, y: e.clientY } : null);
+        const up = (e) => {
+            if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5 || !this.group) return;
+            start = null;
+            const rect = el.getBoundingClientRect();
+            const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+            const ray = new THREE.Raycaster();
+            ray.setFromCamera(ndc, this.camera);
+            const meshes = this.group.children.filter((o) => o.isMesh && o.visible && o.material.side !== THREE.BackSide && o.material.opacity > 0.5);
+            const hit = ray.intersectObjects(meshes, false).find((h) => !this.sectionOn || this.sectionPlane.distanceToPoint(h.point) >= 0);
+            if (!hit) return onHit(null);
+            const mesh = hit.object;
+            const normal = hit.face.normal.clone().transformDirection(mesh.matrixWorld).normalize();
+            let point = hit.point.clone();
+            // Snap to a corner of the hit triangle within about 10 pixels.
+            const pos = mesh.geometry.attributes.position;
+            let best = null;
+            for (const i of [hit.face.a, hit.face.b, hit.face.c]) {
+                const w = new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+                const s = this.toScreen(w.toArray());
+                const d = s ? Math.hypot(s.x - (e.clientX - rect.left), s.y - (e.clientY - rect.top)) : Infinity;
+                if (d < 10 && (!best || d < best.d)) best = { w, d };
+            }
+            if (best) point = best.w;
+            const perPx = (2 * hit.distance * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / rect.height;
+            const local = mesh.worldToLocal(hit.point.clone());
+            onHit({
+                part: mesh.name,
+                point: point.toArray(),
+                surface: hit.point.toArray(),
+                local: local.toArray(),
+                normal: normal.toArray(),
+                snapped: !!best,
+                wall: this.wallAt(mesh, hit.point, normal),
+                tol: Math.max(0.15, perPx * 8),
+                shift: e.shiftKey,
+            });
+        };
+        el.addEventListener("pointerdown", down);
+        el.addEventListener("pointerup", up);
+        this.measureHandlers = { down, up };
+    }
+
+    /**
+     * Push/pull mode: press on a part's face and drag along its normal. grab(hit)
+     * on press (hit: part, point, local point and normal); move(mm) while dragging,
+     * mm being how far the pointer has pulled the face out (+) or pushed it in (-);
+     * release(mm). Presses that miss every part orbit as usual.
+     */
+    setDragging(on, handlers = {}) {
+        const el = this.renderer.domElement;
+        if (this.dragHandlers) {
+            el.removeEventListener("pointerdown", this.dragHandlers.down, true);
+            el.removeEventListener("pointermove", this.dragHandlers.move);
+            el.removeEventListener("pointerup", this.dragHandlers.up);
+            el.removeEventListener("pointercancel", this.dragHandlers.up);
+            this.dragHandlers = null;
+            this.controls.enabled = true;
+        }
+        this.setDragArrow(null);
+        el.style.cursor = on ? "grab" : this.pickHandlers || this.measureHandlers ? "crosshair" : "";
+        if (!on) return;
+        let state = null;
+        const down = (e) => {
+            if (e.button !== 0 || !this.group) return;
+            const rect = el.getBoundingClientRect();
+            const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+            const ray = new THREE.Raycaster();
+            ray.setFromCamera(ndc, this.camera);
+            const meshes = this.group.children.filter((o) => o.isMesh && o.visible && o.material.side !== THREE.BackSide && o.material.opacity > 0.5);
+            const hit = ray.intersectObjects(meshes, false).find((h) => !this.sectionOn || this.sectionPlane.distanceToPoint(h.point) >= 0);
+            if (!hit) return;
+            // The press is on a part: it drags the face, not the view.
+            this.controls.enabled = false;
+            el.setPointerCapture(e.pointerId);
+            el.style.cursor = "grabbing";
+            const mesh = hit.object;
+            const normal = hit.face.normal.clone().transformDirection(mesh.matrixWorld).normalize();
+            const local = mesh.worldToLocal(hit.point.clone());
+            state = { x: e.clientX - rect.left, y: e.clientY - rect.top, point: hit.point.clone(), normal, mm: 0 };
+            this.setDragArrow(hit.point, normal, 0);
+            handlers.grab?.({ part: mesh.name, point: hit.point.toArray(), local: local.toArray(), normal: hit.face.normal.toArray(), worldNormal: normal.toArray() });
+        };
+        const move = (e) => {
+            if (!state) return;
+            const rect = el.getBoundingClientRect();
+            const x = e.clientX - rect.left, y = e.clientY - rect.top;
+            // The normal as it looks on screen: how many pixels 10 mm along it covers.
+            const a = this.toScreen(state.point.toArray());
+            const b = this.toScreen(state.point.clone().addScaledVector(state.normal, 10).toArray());
+            let mmMoved;
+            const dx = b && a ? b.x - a.x : 0, dy = b && a ? b.y - a.y : 0;
+            const px2 = dx * dx + dy * dy;
+            if (px2 > 16) mmMoved = (((x - state.x) * dx + (y - state.y) * dy) / px2) * 10;
+            else {
+                // Facing the camera: drag up to pull it out.
+                const dist = this.camera.position.distanceTo(state.point);
+                const perPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / rect.height;
+                mmMoved = (state.y - y) * perPx;
+            }
+            state.mm = mmMoved;
+            this.setDragArrow(state.point, state.normal, mmMoved);
+            handlers.move?.(mmMoved, { shift: e.shiftKey });
+        };
+        const up = () => {
+            if (!state) return;
+            const done = state.mm;
+            state = null;
+            this.controls.enabled = true;
+            el.style.cursor = "grab";
+            handlers.release?.(done);
+        };
+        el.addEventListener("pointerdown", down, true);
+        el.addEventListener("pointermove", move);
+        el.addEventListener("pointerup", up);
+        el.addEventListener("pointercancel", up);
+        this.dragHandlers = { down, move, up };
+    }
+
+    /** An arrow from a grabbed face along its normal, as long as the drag (null hides it). */
+    setDragArrow(point, normal, mm) {
+        if (this.dragArrow) {
+            this.scene.remove(this.dragArrow);
+            this.dragArrow.traverse((o) => {
+                o.geometry?.dispose();
+                o.material?.dispose();
+            });
+            this.dragArrow = null;
+        }
+        if (!point) return;
+        const dir = normal.clone().multiplyScalar(mm < 0 ? -1 : 1);
+        const length = Math.max(Math.abs(mm), 6);
+        const arrow = new THREE.ArrowHelper(dir, point, length, "#e8823a", Math.min(4, length * 0.35), Math.min(2.6, length * 0.22));
+        arrow.traverse((o) => {
+            if (o.material) {
+                o.material.depthTest = false;
+                o.material.transparent = true;
+            }
+            o.renderOrder = 31;
+        });
+        this.dragArrow = arrow;
+        this.scene.add(arrow);
+    }
+
+    /** Distance straight into a part from a point on its surface until the ray leaves it. */
+    wallAt(mesh, point, normal) {
+        const side = mesh.material.side;
+        mesh.material.side = THREE.DoubleSide;
+        const dir = new THREE.Vector3(...normal).negate();
+        const ray = new THREE.Raycaster(new THREE.Vector3(...point).addScaledVector(dir, 0.002), dir);
+        const hit = ray.intersectObject(mesh, false).find((h) => h.distance > 0.005);
+        mesh.material.side = side;
+        return hit ? hit.distance + 0.002 : null;
+    }
+
+    /** Draw measurement points and the line between the first two. */
+    setMeasureMarks(points = []) {
+        if (this.measureGroup) {
+            this.scene.remove(this.measureGroup);
+            this.measureGroup.traverse((o) => {
+                o.geometry?.dispose();
+                o.material?.dispose();
+            });
+            this.measureGroup = null;
+        }
+        if (!points.length) return;
+        const group = new THREE.Group();
+        const color = "#e8823a";
+        const dots = new THREE.Points(
+            new THREE.BufferGeometry().setFromPoints(points.map((p) => new THREE.Vector3(...p))),
+            new THREE.PointsMaterial({ color, size: 9, sizeAttenuation: false, depthTest: false, transparent: true }),
+        );
+        dots.renderOrder = 30;
+        group.add(dots);
+        if (points.length >= 2) {
+            const line = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints(points.slice(0, 2).map((p) => new THREE.Vector3(...p))),
+                new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true }),
+            );
+            line.renderOrder = 30;
+            group.add(line);
+        }
+        this.measureGroup = group;
+        this.scene.add(group);
     }
 
     /**

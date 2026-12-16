@@ -19,7 +19,9 @@ HINGE_Z = BOX_H + HINGE_D / 2  # worked out: shown read-only
 - Section comments: "# == Name ==" (or "# --- Name ---"). Put the 4 to 8 values a user is most likely to change in the first section, "Main".
 - Comment: [unit] Short name (min..max) then the source: # [mm] Rod diameter (6..12) drawing. The short name is the row label, so keep it under 30 characters, plain English, no value in it.
 - Values the user may change are plain numbers. Anything computed from others is an expression; the panel shows it read-only.
-- Integers stay integers (KNUCKLES = 3, not 3.0). Ranges are the values the design still builds and works across; test the ends.
+- Integers stay integers (KNUCKLES = 3, not 3.0). Ranges are the values the design still builds and works across.
+- Test the ranges before you finish: python -W ignore -m sweep builds the design at each range's ends (in parallel, about a second a build) and prints the ones that break a check, split the part or fail to build, with the value where they stop working. Fix the design so the range holds, or narrow the range to what works. The app runs the same check and shows the user ranges that don't hold.
+- Comment worked-out values too (# [mm] Hinge axis height): the comment is the row label. Without one the panel spells the name out (BOX_D reads "Box depth"), which can guess wrong.
 - Only numbers here. Strings, tuples and shapes go in the part files.
 
 ## parts/<name>.py
@@ -43,6 +45,8 @@ shapes = panda.parts("box", "lid")          # builds changed parts in parallel, 
 panda.export(shapes["box"], "box", label="Box", print_pose=...)
 panda.export(shapes["lid"], "lid", label="Lid", print_pose=...)
 - The export name matches the part file name, so the panel knows which file makes which part.
+- group="Hinge" puts a part in a subassembly: the parts list folds each group, the BOM keeps them together. Give designs with more than about 6 parts groups.
+- Export repeated parts once per placement, moved: for i, x in enumerate(xs): panda.export(foot.moved(Location((x, 0, 0))), f"foot_{i}", group="Feet"). Copies of a solid (moved or rotated, not mirrored) are counted together: one BOM row with the quantity, one row in the parts list.
 - panda.part("arm", length=90) builds one part with build(length=90) for variants.
 - Output says "[part] arm: cached" or "built in 1.4 s". A rebuild after a small change should rebuild only the part you touched.
 
@@ -71,11 +75,13 @@ Threads under M6 print poorly: use screw_hole plus a nut trap or an insert inste
 # Assemblies
 panda.joint("hinge", "box", "lid", kind="revolute", origin=(0, -BOX_D / 2, HINGE_Z), axis=(1, 0, 0), range=(0, 110), label="Lid hinge")
 panda.joint("drawer", "frame", "drawer", kind="slider", axis=(0, -1, 0), range=(0, 80))
-panda.motion_check("hinge")        # sweeps the range; prints and saves where parts collide
+panda.motion_check("hinge")        # sweeps the range; prints and saves where parts collide and the closest approach
+panda.joint("gear_b", "frame", "gear_b", kind="revolute", origin=(30, 0, 5), axis=(0, 0, 1), range=(-720, 720), follows="gear_a", ratio=-0.5)  # coupled: turns with gear_a
 panda.hardware("M3 x 8 socket screw", 4, spec="ISO 4762")
 panda.hardware("Magnet", 2, spec="6 x 3 mm N52", note="glue in")
 - Parent and child are export names. The axis follows the right-hand rule: check with render after posing, or read motion_check, that positive values open the part away from its parent.
 - The user moves joints and explodes the assembly in the viewer; motion_check's clashes show in red on the slider. A clash is a design bug: fix the geometry or the range, not the check.
+- follows= and ratio= couple a joint to another (gears, a cam and its follower, linkages): the user drives the leader and the follower moves with it, and motion_check on the leader checks both.
 - List every bought part with hardware(): it is the user's bill of materials.
 
 # Checks the user can trust

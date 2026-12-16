@@ -4,7 +4,7 @@
     // asked for, search flattens everything, and part chips narrow it to the
     // values that shape one part. Hovering a value fades the parts it does not
     // touch. Drag a name to scrub a value; type a number or a sum (56+4).
-    import { SlidersHorizontal, Search, X, ChevronRight, Undo2, LoaderCircle, CircleCheck, CircleAlert, RotateCcw, Sparkles, Lock } from "@lucide/svelte";
+    import { SlidersHorizontal, Search, X, ChevronRight, Undo2, LoaderCircle, CircleCheck, CircleAlert, RotateCcw, Sparkles, Lock, TriangleAlert, ShieldCheck } from "@lucide/svelte";
     import { fly, slide } from "svelte/transition";
     import { cubicOut } from "svelte/easing";
     import { prefersReducedMotion } from "svelte/motion";
@@ -27,6 +27,8 @@
     let edited = $state({}); // name -> value when the panel first saw it, for edited dots and resets
     let searchEl = $state();
     let seq = 0;
+    let sweeping = $state(null); // { done, total } while the range check runs
+    let narrowing = $state(false);
 
     async function load() {
         const mine = ++seq;
@@ -35,6 +37,7 @@
         loadError = r?.error || "";
         if (r?.error) return;
         info = r;
+        sweeping = r.sweeping || null;
         // The first section starts open; the rest wait to be asked for.
         if (!open.size) {
             const first = groupsOf(r.params)[0];
@@ -68,8 +71,17 @@
             }
         };
         addEventListener("keydown", key);
+        const off = window.panda.on.sweep((e) => {
+            if (e.projectId !== projectId) return;
+            if (e.running) sweeping = { done: e.done, total: e.total };
+            else {
+                sweeping = null;
+                load();
+            }
+        });
         return () => {
             removeEventListener("keydown", key);
+            off();
             onfocus?.(null);
         };
     });
@@ -275,6 +287,51 @@
     const ms = (t) => (prefersReducedMotion.current ? 0 : t);
 
     const failing = $derived(result?.requirements?.filter((r) => !r.passed) || []);
+
+    // ---- range check -------------------------------------------------------
+    // What building the design at each range's ends found (runtime/lib/sweep.py).
+    const checked = (p) => info?.sweep?.params?.[p.name] || null;
+    const broken = $derived(params.filter((p) => p.editable && checked(p)?.safe));
+    const rangesChecked = $derived(params.filter((p) => p.editable && checked(p)).length);
+    // Where a value stops working: the first failing end beyond it, with why.
+    function limitFor(p, v) {
+        const r = checked(p);
+        if (!r?.safe) return null;
+        const [lo, hi] = r.safe;
+        if (v > hi + 1e-9 && r.max.ok === false) return { side: "above", at: hi, reason: r.max.reason };
+        if (v < lo - 1e-9 && r.min.ok === false) return { side: "below", at: lo, reason: r.min.reason };
+        return null;
+    }
+    const rangeTip = (p) => {
+        const r = checked(p);
+        if (!r) return "";
+        if (!r.safe) return r.narrowed ? "Range narrowed to what builds" : `Builds and passes its checks from ${show(p.min, p)} to ${show(p.max, p)}`;
+        return [r.min, r.max].filter((e) => e.ok === false).map((e) => `Fails at ${show(e.value, p)}: ${e.reason}`).join("\n") + `\nWorks from ${show(r.safe[0], p)} to ${show(r.safe[1], p)}`;
+    };
+    // The parts of the track the range check found broken, as [from%, to%].
+    function badZones(p) {
+        const r = checked(p);
+        if (!r?.safe || p.min == null || p.max == null || p.max <= p.min) return [];
+        const pct = (v) => ((v - p.min) / (p.max - p.min)) * 100;
+        const zones = [];
+        if (r.min.ok === false) zones.push([0, pct(r.safe[0])]);
+        if (r.max.ok === false) zones.push([pct(r.safe[1]), 100]);
+        return zones;
+    }
+    async function narrow() {
+        narrowing = true;
+        const r = await window.panda.params.narrow(projectId);
+        narrowing = false;
+        if (r?.error) result = { ok: false, error: r.error };
+        load();
+    }
+    function fixRanges() {
+        const lines = broken.map((p) => {
+            const r = checked(p);
+            return `${p.label} (${p.name}) works ${show(r.safe[0], p)} to ${show(r.safe[1], p)}${p.unit ? " " + p.unit : ""}; ${[r.min, r.max].filter((e) => e.ok === false).map((e) => `at ${show(e.value, p)}: ${e.reason}`).join("; ")}`;
+        });
+        askPanda?.(`The range check found parameters that don't hold across their stated ranges:\n${lines.map((l) => "- " + l).join("\n")}\nFix the design so these ranges work, or narrow a range where the limit is real.`);
+    }
     const nameList = (list) => list.map((n) => byName.get(n)?.label || n).join(", ");
     const partNames = (list) => list.map((n) => partLabel(parts.find((p) => p.name === n) || { name: n, info: {} })).join(", ");
 </script>
@@ -299,6 +356,22 @@
             <input class="search" bind:this={searchEl} bind:value={query} placeholder={`Search ${params.length} parameters`} spellcheck="false" onkeydown={(e) => e.key === "Escape" && query && (e.stopPropagation(), (query = ""))} />
             {#if query}<button class="clear" onclick={() => (query = "")} aria-label="Clear search"><X size={12} /></button>{/if}
         </label>
+        {#if sweeping || info?.sweep}
+            <div class="ranges" class:bad={broken.length && !sweeping}>
+                {#if sweeping}
+                    <LoaderCircle size={12} class="spin" />
+                    <span class="rtext">Checking ranges{sweeping.total ? ` ${sweeping.done}/${sweeping.total}` : "…"}</span>
+                {:else if broken.length}
+                    <TriangleAlert size={12} />
+                    <span class="rtext" title={broken.map((p) => `${p.label}: ${rangeTip(p).replace(/\n/g, " · ")}`).join("\n")}>{broken.length} range{broken.length === 1 ? "" : "s"} don’t hold</span>
+                    <button onclick={narrow} disabled={narrowing || locked} title="Rewrite the ranges in the source to what was shown to work">Narrow</button>
+                    {#if askPanda}<button onclick={fixRanges} disabled={locked} title="Ask Panda to make the design work across the stated ranges">Fix with Panda</button>{/if}
+                {:else if rangesChecked}
+                    <ShieldCheck size={12} />
+                    <span class="rtext">All {rangesChecked} ranges build and pass their checks</span>
+                {/if}
+            </div>
+        {/if}
         {#if chips.length > 1}
             <div class="chips" role="radiogroup" aria-label="Show parameters for">
                 <button class="chip" class:on={!scopePart} role="radio" aria-checked={!scopePart} onclick={() => (scope = null)}>All</button>
@@ -345,11 +418,14 @@
                                 {@const was = edited[p.name]}
                                 {@const isEdited = p.name in edited && round(p.value, p) !== round(was, p)}
                                 {@const working = busy?.names.includes(p.name)}
-                                <div class="row" role="group" class:working onpointerenter={() => hover(p)} title={p.description || p.name}>
+                                {@const range = checked(p)}
+                                {@const limit = limitFor(p, current(p))}
+                                <div class="row" role="group" class:working class:risky={limit} onpointerenter={() => hover(p)} title={[p.description || p.name, rangeTip(p)].filter(Boolean).join("\n")}>
                                     <span class="name" class:scrubbable={!locked} role="slider" tabindex="-1" aria-valuenow={current(p)} aria-label={p.label}
                                         onpointerdown={(e) => scrubStart(e, p)} onpointermove={scrubMove} onpointerup={scrubEnd} onpointercancel={scrubEnd}>
                                         {#if isEdited}<i class="dot" title={`Was ${show(was, p)}${p.unit ? " " + p.unit : ""}`}></i>{/if}
                                         <span class="label">{p.label}</span>
+                                        {#if range?.safe}<span class="warn" aria-label="Range does not hold"><TriangleAlert size={11} /></span>{/if}
                                     </span>
                                     <span class="field" class:invalid={drafts[p.name] != null && Number.isNaN(evaluate(drafts[p.name]))}>
                                         <input id={`param-${p.name}`} value={drafts[p.name] ?? show(p.value, p)} disabled={locked} inputmode="decimal" spellcheck="false"
@@ -360,8 +436,16 @@
                                     {#if isEdited && !locked}
                                         <button class="reset" onclick={() => reset(p)} title={`Back to ${show(was, p)}${p.unit ? " " + p.unit : ""}`} aria-label={`Reset ${p.label}`}><RotateCcw size={11} /></button>
                                     {:else}<span class="reset-space"></span>{/if}
-                                    {#if f != null}<span class="track" aria-hidden="true"><span class="fill" style:width={`${f * 100}%`}></span></span>{/if}
+                                    {#if f != null}
+                                        <span class="track" class:shown={range?.safe} aria-hidden="true">
+                                            {#each badZones(p) as [a, b], i (i)}<span class="zone" style:left={`${a}%`} style:width={`${b - a}%`}></span>{/each}
+                                            <span class="fill" style:width={`${f * 100}%`}></span>
+                                        </span>
+                                    {/if}
                                 </div>
+                                {#if limit}
+                                    <p class="why" transition:slide={{ duration: ms(160) }}>Fails {limit.side} {show(limit.at, p)}{p.unit ? " " + p.unit : ""}: {limit.reason}</p>
+                                {/if}
                             {/each}
                             {#if derived.length}
                                 {#if derivedShown.has(g.name) || flat}
@@ -724,6 +808,70 @@
         height: 100%;
         border-radius: 1px;
         background: var(--muted);
+    }
+    .warn {
+        display: inline-grid;
+        flex: none;
+        color: var(--warn);
+    }
+    .track.shown {
+        opacity: 1;
+    }
+    .zone {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        border-radius: 1px;
+        background: var(--warn);
+        opacity: 0.55;
+    }
+    .fill {
+        position: relative;
+    }
+    .row.risky .field {
+        border-color: color-mix(in srgb, var(--warn) 60%, transparent);
+    }
+    .why {
+        margin: -2px 10px 4px;
+        font-size: 11px;
+        line-height: 1.35;
+        color: var(--warn);
+    }
+    .ranges {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 8px 10px 0;
+        padding: 0 4px 0 10px;
+        min-height: 28px;
+        border-radius: 10px;
+        font-size: 11.5px;
+        color: var(--muted);
+        background: var(--bg-2);
+    }
+    .ranges.bad {
+        color: var(--warn);
+        background: var(--warn-bg);
+    }
+    .rtext {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--text);
+    }
+    .ranges button {
+        height: 22px;
+        padding: 0 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--text);
+        background: var(--surface, var(--bg));
+    }
+    .ranges button:disabled {
+        opacity: 0.5;
     }
     .row.derived .name, .calc {
         color: var(--muted);

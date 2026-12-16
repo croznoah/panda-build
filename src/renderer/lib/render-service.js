@@ -1,5 +1,5 @@
 // Loads a project's exported parts and answers the agent's render requests.
-import { parseParts, layoutPrint, renderSheet, renderThumb, renderOverlay } from "./viewer.js";
+import { parsePartsAsync, layoutPrint, renderSheet, renderThumb, renderOverlay } from "./viewer.js";
 import * as THREE from "three";
 import { applyTheme, themeOf } from "./theme-color.js";
 
@@ -16,14 +16,16 @@ export async function loadParts(projectId, layout = "assembled", only = null, ro
         return [];
     }
     const chosen = manifest.filter((p) => (!only?.length || only.includes(p.name)) && !(layout === "print" && p.reference));
-    const loaded = [];
-    for (const p of chosen) {
+    // Read the files in parallel; parsing happens off the main thread.
+    const loaded = (await Promise.all(chosen.map(async (p) => {
         try {
             const rel = root + (layout === "print" ? `out/print/${p.name}.stl` : `out/${p.name}.stl`);
-            loaded.push({ name: p.name, buffer: await window.panda.files.binary(projectId, rel), info: p });
-        } catch {}
-    }
-    const parsed = parseParts(loaded);
+            return { name: p.name, buffer: await window.panda.files.binary(projectId, rel), info: p };
+        } catch {
+            return null;
+        }
+    }))).filter(Boolean);
+    const parsed = await parsePartsAsync(loaded);
     parsed.forEach((p, i) => {
         p.info = loaded[i].info;
         p.reference = !!p.info.reference;
