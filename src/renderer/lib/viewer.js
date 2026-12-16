@@ -286,6 +286,7 @@ export class Viewer {
             if (this.needsFit) this.resizeCanvas();
             if (this.tween?.(performance.now())) this.tween = null;
             if (this.morph) this.stepMorph();
+            if (this.highlightFades?.length) this.stepHighlightFades();
             this.controls.update();
             this.renderer.render(this.scene, this.camera);
         };
@@ -510,28 +511,81 @@ export class Viewer {
         this.pickHandlers = { down, up };
     }
 
-    /** Draw picked faces (triangles) and edges (polylines) over their parts. */
+    /**
+     * Draw picked faces (triangles) and edges (polylines) over their parts.
+     * A highlight that stays is kept as is; new ones fade in and removed ones fade out.
+     */
     setHighlights(items = []) {
         this.highlights = items;
-        if (this.highlightGroup) {
-            this.scene.remove(this.highlightGroup);
-            this.highlightGroup.traverse((o) => (o.geometry?.dispose(), o.material?.dispose()));
+        if (!this.highlightGroup) {
+            this.highlightGroup = new THREE.Group();
+            this.scene.add(this.highlightGroup);
         }
-        this.highlightGroup = null;
-        if (!items.length || !this.group) return;
-        const group = new THREE.Group();
-        const box = new THREE.Box3().setFromObject(this.group);
-        const tube = Math.max(0.15, box.getSize(new THREE.Vector3()).length() / 320);
-        for (const item of items) {
+        const old = this.highlightObjects || new Map();
+        const kept = new Map();
+        const tube = this.group ? Math.max(0.15, new THREE.Box3().setFromObject(this.group).getSize(new THREE.Vector3()).length() / 320) : 0;
+        for (const item of this.group ? items : []) {
             const host = this.group.children.find((o) => o.isMesh && o.name === item.part);
-            const obj = host && highlightMesh(item.highlight, tube, { color: item.color || this.pickColor(item.part) });
-            if (!obj) continue;
+            if (!host) continue;
+            const color = item.color || this.pickColor(item.part);
+            const key = `${item.part}\n${item.description}\n${color}`;
+            let obj = old.get(key);
+            if (obj) old.delete(key);
+            else {
+                obj = highlightMesh(item.highlight, tube, { color });
+                if (!obj) continue;
+                this.highlightGroup.add(obj);
+                this.fadeHighlight(obj, 1);
+            }
             host.updateMatrixWorld();
             obj.matrix.copy(host.matrixWorld);
-            group.add(obj);
+            kept.set(key, obj);
         }
-        this.highlightGroup = group;
-        this.scene.add(group);
+        for (const obj of old.values()) this.fadeHighlight(obj, -1);
+        this.highlightObjects = kept;
+    }
+
+    /** Start fading one highlight in (dir 1) or out (dir -1), from wherever it is now. */
+    fadeHighlight(obj, dir) {
+        this.highlightFades ??= [];
+        let fade = this.highlightFades.find((f) => f.obj === obj);
+        if (!fade) {
+            const mats = [];
+            obj.traverse((o) => o.material && mats.push({ material: o.material, opacity: o.material.opacity, transparent: o.material.transparent }));
+            for (const { material } of mats) {
+                material.transparent = true;
+                material.needsUpdate = true;
+            }
+            fade = { obj, mats, shown: dir > 0 ? 0 : 1 };
+            this.highlightFades.push(fade);
+        }
+        fade.dir = dir;
+        fade.at = performance.now();
+        this.stepHighlightFades();
+    }
+
+    stepHighlightFades() {
+        const now = performance.now();
+        const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        this.highlightFades = this.highlightFades.filter((f) => {
+            f.shown = reduce ? (f.dir > 0 ? 1 : 0) : Math.min(1, Math.max(0, f.shown + (f.dir * (now - f.at)) / 220));
+            f.at = now;
+            const e = f.shown * f.shown * (3 - 2 * f.shown);
+            for (const m of f.mats) m.material.opacity = m.opacity * e;
+            if (f.dir > 0 && f.shown >= 1) {
+                for (const m of f.mats) {
+                    Object.assign(m.material, { opacity: m.opacity, transparent: m.transparent });
+                    m.material.needsUpdate = true;
+                }
+                return false;
+            }
+            if (f.dir < 0 && f.shown <= 0) {
+                f.obj.parent?.remove(f.obj);
+                f.obj.traverse((o) => (o.geometry?.dispose(), o.material?.dispose()));
+                return false;
+            }
+            return true;
+        });
     }
 
     /**

@@ -1,6 +1,9 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { Eye, EyeOff, Layers, LoaderCircle, X } from "@lucide/svelte";
+    import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert } from "@lucide/svelte";
+    import { fly, scale, slide } from "svelte/transition";
+    import { cubicOut } from "svelte/easing";
+    import { prefersReducedMotion } from "svelte/motion";
     import { Viewer, printMove, placement } from "./viewer.js";
     import { loadParts } from "./render-service.js";
     import { applyTheme, ghostColor } from "./theme-color.js";
@@ -198,6 +201,14 @@
         viewer.setHidden(hidden);
     }
 
+    // Selecting takes over the view: the layout switch and parts list step aside.
+    const selecting = $derived(ui.picking && canPick);
+    const pickState = $derived(pickBusy ? "busy" : pickNote ? "note" : "idle");
+    // While a click is being identified only the icon changes, so the bar stays still between picks.
+    const pickMessage = $derived(pickNote || "Click a face or edge");
+    let messageWidth = $state(0);
+    const ms = (t) => (prefersReducedMotion.current ? 0 : t);
+
     const fmt = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
     const printed = $derived(parts.filter((p) => !p.reference).length);
     const refs = $derived(parts.length - printed);
@@ -214,20 +225,48 @@
 
     {#if parts.length}
         <div class="toolbar">
-            <div class="float"><Segmented size="sm" bind:value={layout} options={[{ id: "assembled", label: "Assembled" }, { id: "print", label: "Print layout" }]} /></div>
+            <div class="float" class:away={selecting} inert={selecting}><Segmented size="sm" bind:value={layout} options={[{ id: "assembled", label: "Assembled" }, { id: "print", label: "Print layout" }]} /></div>
             <ViewCube {viewer} />
         </div>
 
-        {#if ui.picking && canPick}
-            <div class="pick-hint" role="status">
-                {#if pickBusy}<LoaderCircle size={13} class="spin" /> Identifying…
-                {:else if pickNote}{pickNote}
-                {:else}{`Click a face or edge to select it · Shift-click to add more${myPicks.length ? ` · ${myPicks.length} selected` : ""}`}{/if}
-                <button class="done" onclick={() => (ui.picking = false)} title="Stop selecting (Esc)">Done</button>
+        {#if selecting}
+            <div class="pick-wrap" transition:fly={{ y: -14, duration: ms(260), easing: cubicOut }}>
+                <div class="pick-bar" role="status" aria-live="polite">
+                    <span class="pick-icon" class:busy={pickState === "busy"} class:note={pickState === "note"} title={pickState === "busy" ? "Identifying…" : undefined}>
+                        {#key pickState}
+                            <span class="glyph" transition:scale={{ start: 0.5, duration: ms(200), easing: cubicOut }}>
+                                {#if pickState === "busy"}<LoaderCircle size={14} strokeWidth={2.2} class="spin" />
+                                {:else if pickState === "note"}<CircleAlert size={14} strokeWidth={2.2} />
+                                {:else}<MousePointer2 size={13} strokeWidth={2.3} />{/if}
+                            </span>
+                        {/key}
+                    </span>
+                    <span class="pick-text" style:width={messageWidth ? messageWidth + "px" : null}>
+                        {#key pickMessage}
+                            <span class="message" in:fly={{ y: 10, duration: ms(220), delay: ms(110), easing: cubicOut }} out:fly={{ y: -10, duration: ms(130) }}>{pickMessage}</span>
+                        {/key}
+                        <span class="message measure" aria-hidden="true" bind:offsetWidth={messageWidth}>{pickMessage}</span>
+                    </span>
+                    {#if pickState !== "note"}
+                        <span class="pick-more" transition:slide={{ axis: "x", duration: ms(240), easing: cubicOut }}>
+                            <span><kbd>Shift</kbd> adds more</span>
+                        </span>
+                    {/if}
+                    {#if myPicks.length}
+                        <span class="pick-count" transition:slide={{ axis: "x", duration: ms(240), easing: cubicOut }}>
+                            <span class="chip">
+                                {#key myPicks.length}<span class="n" in:fly={{ y: 5, duration: ms(180) }}>{myPicks.length}</span>{/key}
+                                selected
+                                <button onclick={clearPicks} title="Clear selection" aria-label="Clear selection"><X size={11} strokeWidth={2.4} /></button>
+                            </span>
+                        </span>
+                    {/if}
+                    <button class="done" onclick={() => (ui.picking = false)} title="Stop selecting (Esc)">Done</button>
+                </div>
             </div>
         {/if}
 
-        <div class="parts">
+        <div class="parts" class:away={selecting} inert={selecting}>
             <div class="parts-head"><Layers size={13} /> {printed} part{printed === 1 ? "" : "s"}{refs ? ` · ${refs} reference` : ""}</div>
             {#if parts.some((p) => p.overflow)}
                 <div class="overflow" role="status">Layout exceeds the build volume</div>
@@ -307,35 +346,145 @@
         backdrop-filter: blur(12px);
         box-shadow: var(--shadow-sm);
     }
-    .pick-hint {
+    /* Controls that step aside while selecting, and come back after. */
+    .float, .parts {
+        transition: opacity 0.26s var(--ease), transform 0.32s var(--ease), visibility 0s linear 0s;
+    }
+    .float.away, .parts.away {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transition: opacity 0.2s var(--ease), transform 0.28s var(--ease), visibility 0s linear 0.28s;
+    }
+    .float.away { transform: translateY(-8px); }
+    .parts.away { transform: translateY(12px); }
+    .pick-wrap {
         position: absolute;
-        left: 50%;
-        top: 62px;
-        transform: translateX(-50%);
-        height: 30px;
-        padding: 0 14px;
+        left: 0;
+        right: 0;
+        top: 14px;
+        display: flex;
+        justify-content: center;
+        pointer-events: none;
+    }
+    .pick-bar {
+        pointer-events: auto;
         display: flex;
         align-items: center;
-        gap: 7px;
+        height: 38px;
+        padding: 0 4px 0 5px;
         border-radius: 999px;
         background: var(--raised);
         backdrop-filter: blur(12px);
         border: 1px solid var(--line);
         box-shadow: var(--shadow-sm);
+        color: var(--text);
+        font-size: 13px;
+        white-space: nowrap;
+    }
+    .pick-icon {
+        position: relative;
+        display: grid;
+        flex: none;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        background: var(--accent);
+        color: var(--on-accent);
+        transition: background 0.24s var(--ease), color 0.24s var(--ease);
+    }
+    .pick-icon.busy { background: var(--bg-3); color: var(--text); }
+    .pick-icon.note { background: var(--warn-bg); color: var(--warn); }
+    .pick-icon .glyph {
+        grid-area: 1 / 1;
+        display: grid;
+        place-items: center;
+    }
+    /* Old and new messages share one cell while they cross; the cell's width follows the new one. */
+    .pick-text {
+        position: relative;
+        display: grid;
+        margin-left: 9px;
+        overflow: hidden;
+        transition: width 0.28s var(--ease);
+    }
+    .message {
+        grid-area: 1 / 1;
+        font-weight: 560;
+        line-height: 38px;
+    }
+    .measure {
+        position: absolute;
+        visibility: hidden;
+    }
+    .pick-more, .pick-count {
+        display: flex;
+        overflow: hidden;
+    }
+    .pick-more > span {
+        margin-left: 10px;
+        padding-left: 10px;
+        border-left: 1px solid var(--line-2);
+        color: var(--muted);
+        font-size: 12.5px;
+        line-height: 16px;
+    }
+    kbd {
+        display: inline-block;
+        margin-right: 3px;
+        padding: 0 5px;
+        border: 1px solid var(--line-2);
+        border-bottom-width: 2px;
+        border-radius: 5px;
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 15px;
+        color: var(--text-2);
+        background: var(--bg-1);
+    }
+    .chip {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        height: 26px;
+        margin-left: 10px;
+        padding: 0 3px 0 10px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--text) 7%, transparent);
         color: var(--text-2);
         font-size: 12.5px;
-        white-space: nowrap;
-        animation: rise 0.3s var(--ease);
+        font-weight: 560;
     }
-    .pick-hint .done {
-        margin: 0 -8px 0 4px;
-        padding: 3px 10px;
+    .chip .n {
+        display: inline-block;
+        min-width: 1ch;
+        color: var(--text);
+        font-variant-numeric: tabular-nums;
+    }
+    .chip button {
+        display: grid;
+        place-items: center;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        color: var(--muted);
+        transition: background 0.15s, color 0.15s;
+    }
+    .chip button:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
+    .done {
+        flex: none;
+        height: 30px;
+        margin-left: 8px;
+        padding: 0 14px;
         border-radius: 999px;
         background: var(--accent);
         color: var(--on-accent);
-        font-size: 12px;
-        font-weight: 560;
+        font-size: 12.5px;
+        font-weight: 600;
+        transition: background 0.15s;
     }
+    .done:hover { background: var(--accent-hover); }
     .parts {
         position: absolute;
         left: 14px;

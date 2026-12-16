@@ -321,7 +321,7 @@
         width: 36px;
         height: 36px;
         border-radius: 50%;
-        transition: background 0.2s var(--ease), transform 0.25s var(--spring);
+        transition: background 0.2s var(--ease), color 0.2s var(--ease), transform 0.25s var(--spring);
     }
     .attach.solo, .select {
         margin-right: auto;
