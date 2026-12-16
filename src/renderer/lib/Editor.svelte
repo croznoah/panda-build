@@ -346,6 +346,8 @@
     .editor {
         --gap: 16px;
         --inset: 12px;
+        /* Between the side panel and the stage. */
+        --split: 10px;
         height: 100%;
         display: flex;
         flex-direction: column;
@@ -580,11 +582,18 @@
             visibility 0s;
     }
     .divider {
-        width: var(--gap);
+        width: var(--split);
         flex: none;
         cursor: col-resize;
         position: relative;
+        z-index: 1;
         transition: width 0.28s var(--ease);
+    }
+    /* The gap is narrow, so the grab area reaches a few pixels over each card's edge. */
+    .divider::before {
+        content: "";
+        position: absolute;
+        inset: 0 -4px;
     }
     /* With the panel hidden the divider takes no room, so the model sits as close to the
        left edge as to the right; it stays grabbable in the window's edge inset. */
