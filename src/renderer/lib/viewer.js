@@ -360,6 +360,9 @@ function highlightMesh(highlight, tube, { color = "#1f6bff", opacity = 0.72 } = 
     return group;
 }
 
+const VIEW_FOV = 32;
+const HALF_FOV = THREE.MathUtils.degToRad(VIEW_FOV / 2);
+
 /** Interactive viewer bound to a container element. */
 export class Viewer {
     constructor(container, { dark = true, canvas = { w: 220, d: 220, h: 250 } } = {}) {
@@ -373,7 +376,7 @@ export class Viewer {
         container.appendChild(this.renderer.domElement);
         this.scene = new THREE.Scene();
         lights(this.scene);
-        this.camera = new THREE.PerspectiveCamera(32, 1, 0.5, 20000);
+        this.camera = new THREE.PerspectiveCamera(VIEW_FOV, 1, 0.5, 20000);
         // Parts are Z-up: orbit around the vertical axis like a CAD viewer.
         this.camera.up.set(0, 0, 1);
         this.camera.position.set(260, -330, 250);
@@ -419,6 +422,8 @@ export class Viewer {
         this.height = h;
         this.renderer.setSize(w, h, false);
         this.camera.aspect = w / h;
+        // Keep the shorter dimension in frame when the inspector narrows the viewport.
+        this.camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(HALF_FOV) / Math.min(1, this.camera.aspect)));
         this.camera.updateProjectionMatrix();
     }
 
@@ -666,7 +671,7 @@ export class Viewer {
         const d = bedView ? new THREE.Vector3(1, -1, 1.8) : new THREE.Vector3(...dir);
         d.normalize();
         const halfFov = THREE.MathUtils.degToRad(this.camera.fov / 2);
-        let dist = (radius / Math.sin(halfFov)) * 1.18;
+        let dist = (radius / Math.sin(HALF_FOV)) * 1.18;
         if (bedView) {
             // Fit the off-center volume by projecting its corners onto the camera axes.
             const right = new THREE.Vector3().crossVectors(this.camera.up, d).normalize();

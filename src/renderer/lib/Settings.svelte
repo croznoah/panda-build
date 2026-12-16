@@ -183,7 +183,6 @@
         padding-top: 12px;
         border-top: 1px solid var(--line);
     }
-    label:has(.switch) { cursor: pointer; }
     small {
         display: block;
         font-size: 12px;
@@ -212,37 +211,6 @@
         font-size: 11px;
         color: var(--text-2);
         pointer-events: none;
-    }
-    .switch {
-        appearance: none;
-        margin: 0;
-        width: 36px;
-        height: 22px;
-        flex: none;
-        border-radius: 999px;
-        background: var(--bg-3);
-        position: relative;
-        cursor: pointer;
-        transition: background 0.25s var(--ease);
-    }
-    .switch::after {
-        content: "";
-        position: absolute;
-        top: 3px;
-        left: 3px;
-        width: 16px;
-        height: 16px;
-        border-radius: 50%;
-        background: var(--surface);
-        box-shadow: var(--shadow-sm);
-        transition: transform 0.3s var(--spring);
-    }
-    .switch:checked {
-        background: var(--accent);
-    }
-    .switch:checked::after {
-        transform: translateX(14px);
-        background: var(--on-accent);
     }
     .sandbox h3, [role="alert"] { color: var(--bad); }
     .sandbox h3.ok { color: var(--ok); }

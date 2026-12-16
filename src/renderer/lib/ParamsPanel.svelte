@@ -1,7 +1,7 @@
 <script>
     // The design's parameters, on the canvas. Built to stay calm with hundreds of
-    // values: sections fold (the first stays open), worked-out values hide until
-    // asked for, search flattens everything, and part chips narrow it to the
+    // values: sections fold (the first stays open), calculated values hide until
+    // asked for, search flattens everything, and a part filter narrows it to the
     // values that shape one part. Hovering a value fades the parts it does not
     // touch. Drag a name to scrub a value; type a number or a sum (56+4).
     import { SlidersHorizontal, Search, X, ChevronRight, Undo2, LoaderCircle, CircleCheck, CircleAlert, RotateCcw, Sparkles, Lock, TriangleAlert, ShieldCheck } from "@lucide/svelte";
@@ -12,7 +12,7 @@
     import { partLabel } from "./part-label.js";
 
     // parts: the loaded parts ({ name, info: { source, label }, reference }).
-    // scope: a part name to narrow to (bindable, set by clicking a part).
+    // scope: the selected part name, or null for the whole assembly.
     let { projectId, version, filesVersion, parts = [], locked = false, scope = $bindable(null), onfocus, onclose, askPanda } = $props();
 
     let info = $state(null);
@@ -25,7 +25,6 @@
     let result = $state(null); // the last rebuild's outcome
     let undo = $state([]); // [{ name, from, to }]
     let edited = $state({}); // name -> value when the panel first saw it, for edited dots and resets
-    let searchEl = $state();
     let seq = 0;
     let sweeping = $state(null); // { done, total } while the range check runs
     let narrowing = $state(false);
@@ -63,7 +62,6 @@
         });
     });
     onMount(() => {
-        requestAnimationFrame(() => searchEl?.focus({ preventScroll: true }));
         const key = (e) => {
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey && undo.length && !e.target.closest?.("input:not(.search)")) {
                 e.preventDefault();
@@ -107,8 +105,8 @@
         }
         return map;
     });
-    const chips = $derived(parts.filter((p) => !p.reference && p.info?.source && info?.parts?.[p.info.source]?.length));
-    const scopePart = $derived(chips.find((p) => p.name === scope) || null);
+    const filterParts = $derived(parts.filter((p) => !p.reference && p.info?.source && info?.parts?.[p.info.source]?.length));
+    const scopePart = $derived(filterParts.find((p) => p.name === scope) || null);
     const inScope = (p) => !scopePart || (info?.parts?.[scopePart.info.source] || []).includes(p.name);
 
     function groupsOf(list) {
@@ -347,15 +345,34 @@
     </header>
 
     {#if locked}
-        <div class="locked"><Lock size={12} /> Panda is working. Parameters unlock when it finishes.</div>
+        <div class="locked"><Lock size={12} /> Editing resumes when Panda finishes.</div>
     {/if}
 
     {#if params.length}
-        <label class="search">
-            <Search size={13} />
-            <input class="search" bind:this={searchEl} bind:value={query} placeholder={`Search ${params.length} parameters`} spellcheck="false" onkeydown={(e) => e.key === "Escape" && query && (e.stopPropagation(), (query = ""))} />
-            {#if query}<button class="clear" onclick={() => (query = "")} aria-label="Clear search"><X size={12} /></button>{/if}
-        </label>
+        <div class="filters">
+            <div class="search">
+                <Search size={14} />
+                <input class="search" bind:value={query} placeholder="Search" aria-label="Search parameters" spellcheck="false"
+                    onkeydown={(e) => {
+                        if (e.key !== "Escape") return;
+                        e.stopPropagation();
+                        if (query) query = "";
+                        else onclose();
+                    }} />
+                {#if query}<button class="clear" onclick={() => (query = "")} aria-label="Clear search"><X size={12} /></button>{/if}
+            </div>
+            {#if filterParts.length > 1}
+                <select aria-label="Filter by part" value={scopePart?.name || ""} onchange={(e) => { scope = e.currentTarget.value || null; onfocus?.(null); }}
+                    title={scopePart ? partLabel(scopePart) : "All parts"}
+                    onpointerenter={() => scopePart && onfocus?.(new Set([scopePart.name]))}
+                    onpointerleave={() => onfocus?.(null)}>
+                    <option value="">All parts</option>
+                    {#each filterParts as c (c.name)}
+                        <option value={c.name}>{partLabel(c)}</option>
+                    {/each}
+                </select>
+            {/if}
+        </div>
         {#if sweeping || info?.sweep}
             <div class="ranges" class:bad={broken.length && !sweeping}>
                 {#if sweeping}
@@ -363,21 +380,13 @@
                     <span class="rtext">Checking ranges{sweeping.total ? ` ${sweeping.done}/${sweeping.total}` : "…"}</span>
                 {:else if broken.length}
                     <TriangleAlert size={12} />
-                    <span class="rtext" title={broken.map((p) => `${p.label}: ${rangeTip(p).replace(/\n/g, " · ")}`).join("\n")}>{broken.length} range{broken.length === 1 ? "" : "s"} don’t hold</span>
-                    <button onclick={narrow} disabled={narrowing || locked} title="Rewrite the ranges in the source to what was shown to work">Narrow</button>
+                    <span class="rtext" title={broken.map((p) => `${p.label}: ${rangeTip(p).replace(/\n/g, " · ")}`).join("\n")}>{broken.length} {broken.length === 1 ? "range failed" : "ranges failed"}</span>
+                    <button onclick={narrow} disabled={narrowing || locked} title="Rewrite the ranges in the source to what was shown to work">Limit ranges</button>
                     {#if askPanda}<button onclick={fixRanges} disabled={locked} title="Ask Panda to make the design work across the stated ranges">Fix with Panda</button>{/if}
                 {:else if rangesChecked}
                     <ShieldCheck size={12} />
-                    <span class="rtext">All {rangesChecked} ranges build and pass their checks</span>
+                    <span class="rtext">{rangesChecked} range{rangesChecked === 1 ? "" : "s"} passed</span>
                 {/if}
-            </div>
-        {/if}
-        {#if chips.length > 1}
-            <div class="chips" role="radiogroup" aria-label="Show parameters for">
-                <button class="chip" class:on={!scopePart} role="radio" aria-checked={!scopePart} onclick={() => (scope = null)}>All</button>
-                {#each chips as c (c.name)}
-                    <button class="chip" class:on={scopePart?.name === c.name} role="radio" aria-checked={scopePart?.name === c.name} onclick={() => (scope = scopePart?.name === c.name ? null : c.name)} onpointerenter={() => onfocus?.(new Set([c.name]))} onpointerleave={() => onfocus?.(null)}>{partLabel(c)}</button>
-                {/each}
             </div>
         {/if}
     {/if}
@@ -425,10 +434,10 @@
                                         onpointerdown={(e) => scrubStart(e, p)} onpointermove={scrubMove} onpointerup={scrubEnd} onpointercancel={scrubEnd}>
                                         {#if isEdited}<i class="dot" title={`Was ${show(was, p)}${p.unit ? " " + p.unit : ""}`}></i>{/if}
                                         <span class="label">{p.label}</span>
-                                        {#if range?.safe}<span class="warn" aria-label="Range does not hold"><TriangleAlert size={11} /></span>{/if}
+                                        {#if range?.safe}<span class="warn" aria-label="Range failed"><TriangleAlert size={11} /></span>{/if}
                                     </span>
                                     <span class="field" class:invalid={drafts[p.name] != null && Number.isNaN(evaluate(drafts[p.name]))}>
-                                        <input id={`param-${p.name}`} value={drafts[p.name] ?? show(p.value, p)} disabled={locked} inputmode="decimal" spellcheck="false"
+                                        <input aria-label={p.label} id={`param-${p.name}`} value={drafts[p.name] ?? show(p.value, p)} disabled={locked} inputmode="decimal" spellcheck="false"
                                             oninput={(e) => (drafts[p.name] = e.currentTarget.value)} onkeydown={(e) => onkey(e, p)} onblur={() => onblur(p)} onfocus={(e) => e.currentTarget.select()} />
                                         {#if p.unit}<span class="unit">{p.unit}</span>{/if}
                                         {#if working}<LoaderCircle size={12} class="spin" />{/if}
@@ -443,6 +452,9 @@
                                         </span>
                                     {/if}
                                 </div>
+                                {#if range?.safe && !limit}
+                                    <p class="safe">Tested range {show(range.safe[0], p)}–{show(range.safe[1], p)} {p.unit || ""}</p>
+                                {/if}
                                 {#if limit}
                                     <p class="why" transition:slide={{ duration: ms(160) }}>Fails {limit.side} {show(limit.at, p)}{p.unit ? " " + p.unit : ""}: {limit.reason}</p>
                                 {/if}
@@ -458,7 +470,7 @@
                                     {/each}
                                 {/if}
                                 {#if !flat}
-                                    <button class="more" onclick={() => toggleDerived(g.name)}>{derivedShown.has(g.name) ? "Hide" : "Show"} {derived.length} worked-out value{derived.length === 1 ? "" : "s"}</button>
+                                    <button class="more" onclick={() => toggleDerived(g.name)}>{derivedShown.has(g.name) ? "Hide" : "Show"} {derived.length} calculated value{derived.length === 1 ? "" : "s"}</button>
                                 {/if}
                             {/if}
                         </div>
@@ -496,7 +508,7 @@
         top: 14px;
         right: 14px;
         bottom: 14px;
-        width: 330px;
+        width: var(--panel-width);
         display: flex;
         flex-direction: column;
         background: var(--raised);
@@ -553,11 +565,27 @@
         color: var(--muted);
         background: var(--bg-2);
     }
-    .search {
+    .filters {
+        display: flex;
+        gap: 8px;
+        margin: 0 12px;
+    }
+    select {
+        max-width: 46%;
+        padding: 0 6px;
+        border-radius: 9px;
+        border: 1px solid var(--line-2);
+        background: var(--surface);
+        font-size: 12px;
+        text-overflow: ellipsis;
+        cursor: pointer;
+    }
+    div.search {
+        flex: 1;
+        min-width: 0;
         display: flex;
         align-items: center;
         gap: 7px;
-        margin: 0 10px;
         padding: 0 8px 0 10px;
         height: 32px;
         border-radius: 10px;
@@ -579,29 +607,11 @@
         place-items: center;
         color: var(--muted);
     }
-    .chips {
-        display: flex;
-        gap: 5px;
-        padding: 8px 10px 2px;
-        overflow-x: auto;
-        scrollbar-width: none;
-    }
-    .chip {
-        flex: none;
-        height: 24px;
-        padding: 0 10px;
-        border-radius: 999px;
+    .search:focus-within { box-shadow: 0 0 0 1px var(--line-2); }
+    .safe {
+        margin: 0 10px 6px;
         font-size: 11.5px;
-        color: var(--muted);
-        background: var(--bg-2);
-        white-space: nowrap;
-    }
-    .chip:hover {
-        color: var(--text);
-    }
-    .chip.on {
-        background: var(--accent);
-        color: var(--on-accent);
+        color: var(--text-2);
     }
     .list {
         flex: 1;
@@ -643,15 +653,15 @@
         font-weight: 600;
     }
     .group + .group {
-        margin-top: 2px;
+        border-top: 1px solid var(--line);
     }
     .ghead {
         display: flex;
         align-items: center;
         gap: 4px;
         width: 100%;
-        height: 30px;
-        padding: 0 8px 0 4px;
+        height: 40px;
+        padding: 0 10px 0 6px;
         border-radius: 9px;
         color: var(--text);
         font-size: 12px;
@@ -708,10 +718,10 @@
     .row {
         position: relative;
         display: grid;
-        grid-template-columns: 1fr 112px 22px;
+        grid-template-columns: minmax(0, 1fr) 36% 22px;
         align-items: center;
         gap: 6px;
-        min-height: 32px;
+        min-height: 38px;
         padding: 0 4px 0 10px;
         border-radius: 9px;
     }
@@ -739,7 +749,7 @@
         display: flex;
         align-items: center;
         gap: 4px;
-        height: 26px;
+        height: 29px;
         padding: 0 8px;
         border-radius: 8px;
         background: var(--bg-2);
@@ -818,6 +828,7 @@
         opacity: 1;
     }
     .zone {
+        z-index: 1;
         position: absolute;
         top: 0;
         bottom: 0;
@@ -841,8 +852,9 @@
         display: flex;
         align-items: center;
         gap: 6px;
-        margin: 8px 10px 0;
-        padding: 0 4px 0 10px;
+        margin: 10px 12px 0;
+        flex-wrap: wrap;
+        padding: 6px 6px 6px 10px;
         min-height: 28px;
         border-radius: 10px;
         font-size: 11.5px;
@@ -854,7 +866,7 @@
         background: var(--warn-bg);
     }
     .rtext {
-        flex: 1;
+        flex: 1 0 auto;
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -870,6 +882,7 @@
         color: var(--text);
         background: var(--surface, var(--bg));
     }
+    .ranges button:hover:not(:disabled) { box-shadow: var(--shadow-sm); }
     .ranges button:disabled {
         opacity: 0.5;
     }

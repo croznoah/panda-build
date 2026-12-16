@@ -46,7 +46,7 @@
 
 <div class="stages" in:fly={{ y: -6, duration: ms(240), easing: cubicOut }} aria-label="Panda's progress">
     {#if compact}
-        {#if current}<span class="stage on"><i></i>{STAGES[index].label} <small>{index + 1}/5</small></span>{/if}
+        {#if index >= 0}<span class="stage on" title={STAGES.map((s) => s.label).join(" → ")}><i></i>{STAGES[index].label} <small>{index + 1}/{STAGES.length}</small></span>{/if}
     {:else}
         {#each STAGES as s, i (s.id)}
             {#if i}<span class="sep" class:lit={i <= index}></span>{/if}
@@ -59,7 +59,7 @@
     {#if checks}
         <span class="checks" class:bad={failing.length} title={checkTitle}>
             {#if failing.length}<CircleAlert size={12} strokeWidth={2.4} />{:else}<Check size={12} strokeWidth={2.6} />{/if}
-            {#key passed}<span in:fly={{ y: 5, duration: ms(180) }}>{passed}</span>{/key}&thinsp;/&thinsp;{checks.length} checks
+            <span>{passed}/{checks.length} checks</span>
         </span>
     {/if}
 </div>
@@ -69,8 +69,8 @@
         margin-left: auto;
         display: flex;
         align-items: center;
-        gap: 6px;
-        min-width: 0;
+        gap: 3px;
+        flex: none;
         font-size: 12px;
         white-space: nowrap;
     }
@@ -78,11 +78,11 @@
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        height: 24px;
-        padding: 0 9px;
+        height: 28px;
+        padding: 0 7px;
         border-radius: 999px;
         color: var(--muted);
-        opacity: 0.55;
+        opacity: 0.85;
         transition: color 0.2s, background 0.2s, opacity 0.2s;
     }
     .stage.done {
@@ -119,9 +119,9 @@
         display: inline-flex;
         align-items: center;
         gap: 4px;
-        height: 24px;
+        height: 28px;
         margin-left: 6px;
-        padding: 0 9px;
+        padding: 0 7px;
         border-radius: 999px;
         font-variant-numeric: tabular-nums;
         font-weight: 600;

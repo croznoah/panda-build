@@ -148,7 +148,11 @@
         // Switching layout on the same design animates each part between its
         // two places; a different design starts fresh.
         const switching = !newDesign && shownLayout !== layout;
-        if (newDesign) hidden = new Set();
+        if (newDesign) {
+            hidden = new Set();
+            partsExpanded = null;
+            shutGroups = new Set();
+        }
         const from = switching ? layoutMoves(parts, next, layout) : null;
         loadedFor = projectId + "|" + layout;
         const old = parts;
@@ -230,6 +234,10 @@
 
     // The parts list: copies of a part fold into its row, and named groups
     // (panda.export(group=)) into sections that open and close.
+    let workspaceWidth = $state(900);
+    let partsExpanded = $state(null);
+    const showParams = $derived(paramsOpen && canParams && parts.length > 0 && !selecting);
+    const partsOpen = $derived(partsExpanded ?? (!showParams && !motionOpen && !measuring && !pushing && !section && workspaceWidth >= 720));
     let shutGroups = $state(new Set());
     const partRows = $derived.by(() => {
         const names = new Set(parts.map((p) => p.name));
@@ -304,12 +312,14 @@
         if (!active) return;
         const key = (e) => {
             if (e.ctrlKey || e.metaKey || e.altKey || ui.menu || ui.lightbox || ui.settings) return;
-            if (e.target.closest?.("input, textarea, [contenteditable=true], select")) return;
+            if (e.target.closest?.("input:not([type=range]), textarea, [contenteditable=true], select")) return;
             if (e.key.toLowerCase() === "p" && canParams && parts.length) {
                 e.preventDefault();
                 paramsOpen = !paramsOpen;
-            } else if (e.key === "Escape" && paramsOpen && !ui.picking) {
-                paramsOpen = false;
+            } else if (e.key === "Escape" && !ui.picking) {
+                if (motionOpen) motionOpen = false;
+                else if (section) section = null;
+                else if (showParams) paramsOpen = false;
             }
         };
         addEventListener("keydown", key);
@@ -322,7 +332,6 @@
     let markSeq = 0;
     let labelEl = $state();
     let section = $state(null); // { axis, at, flip } while cutting
-    let sectionOpen = $state(false);
     let sectionSpan = $state({ min: 0, max: 100 });
     $effect(() => {
         if (ui.picking) {
@@ -341,10 +350,10 @@
         if (!canPush) pushing = false;
     });
     $effect(() => {
-        if (pushing) measuring = false;
+        if (pushing) motionOpen = measuring = false;
     });
     $effect(() => {
-        if (measuring) pushing = false;
+        if (measuring) motionOpen = pushing = false;
     });
     $effect(() => {
         version;
@@ -453,7 +462,6 @@
         untrack(() => {
             marks = [];
             section = null;
-            sectionOpen = false;
         });
     });
     $effect(() => {
@@ -483,14 +491,20 @@
             if (i >= 0 && r?.label) marks[i] = { ...marks[i], feature: r.label };
         }
     }
+    function toggleMotion() {
+        if (!motionOpen) {
+            pushing = measuring = false;
+            section = null;
+        }
+        motionOpen = !motionOpen;
+    }
     function openSection() {
         if (section) {
             section = null;
-            sectionOpen = false;
             return;
         }
+        motionOpen = false;
         setAxis("z");
-        sectionOpen = true;
     }
     function setAxis(axis) {
         const box = viewer?.contentBox();
@@ -503,7 +517,7 @@
         if (!active) return;
         const key = (e) => {
             if (e.ctrlKey || e.metaKey || e.altKey || ui.menu || ui.lightbox || ui.settings || ui.picking) return;
-            if (e.target.closest?.("input, textarea, [contenteditable=true], select")) return;
+            if (e.target.closest?.("input:not([type=range]), textarea, [contenteditable=true], select")) return;
             if (e.key.toLowerCase() === "d" && canPush && parts.length) {
                 e.preventDefault();
                 pushing = !pushing;
@@ -551,231 +565,239 @@
     const refs = $derived(parts.length - printed);
 </script>
 
-<div class="model" class:side={paramsOpen && canParams && parts.length && !selecting}>
-    <div class="canvas" class:ready={loaded} bind:this={host}></div>
-
-    {#if !parts.length && !planned.length && loaded && !loading}
-        <div class="hint">
-            {root ? "This version has no exported model" : previewing ? "The current design has no exported model" : `Blank canvas · ${canvas.w} × ${canvas.d} × ${canvas.h} mm`}
-        </div>
-    {/if}
-
-    {#if parts.length || planned.length}
-        <div class="toolbar">
-            {#if parts.length}
-                <div class="float" class:away={selecting} inert={selecting}><Segmented size="sm" bind:value={layout} options={[{ id: "assembled", label: "Assembled" }, { id: "print", label: "Print layout" }]} /></div>
-            {:else}<span></span>{/if}
-            {#if parts.length}
-                <div class="tools float" class:away={selecting} inert={selecting}>
-                    <button class="tool" class:on={measuring} onclick={() => (measuring = !measuring)} aria-pressed={measuring} title="Measure (M)"><Ruler size={15} /></button>
-                    {#if canPush}
-                        <button class="tool" class:on={pushing} onclick={() => (pushing = !pushing)} aria-pressed={pushing} title="Push/pull faces to change dimensions (D)"><Grab size={15} /></button>
-                    {/if}
-                    <button class="tool" class:on={!!section} onclick={openSection} aria-pressed={!!section} title={section ? "Remove section" : "Section view"}><Scissors size={15} /></button>
-                    {#if canMove}
-                        <button class="tool" class:on={motionOpen} onclick={() => (motionOpen = !motionOpen)} aria-pressed={motionOpen} title={joints.length ? "Move joints and explode" : "Exploded view"}>
-                            <Move3d size={15} />{#if joints.length}<span class="badge">{joints.length}</span>{/if}
-                        </button>
-                    {/if}
-                    {#if canParams}
-                        <button class="tool" class:on={paramsOpen} onclick={() => (paramsOpen = !paramsOpen)} aria-pressed={paramsOpen} title="Parameters (P)"><SlidersHorizontal size={15} /></button>
-                    {/if}
-                </div>
-            {/if}
-            <span class="grow"></span>
-            <ViewCube {viewer} />
-        </div>
-    {/if}
-
-    {#if section && sectionOpen && !selecting}
-        <div class="section-card" class:lower={measuring || pushing} transition:fly={{ y: -8, duration: ms(200), easing: cubicOut }}>
-            <Segmented size="sm" value={section.axis} onchange={(v) => setAxis(v)} options={[{ id: "x", label: "X" }, { id: "y", label: "Y" }, { id: "z", label: "Z" }]} />
-            <input type="range" min={sectionSpan.min} max={sectionSpan.max} step={Math.max(0.05, (sectionSpan.max - sectionSpan.min) / 400)} value={section.at} oninput={(e) => (section = { ...section, at: Number(e.currentTarget.value) })} aria-label="Section position" />
-            <span class="section-at">{section.axis.toUpperCase()} {mm(section.at)}</span>
-            <button class="tool" onclick={() => (section = { ...section, flip: !section.flip })} title="Keep the other side" aria-label="Flip section"><FlipVertical2 size={14} /></button>
-            <button class="tool" onclick={() => ((section = null), (sectionOpen = false))} title="Remove section" aria-label="Remove section"><X size={14} /></button>
-        </div>
-    {/if}
-
-    {#if measuring && !selecting}
-        <div class="measure-wrap" transition:fly={{ y: -10, duration: ms(240), easing: cubicOut }}>
-            <div class="measure-bar" role="status" aria-live="polite">
-                <Ruler size={14} />
-                {#if !marks.length}
-                    <span>Click a point on the model. A second click measures between them.</span>
-                {:else if marks.length === 1}
-                    <span><b>{markText(marks[0])}</b> <span class="muted">at {at(marks[0])}</span></span>
-                    <span class="muted">· click a second point</span>
-                {:else if measured}
-                    <span><strong>{mm(measured.distance)} mm</strong></span>
-                    <span class="muted">X {mm(measured.dx)} · Y {mm(measured.dy)} · Z {mm(measured.dz)}</span>
-                    {#if measured.gap != null}<span>· faces {mm(measured.gap)} mm apart</span>{:else if measured.angle != null}<span>· faces at {measured.angle.toFixed(1)}°</span>{/if}
-                {/if}
-                {#if marks.length === 2 && (marks[0].feature || marks[1].feature)}
-                    <span class="muted feat">{markText(marks[0])} → {markText(marks[1])}</span>
-                {/if}
-                <button class="done" onclick={() => (measuring = false)} title="Stop measuring (Esc)">Done</button>
-            </div>
-        </div>
-        {#if marks.length === 2 && measured}
-            <span class="measure-label" bind:this={labelEl}>{mm(measured.distance)} mm</span>
-        {/if}
-    {/if}
-
-    {#if pushing && !selecting}
-        <div class="measure-wrap" transition:fly={{ y: -10, duration: ms(240), easing: cubicOut }}>
-            <div class="measure-bar" class:warn={drag?.status === "error" || drag?.status === "warn" || dragTarget?.risky} role="status" aria-live="polite">
-                {#if drag?.status === "probing" || drag?.status === "rebuilding"}<LoaderCircle size={14} class="spin" />{:else}<Grab size={14} />{/if}
-                {#if !drag}
-                    <span>Drag a face to push or pull it. Panda finds the dimension that drives it.</span>
-                {:else if drag.status === "ready" && dragTarget}
-                    <span><strong>{dragTarget.p.label} {fmtV(dragTarget.p, dragTarget.p.value)} → {fmtV(dragTarget.p, dragTarget.value)}{dragTarget.p.unit ? " " + dragTarget.p.unit : ""}</strong></span>
-                    <span class="muted">face {drag.mm >= 0 ? "+" : ""}{mm(drag.mm)} mm{drag.fine ? "" : " · Shift for fine steps"}</span>
-                    {#if dragTarget.risky}<span>· outside the range that builds</span>{/if}
-                    {#if drag.candidates.length > 1}<span class="muted">· Tab: {drag.candidates.map((c, i) => (i === drag.pick ? "" : paramInfo?.params.find((p) => p.name === c.name)?.label)).filter(Boolean).join(", ")}</span>{/if}
-                {:else}
-                    <span>{drag.message}</span>
-                {/if}
-                <button class="done" onclick={() => (pushing = false)} title="Stop (Esc)">Done</button>
-            </div>
-        </div>
-    {/if}
-
-    {#if motionOpen && canMove && !selecting}
-        <AssemblyControls {joints} {parts} bind:values={jointValues} bind:explode onclose={() => (motionOpen = false)} />
-    {/if}
-
-    {#if paramsOpen && canParams && parts.length && !selecting}
+<div class="model">
+    {#if showParams}
         <ParamsPanel {projectId} {version} {filesVersion} {parts} {locked} {askPanda} bind:scope={paramScope} onfocus={(names) => viewer?.setFocus(names)} onclose={() => (paramsOpen = false)} />
     {/if}
 
-    {#if viewing != null && shownBuild}
-        <div class="earlier" transition:fly={{ y: -10, duration: ms(220), easing: cubicOut }}>
-            <History size={14} />
-            <span>Build {shownBuild.n} of {latest.n}{live ? " · Panda is still working" : ""}</span>
-            <button onclick={() => (viewing = null)}>Back to latest</button>
-        </div>
-    {/if}
+    <div class="workspace" class:side={showParams} bind:clientWidth={workspaceWidth}>
+        <div class="canvas" class:ready={loaded} bind:this={host}></div>
 
-    {#if look}
-        {#key look.at}
-            <div class="look" in:fly={{ x: 16, duration: ms(260), easing: cubicOut }}>
-                <div class="look-head">
-                    <ScanEye size={13} />
-                    <span title={look.caption}>{look.caption || "Checked the model"}</span>
-                    <button onclick={() => (dismissed = look.at)} title="Hide" aria-label="Hide Panda's check image"><X size={12} /></button>
+        {#if !parts.length && !planned.length && loaded && !loading}
+            <div class="hint">
+                {root ? "This version has no exported model" : previewing ? "The current design has no exported model" : `Blank canvas · ${canvas.w} × ${canvas.d} × ${canvas.h} mm`}
+            </div>
+        {/if}
+
+        {#if parts.length || planned.length}
+            <div class="toolbar">
+                {#if parts.length}
+                    <div class="float" class:away={selecting} inert={selecting}><Segmented size="sm" bind:value={layout} options={[{ id: "assembled", label: "Assembled" }, { id: "print", label: "Print layout" }]} /></div>
+                {:else}<span></span>{/if}
+                {#if parts.length}
+                    <div class="tools float" class:away={selecting} inert={selecting}>
+                        <button class="tool" class:on={measuring} onclick={() => (measuring = !measuring)} aria-pressed={measuring} title="Measure (M)"><Ruler size={15} /></button>
+                        {#if canPush}
+                            <button class="tool" class:on={pushing} onclick={() => (pushing = !pushing)} aria-pressed={pushing} title="Push/pull faces to change dimensions (D)"><Grab size={15} /></button>
+                        {/if}
+                        <button class="tool" class:on={!!section} onclick={openSection} aria-pressed={!!section} title={section ? "Remove section" : "Section view"}><Scissors size={15} /></button>
+                        {#if canMove || canParams}<span class="divider" aria-hidden="true"></span>{/if}
+                        {#if canMove}
+                            <button class="tool" class:on={motionOpen} onclick={toggleMotion} aria-pressed={motionOpen} title={joints.length ? "Move joints and explode" : "Exploded view"}>
+                                <Move3d size={15} />
+                            </button>
+                        {/if}
+                        {#if canParams}
+                            <button class="tool" class:on={paramsOpen} onclick={() => (paramsOpen = !paramsOpen)} aria-pressed={paramsOpen} title="Parameters (P)"><SlidersHorizontal size={15} /></button>
+                        {/if}
+                    </div>
+                {/if}
+                <span class="grow"></span>
+                <ViewCube {viewer} />
+            </div>
+        {/if}
+
+        <div class="instructions">
+            {#if section && !selecting}
+                <div class="section-card" transition:fly={{ y: -8, duration: ms(200), easing: cubicOut }}>
+                    <Segmented size="sm" value={section.axis} onchange={(v) => setAxis(v)} options={[{ id: "x", label: "X" }, { id: "y", label: "Y" }, { id: "z", label: "Z" }]} />
+                    <input type="range" min={sectionSpan.min} max={sectionSpan.max} step={Math.max(0.05, (sectionSpan.max - sectionSpan.min) / 400)} value={section.at} oninput={(e) => (section = { ...section, at: Number(e.currentTarget.value) })} aria-label="Section position" />
+                    <span class="section-at">{mm(section.at)} mm</span>
+                    <button class="tool" onclick={() => (section = { ...section, flip: !section.flip })} title="Keep the other side" aria-label="Flip section"><FlipVertical2 size={14} /></button>
+                    <button class="tool" onclick={() => (section = null)} title="Remove section" aria-label="Remove section"><X size={14} /></button>
                 </div>
-                <ProjectImage {projectId} rel={look.image} alt={look.caption} class="look-img" />
-            </div>
-        {/key}
-    {/if}
+            {/if}
 
-    {#if builds.length && shownBuild && !selecting}
-        <div class="builds" transition:fly={{ y: 12, duration: ms(260), easing: cubicOut }}>
-            <div class="build-text">
-                <span class="build-title"><strong>Build {shownBuild.n}</strong>{shownBuild.caption ? ` · ${shownBuild.caption}` : ""}</span>
-                <span class="build-change">{shownBuild.change}{checksText(shownBuild.checks)}</span>
-            </div>
-            <div class="steps" bind:this={stripEl}>
-                {#each builds as b (b.n)}
-                    <button
-                        class="step"
-                        class:on={b === shownBuild}
-                        class:fail={b.checks && b.checks.passed < b.checks.total}
-                        onclick={() => (viewing = b === latest ? null : b.n)}
-                        title={`Build ${b.n}${b.caption ? ": " + b.caption : ""}\n${b.change}${checksText(b.checks)}`}
-                        aria-pressed={b === shownBuild}
-                        in:scale={{ start: 0.6, duration: ms(220) }}>{b.n}</button>
-                {/each}
-                {#if live}<span class="step next" title="Panda is working on the next build"><LoaderCircle size={12} class="spin" /></span>{/if}
-            </div>
+            {#if measuring && !selecting}
+                <div class="measure-wrap" transition:fly={{ y: -10, duration: ms(240), easing: cubicOut }}>
+                    <div class="measure-bar" role="status" aria-live="polite">
+                        <Ruler size={14} />
+                        {#if !marks.length}
+                            <span>Select two points to measure the distance.</span>
+                        {:else if marks.length === 1}
+                            <span><b>{markText(marks[0])}</b> <span class="muted">at {at(marks[0])}</span></span>
+                            <span class="muted">· click a second point</span>
+                        {:else if measured}
+                            <span><strong>{mm(measured.distance)} mm</strong></span>
+                            <span class="muted">X {mm(measured.dx)} · Y {mm(measured.dy)} · Z {mm(measured.dz)}</span>
+                            {#if measured.gap != null}<span>· faces {mm(measured.gap)} mm apart</span>{:else if measured.angle != null}<span>· faces at {measured.angle.toFixed(1)}°</span>{/if}
+                        {/if}
+                        {#if marks.length === 2 && (marks[0].feature || marks[1].feature)}
+                            <span class="muted feat">{markText(marks[0])} → {markText(marks[1])}</span>
+                        {/if}
+                        <button class="done" onclick={() => (measuring = false)} title="Stop measuring (Esc)">Done</button>
+                    </div>
+                </div>
+            {/if}
+
+            {#if pushing && !selecting}
+                <div class="measure-wrap" transition:fly={{ y: -10, duration: ms(240), easing: cubicOut }}>
+                    <div class="measure-bar" class:warn={drag?.status === "error" || drag?.status === "warn" || dragTarget?.risky} role="status" aria-live="polite">
+                        {#if drag?.status === "probing" || drag?.status === "rebuilding"}<LoaderCircle size={14} class="spin" />{:else}<Grab size={14} />{/if}
+                        {#if !drag}
+                            <span>Drag a face to change its dimension. Hold Shift for finer steps.</span>
+                        {:else if drag.status === "ready" && dragTarget}
+                            <span><strong>{dragTarget.p.label} {fmtV(dragTarget.p, dragTarget.p.value)} → {fmtV(dragTarget.p, dragTarget.value)}{dragTarget.p.unit ? " " + dragTarget.p.unit : ""}</strong></span>
+                            <span class="muted">face {drag.mm >= 0 ? "+" : ""}{mm(drag.mm)} mm{drag.fine ? "" : " · Shift for fine steps"}</span>
+                            {#if dragTarget.risky}<span>· outside the range that builds</span>{/if}
+                            {#if drag.candidates.length > 1}<span class="muted">· Tab: {drag.candidates.map((c, i) => (i === drag.pick ? "" : paramInfo?.params.find((p) => p.name === c.name)?.label)).filter(Boolean).join(", ")}</span>{/if}
+                        {:else}
+                            <span>{drag.message}</span>
+                        {/if}
+                        <button class="done" onclick={() => (pushing = false)} title="Stop (Esc)">Done</button>
+                    </div>
+                </div>
+            {/if}
         </div>
-    {/if}
+        {#if measuring && !selecting && marks.length === 2 && measured}
+            <span class="measure-label" bind:this={labelEl}>{mm(measured.distance)} mm</span>
+        {/if}
+        {#if motionOpen && canMove && !selecting}
+            <AssemblyControls {joints} {parts} bind:values={jointValues} bind:explode onclose={() => (motionOpen = false)} />
+        {/if}
 
-    {#if parts.length || planned.length}
+        {#if look}
+            {#key look.at}
+                <div class="look" in:fly={{ x: 16, duration: ms(260), easing: cubicOut }}>
+                    <div class="look-head">
+                        <ScanEye size={13} />
+                        <span title={look.caption}>{look.caption || "Checked the model"}</span>
+                        <button onclick={() => (dismissed = look.at)} title="Hide" aria-label="Hide Panda's check image"><X size={12} /></button>
+                    </div>
+                    <ProjectImage {projectId} rel={look.image} alt={look.caption} class="look-img" />
+                </div>
+            {/key}
+        {/if}
 
-        {#if selecting}
-            <div class="pick-wrap" transition:fly={{ y: -14, duration: ms(260), easing: cubicOut }}>
-                <div class="pick-bar" role="status" aria-live="polite">
-                    <span class="pick-icon" class:busy={pickState === "busy"} class:note={pickState === "note"} title={pickState === "busy" ? "Identifying…" : undefined}>
-                        {#key pickState}
-                            <span class="glyph" transition:scale={{ start: 0.5, duration: ms(200), easing: cubicOut }}>
-                                {#if pickState === "busy"}<LoaderCircle size={14} strokeWidth={2.2} class="spin" />
-                                {:else if pickState === "note"}<CircleAlert size={14} strokeWidth={2.2} />
-                                {:else}<MousePointer2 size={13} strokeWidth={2.3} />{/if}
-                            </span>
-                        {/key}
+        {#if builds.length && shownBuild && !selecting}
+            {@const change = workspaceWidth >= 540 || !shownBuild.checks ? shownBuild.change : ""}
+            <div class="builds" class:stack={partsOpen && workspaceWidth < 720} transition:fly={{ y: 12, duration: ms(260), easing: cubicOut }}>
+                {#if viewing != null}
+                    <button class="earlier" onclick={() => (viewing = null)}><History size={13} /> Back to latest</button>
+                {/if}
+                <div class="build-text" title={[shownBuild.caption, shownBuild.change].filter(Boolean).join(" · ")}>
+                    <span class="build-title"><strong>Build {shownBuild.n}</strong>{shownBuild.caption ? ` · ${shownBuild.caption}` : ""}</span>
+                    <span class="build-change">
+                        {change}{change && shownBuild.checks ? " · " : ""}
+                        {#if shownBuild.checks}<span class:warning={shownBuild.checks.passed < shownBuild.checks.total}>{shownBuild.checks.passed}/{shownBuild.checks.total} checks</span>{/if}
                     </span>
-                    <span class="pick-text" style:width={messageWidth ? messageWidth + "px" : null}>
-                        {#key pickMessage}
-                            <span class="message" in:fly={{ y: 10, duration: ms(220), delay: ms(110), easing: cubicOut }} out:fly={{ y: -10, duration: ms(130) }}>{pickMessage}</span>
-                        {/key}
-                        <span class="message measure" aria-hidden="true" bind:offsetWidth={messageWidth}>{pickMessage}</span>
-                    </span>
-                    {#if pickState !== "note"}
-                        <span class="pick-more" transition:slide={{ axis: "x", duration: ms(240), easing: cubicOut }}>
-                            <span><kbd>Shift</kbd> adds more</span>
-                        </span>
-                    {/if}
-                    {#if myPicks.length}
-                        <span class="pick-count" transition:slide={{ axis: "x", duration: ms(240), easing: cubicOut }}>
-                            <span class="chip">
-                                {#key myPicks.length}<span class="n" in:fly={{ y: 5, duration: ms(180) }}>{myPicks.length}</span>{/key}
-                                selected
-                                <button onclick={clearPicks} title="Clear selection" aria-label="Clear selection"><X size={11} strokeWidth={2.4} /></button>
-                            </span>
-                        </span>
-                    {/if}
-                    <button class="done" onclick={() => (ui.picking = false)} title="Stop selecting (Esc)">Done</button>
+                </div>
+                <div class="steps" role="group" aria-label="Build history" bind:this={stripEl}>
+                    {#each builds as b (b.n)}
+                        <button
+                            class="step"
+                            aria-label={`Build ${b.n}${checksText(b.checks)}`}
+                            class:on={b === shownBuild}
+                            class:past={b.n < shownBuild.n}
+                            onclick={() => (viewing = b === latest ? null : b.n)}
+                            title={`Build ${b.n}${b.caption ? ": " + b.caption : ""}\n${b.change}${checksText(b.checks)}`}
+                            aria-pressed={b === shownBuild}
+                            in:scale={{ start: 0.6, duration: ms(220) }}></button>
+                    {/each}
+                    {#if live}<span class="step next" title="Panda is working on the next build"></span>{/if}
                 </div>
             </div>
         {/if}
 
-        <div class="parts" class:away={selecting} inert={selecting}>
-            <div class="parts-head"><Layers size={13} />
-                {#if parts.length}{printed} part{printed === 1 ? "" : "s"}{refs ? ` · ${refs} reference` : ""}{planned.length ? ` · ${planned.length} still planned` : ""}
-                {:else}{planned.length} planned part{planned.length === 1 ? "" : "s"}{/if}</div>
-            {#if parts.some((p) => p.overflow)}
-                <div class="overflow" role="status">Layout exceeds the build volume</div>
-            {/if}
-            {#each partSections as sec (sec.name)}
-                {@const all = sec.rows.flatMap((r) => r.names)}
-                {@const shut = grouped && sec.name && shutGroups.has(sec.name)}
-                {#if grouped && sec.name}
-                    <div class="pgroup" class:off={all.every((n) => hidden.has(n))}>
-                        <button class="pgroup-name" onclick={() => (shutGroups = shutGroups.has(sec.name) ? new Set([...shutGroups].filter((g) => g !== sec.name)) : new Set([...shutGroups, sec.name]))} aria-expanded={!shut}>
-                            <span class="chev" class:open={!shut}><ChevronRight size={12} /></span>{sec.name}<span class="pcount">{all.length}</span>
-                        </button>
-                        <button class="pgroup-eye" onclick={() => toggleAll(all)} onpointerenter={() => viewer?.setFocus(new Set(all))} onpointerleave={() => viewer?.setFocus(null)} title={all.every((n) => hidden.has(n)) ? "Show group" : "Hide group"} aria-label={`Show or hide ${sec.name}`}>
-                            {#if all.every((n) => hidden.has(n))}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
-                        </button>
-                    </div>
-                {/if}
-                {#if !shut}
-                    {#each sec.rows as { p, names } (p.name)}
-                        {@const off = names.every((n) => hidden.has(n))}
-                        <button class="part" class:nested={grouped && sec.name} class:off onclick={() => toggleAll(names)} aria-pressed={!off} title={off ? "Show part" : "Hide part"}>
-                            <img class="preview" src={p.preview} alt="" draggable="false" />
-                            <span class="ptext">
-                                <span class="pname" title={names.join(", ")}>{names.length > 1 ? partLabel(p).replace(/[\s_-]*\d+$/, "") : partLabel(p)}{#if names.length > 1}<span class="reftag">×{names.length}</span>{/if}{#if p.reference}<span class="reftag">reference</span>{/if}</span>
-                                <span class="dims">{p.info.size.map(fmt).join(" × ")} mm</span>
+        {#if parts.length || planned.length}
+
+            {#if selecting}
+                <div class="pick-wrap" transition:fly={{ y: -14, duration: ms(260), easing: cubicOut }}>
+                    <div class="pick-bar" role="status" aria-live="polite">
+                        <span class="pick-icon" class:busy={pickState === "busy"} class:note={pickState === "note"} title={pickState === "busy" ? "Identifying…" : undefined}>
+                            {#key pickState}
+                                <span class="glyph" transition:scale={{ start: 0.5, duration: ms(200), easing: cubicOut }}>
+                                    {#if pickState === "busy"}<LoaderCircle size={14} strokeWidth={2.2} class="spin" />
+                                    {:else if pickState === "note"}<CircleAlert size={14} strokeWidth={2.2} />
+                                    {:else}<MousePointer2 size={13} strokeWidth={2.3} />{/if}
+                                </span>
+                            {/key}
+                        </span>
+                        <span class="pick-text" style:width={messageWidth ? messageWidth + "px" : null}>
+                            {#key pickMessage}
+                                <span class="message" in:fly={{ y: 10, duration: ms(220), delay: ms(110), easing: cubicOut }} out:fly={{ y: -10, duration: ms(130) }}>{pickMessage}</span>
+                            {/key}
+                            <span class="message measure" aria-hidden="true" bind:offsetWidth={messageWidth}>{pickMessage}</span>
+                        </span>
+                        {#if pickState !== "note"}
+                            <span class="pick-more" transition:slide={{ axis: "x", duration: ms(240), easing: cubicOut }}>
+                                <span><kbd>Shift</kbd> adds more</span>
                             </span>
-                            {#if off}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
-                        </button>
+                        {/if}
+                        {#if myPicks.length}
+                            <span class="pick-count" transition:slide={{ axis: "x", duration: ms(240), easing: cubicOut }}>
+                                <span class="chip">
+                                    {#key myPicks.length}<span class="n" in:fly={{ y: 5, duration: ms(180) }}>{myPicks.length}</span>{/key}
+                                    selected
+                                    <button onclick={clearPicks} title="Clear selection" aria-label="Clear selection"><X size={11} strokeWidth={2.4} /></button>
+                                </span>
+                            </span>
+                        {/if}
+                        <button class="done" onclick={() => (ui.picking = false)} title="Stop selecting (Esc)">Done</button>
+                    </div>
+                </div>
+            {/if}
+
+            <div class="parts" class:folded={!partsOpen} class:away={selecting} inert={selecting}>
+                <button class="parts-head" aria-expanded={partsOpen} onclick={() => (partsExpanded = !partsOpen)}><Layers size={13} />
+                    {#if parts.length}{printed} part{printed === 1 ? "" : "s"}{refs ? ` · ${refs} reference` : ""}{planned.length ? ` · ${planned.length} still planned` : ""}
+                    {:else}{planned.length} planned part{planned.length === 1 ? "" : "s"}{/if}
+                    <span class="chev" class:open={partsOpen}><ChevronRight size={14} /></span>
+                </button>
+                {#if parts.some((p) => p.overflow)}
+                    <div class="overflow" role="status">Layout exceeds the build volume</div>
+                {/if}
+                {#if partsOpen}
+                    {#each partSections as sec (sec.name)}
+                        {@const all = sec.rows.flatMap((r) => r.names)}
+                        {@const shut = grouped && sec.name && shutGroups.has(sec.name)}
+                        {#if grouped && sec.name}
+                            <div class="pgroup" class:off={all.every((n) => hidden.has(n))}>
+                                <button class="pgroup-name" onclick={() => (shutGroups = shutGroups.has(sec.name) ? new Set([...shutGroups].filter((g) => g !== sec.name)) : new Set([...shutGroups, sec.name]))} aria-expanded={!shut}>
+                                    <span class="chev" class:open={!shut}><ChevronRight size={12} /></span>{sec.name}<span class="pcount">{all.length}</span>
+                                </button>
+                                <button class="pgroup-eye" onclick={() => toggleAll(all)} onpointerenter={() => viewer?.setFocus(new Set(all))} onpointerleave={() => viewer?.setFocus(null)} title={all.every((n) => hidden.has(n)) ? "Show group" : "Hide group"} aria-label={`Show or hide ${sec.name}`}>
+                                    {#if all.every((n) => hidden.has(n))}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
+                                </button>
+                            </div>
+                        {/if}
+                        {#if !shut}
+                            {#each sec.rows as { p, names } (p.name)}
+                                {@const off = names.every((n) => hidden.has(n))}
+                                <button class="part" class:nested={grouped && sec.name} class:off onclick={() => toggleAll(names)} aria-pressed={!off} title={off ? "Show part" : "Hide part"}>
+                                    <img class="preview" src={p.preview} alt="" draggable="false" />
+                                    <span class="ptext">
+                                        <span class="pname" title={names.join(", ")}>{names.length > 1 ? partLabel(p).replace(/[\s_-]*\d+$/, "") : partLabel(p)}{#if names.length > 1}<span class="reftag">×{names.length}</span>{/if}{#if p.reference}<span class="reftag">reference</span>{/if}</span>
+                                        <span class="dims">{p.info.size.map(fmt).join(" × ")} mm</span>
+                                    </span>
+                                    {#if off}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
+                                </button>
+                            {/each}
+                        {/if}
+                    {/each}
+                    {#each planned as p (p.name)}
+                        <div class="part planned" title="Planned: Panda has not built this part yet">
+                            <span class="preview ghostbox"><Box size={18} strokeWidth={1.6} /></span>
+                            <span class="ptext">
+                                <span class="pname">{p.label || partLabel({ name: p.name, reference: p.reference, info: {} })}<span class="reftag">{p.reference ? "reference" : "planned"}</span></span>
+                                <span class="dims">≈ {p.size.map(fmt).join(" × ")} mm</span>
+                            </span>
+                        </div>
                     {/each}
                 {/if}
-            {/each}
-            {#each planned as p (p.name)}
-                <div class="part planned" title="Planned: Panda has not built this part yet">
-                    <span class="preview ghostbox"><Box size={18} strokeWidth={1.6} /></span>
-                    <span class="ptext">
-                        <span class="pname">{p.label || partLabel({ name: p.name, reference: p.reference, info: {} })}<span class="reftag">{p.reference ? "reference" : "planned"}</span></span>
-                        <span class="dims">≈ {p.size.map(fmt).join(" × ")} mm</span>
-                    </span>
-                </div>
-            {/each}
-        </div>
-    {/if}
+            </div>
+        {/if}
+    </div>
 </div>
 
 <style>
@@ -784,7 +806,18 @@
         flex: 1;
         min-height: 0;
         background: var(--viewer-bg);
+        --panel-width: min(330px, 48%);
+    }
+    .workspace {
+        position: absolute;
+        inset: 0;
         container: model / inline-size;
+    }
+    .workspace.side {
+        right: calc(var(--panel-width) + 14px);
+    }
+    .workspace.side .look {
+        display: none;
     }
     .canvas {
         position: absolute;
@@ -838,44 +871,48 @@
     .grow {
         flex: 1;
     }
-    .section-card {
+    .instructions {
         position: absolute;
-        top: 62px;
-        left: 50%;
-        transform: translateX(-50%);
+        inset: 60px 14px auto;
+        display: flex;
+        flex-direction: column-reverse;
+        align-items: center;
+        gap: 8px;
+        pointer-events: none;
+        z-index: 2;
+    }
+    .section-card {
+        pointer-events: auto;
+        max-width: 100%;
         display: flex;
         align-items: center;
         gap: 8px;
-        padding: 5px 6px 5px 8px;
-        border-radius: 14px;
+        padding: 4px 6px 4px 4px;
+        border-radius: 999px;
         background: var(--raised);
         backdrop-filter: blur(14px);
         border: 1px solid var(--line);
         box-shadow: var(--shadow);
         z-index: 3;
     }
-    .section-card.lower {
-        top: 116px;
+    .section-card :global(.segmented.sm button) {
+        width: 26px;
+        justify-content: center;
+        padding: 0;
     }
     .section-card input[type="range"] {
-        width: 180px;
+        width: 150px;
+        min-width: 32px;
         accent-color: var(--accent);
     }
     .section-at {
-        min-width: 64px;
+        white-space: nowrap;
         font-family: var(--mono);
         font-size: 11.5px;
         color: var(--muted);
     }
     .measure-wrap {
-        position: absolute;
-        left: 0;
-        right: 0;
-        top: 62px;
-        display: flex;
-        justify-content: center;
-        pointer-events: none;
-        z-index: 4;
+        max-width: 100%;
     }
     .measure-bar {
         pointer-events: auto;
@@ -883,7 +920,7 @@
         align-items: center;
         flex-wrap: wrap;
         gap: 8px;
-        max-width: min(760px, calc(100% - 40px));
+        max-width: 680px;
         min-height: 40px;
         padding: 6px 6px 6px 14px;
         border-radius: 14px;
@@ -920,8 +957,8 @@
         top: 0;
         padding: 2px 7px;
         border-radius: 7px;
-        background: #e8823a;
-        color: #fff;
+        background: var(--accent);
+        color: var(--on-accent);
         font-family: var(--mono);
         font-size: 11.5px;
         font-weight: 650;
@@ -931,9 +968,9 @@
     }
     .tools {
         display: flex;
-        gap: 4px;
+        gap: 3px;
         padding: 3px;
-        border-radius: 12px;
+        border-radius: 999px;
         background: var(--raised);
         backdrop-filter: blur(12px);
         box-shadow: var(--shadow-sm);
@@ -942,10 +979,11 @@
         position: relative;
         display: grid;
         place-items: center;
-        width: 30px;
+        width: 28px;
         height: 28px;
-        border-radius: 9px;
-        color: var(--muted);
+        flex: none;
+        border-radius: 50%;
+        color: var(--text-2);
     }
     .tool:hover {
         color: var(--text);
@@ -955,29 +993,12 @@
         background: var(--accent);
         color: var(--on-accent);
     }
-    .badge {
-        position: absolute;
-        right: 1px;
-        top: 0;
-        min-width: 13px;
-        height: 13px;
-        padding: 0 3px;
-        border-radius: 7px;
-        font-size: 9px;
-        font-weight: 700;
-        line-height: 13px;
-        background: var(--text);
-        color: var(--bg);
-    }
-    /* With the parameters panel open, the right-hand overlays move to its left. */
-    .model.side .toolbar {
-        right: 358px;
-    }
-    .model.side .builds {
-        right: 358px;
-    }
-    .model.side .look {
-        display: none;
+    .divider {
+        align-self: center;
+        margin: 0 2px;
+        width: 1px;
+        height: 16px;
+        background: var(--line-2);
     }
     .float :global(.segmented) {
         background: var(--raised);
@@ -1128,25 +1149,44 @@
         left: 14px;
         bottom: 14px;
         max-width: calc(100% - 28px);
-        min-width: 260px;
+        width: 264px;
         background: var(--raised);
         backdrop-filter: blur(12px);
         border: 1px solid var(--line);
         box-shadow: var(--shadow);
         border-radius: 18px;
         padding: 8px;
-        max-height: 45%;
+        max-height: 50%;
         overflow-y: auto;
         animation: rise 0.45s var(--ease);
     }
+    .parts.folded {
+        width: fit-content;
+        max-width: 260px;
+        padding: 3px;
+    }
     .parts-head {
+        width: 100%;
+        min-height: 30px;
+        border-radius: 10px;
         display: flex;
         align-items: center;
         gap: 6px;
-        font-size: 11.5px;
         font-weight: 600;
+        padding: 0 8px;
+        font-size: 12.5px;
+        color: var(--text);
+    }
+    .parts-head:hover {
+        background: var(--accent-bg);
+    }
+    .parts-head .chev {
+        display: grid;
+        margin-left: auto;
         color: var(--muted);
-        padding: 2px 8px 6px;
+    }
+    .parts-head .chev.open {
+        transform: rotate(90deg);
     }
     .overflow {
         color: var(--warn);
@@ -1223,8 +1263,8 @@
         background: var(--accent-bg);
     }
     .preview {
-        width: 42px;
-        height: 40px;
+        width: 34px;
+        height: 32px;
         object-fit: contain;
         flex: none;
         filter: drop-shadow(0 2px 1px rgb(0 0 0 / 0.10));
@@ -1235,7 +1275,6 @@
         display: flex;
         flex-direction: column;
         gap: 1px;
-        padding-right: 14px;
     }
     .pname {
         display: flex;
@@ -1273,7 +1312,7 @@
         filter: none;
     }
     /* Floating cards on the canvas share one look. */
-    .builds, .look, .earlier {
+    .builds, .look {
         position: absolute;
         background: var(--raised);
         backdrop-filter: blur(12px);
@@ -1283,13 +1322,16 @@
     .builds {
         right: 14px;
         bottom: 14px;
-        width: min(380px, calc(100% - 330px));
-        min-width: 230px;
-        border-radius: 18px;
-        padding: 10px 10px 8px 14px;
-        display: flex;
-        flex-direction: column;
+        width: min(380px, calc(100% - 300px));
+        border-radius: 16px;
+        padding: 9px 12px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 36%;
+        align-items: center;
         gap: 8px;
+    }
+    .builds.stack {
+        bottom: calc(50% + 24px);
     }
     .build-text {
         display: flex;
@@ -1311,77 +1353,51 @@
         font-size: 11.5px;
         color: var(--muted);
     }
+    .build-change .warning {
+        color: var(--warn);
+    }
     .steps {
         display: flex;
-        gap: 5px;
         overflow-x: auto;
         scrollbar-width: none;
-        padding: 1px;
     }
     .step {
-        flex: none;
+        flex: 1 0 20px;
         display: grid;
-        place-items: center;
-        min-width: 26px;
-        height: 24px;
-        padding: 0 6px;
-        border-radius: 999px;
-        font-size: 11.5px;
-        font-weight: 600;
-        font-variant-numeric: tabular-nums;
-        color: var(--muted);
-        background: var(--bg-2);
-        position: relative;
-        transition: background 0.15s, color 0.15s;
+        align-items: center;
+        height: 28px;
+        padding: 0 2px;
+        outline-offset: -2px;
+        border-radius: 6px;
     }
-    .step:hover {
-        color: var(--text);
-        background: var(--bg-3);
-    }
-    .step.on {
-        background: var(--accent);
-        color: var(--on-accent);
-    }
-    .step.fail::after {
+    .step::before {
         content: "";
-        position: absolute;
-        right: 1px;
-        top: 1px;
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        background: var(--warn);
+        height: 5px;
+        border-radius: 999px;
+        background: var(--bg-3);
+        transition: background 0.18s, transform 0.18s var(--ease);
     }
-    .step.next {
-        background: none;
-        border: 1.5px dashed var(--line-2);
+    .step.past::before {
+        background: var(--muted);
+    }
+    .step.on::before, button.step:hover::before {
+        background: var(--accent);
+        transform: scaleY(1.4);
+    }
+    .step.next::before {
+        background: var(--muted);
+        animation: pulse 1.4s infinite;
     }
     .earlier {
-        left: 50%;
-        top: 14px;
-        transform: translateX(-50%);
+        grid-column: 1 / -1;
         display: flex;
         align-items: center;
-        gap: 8px;
-        height: 34px;
-        padding: 0 4px 0 12px;
-        border-radius: 999px;
-        font-size: 12.5px;
-        color: var(--text);
-        white-space: nowrap;
-    }
-    .earlier button {
-        height: 26px;
-        padding: 0 11px;
-        border-radius: 999px;
-        background: var(--accent);
-        color: var(--on-accent);
+        gap: 6px;
         font-size: 12px;
         font-weight: 600;
+        color: var(--text);
     }
-    .earlier button:hover {
-        background: var(--accent-hover);
-    }
+    .earlier:hover { text-decoration: underline; }
     .look {
         right: 14px;
         top: 132px;
@@ -1423,16 +1439,26 @@
         width: 100%;
         aspect-ratio: 4 / 3;
     }
-    /* Narrow canvas: the build strip moves up out of the parts list's way. */
-    @container model (max-width: 640px) {
-        .builds {
-            width: auto;
-            left: 14px;
-            bottom: auto;
-            top: 64px;
-        }
-        .look {
-            display: none;
-        }
+    @container model (max-width: 719px) {
+        .builds { width: min(365px, calc(100% - 160px)); }
+        .parts.folded { max-width: 122px; }
+        .look { display: none; }
+    }
+    @container model (max-width: 570px) {
+        .toolbar { flex-wrap: wrap; }
+        .toolbar :global(.widget) { position: absolute; right: 0; top: 0; scale: .72; transform-origin: top right; }
+        .tools { order: 1; }
+        .toolbar .grow { flex-basis: 100%; height: 0; }
+        .instructions { top: 108px; }
+        .section-card { gap: 4px; }
+        .section-card input[type="range"] { width: 80px; }
+    }
+    @container model (max-width: 310px) {
+        .section-card { flex-wrap: wrap; justify-content: center; padding: 6px 18px; }
+    }
+    @container model (max-width: 520px) {
+        .builds { width: calc(100% - 28px); bottom: 62px; }
+        .builds.stack { bottom: calc(50% + 24px); }
+        .toolbar :global(.widget) { scale: .54; }
     }
 </style>

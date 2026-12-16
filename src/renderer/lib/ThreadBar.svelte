@@ -46,20 +46,20 @@
 
 <div class="bar" class:overview={chatList}>
     {#if chatList}
-        <h2>Previous Threads</h2>
+        <h2>Chats</h2>
         <button class="new" onclick={() => enter()} title="New chat in this design">
             <SquarePen size={15} />
             <span>New chat</span>
         </button>
     {:else}
-        <button class="icon-btn back" title="Back to threads" aria-label="Back to threads" onclick={() => chatList = true}><ArrowLeft size={17} /></button>
+        <button class="icon-btn back" title="Back to chats" aria-label="Back to chats" onclick={() => chatList = true}><ArrowLeft size={17} /></button>
         <span class="name" title={current?.title}>{current?.title || "Chat"}</span>
         {#if othersRunning}<span class="thread-busy" title="Working in another chat"><WorkingDots size={11} label="Working in another chat" /></span>{:else if othersUnread}<span class="dot" aria-label="New replies in another chat"></span>{/if}
     {/if}
 </div>
 
 {#if chatList}
-    <nav class="list" aria-label="Threads in this design">
+    <nav class="list" aria-label="Chats in this design">
         {#each groups as [period, chats] (period)}
             <h3>{period}</h3>
             {#each chats as t (t.id)}
@@ -86,7 +86,7 @@
                 </div>
             {/each}
         {:else}
-            <p>Send a message to start your first thread.</p>
+            <p>Send a message to start your first chat.</p>
         {/each}
     </nav>
 {/if}

@@ -28,12 +28,13 @@
     <header>
         <Move3d size={14} />
         <h3>Motion</h3>
+        {#if joints.length}<span class="count">{joints.length} joint{joints.length === 1 ? "" : "s"}</span>{/if}
         <span class="grow"></span>
-        <button class="icon" onclick={resetAll} disabled={!moved} title="Put everything back" aria-label="Put everything back"><RotateCcw size={13} /></button>
+        <button class="icon" onclick={resetAll} disabled={!moved} title="Reset motion" aria-label="Reset motion"><RotateCcw size={13} /></button>
         <button class="icon" onclick={onclose} title="Close" aria-label="Close"><X size={14} /></button>
     </header>
     <label class="row">
-        <span class="top"><span class="label">Explode</span><span class="val">{Math.round(explode * 100)}%</span></span>
+        <span class="top"><span class="label">Exploded view</span><span class="val">{Math.round(explode * 100)}%</span></span>
         <input type="range" min="0" max="1" step="0.01" bind:value={explode} />
     </label>
     {#each joints.filter((j) => !j.follows) as j (j.name)}
@@ -51,14 +52,15 @@
                         <i style:left={`${at(j, c.from)}%`} style:width={`max(3px, ${at(j, c.to) - at(j, c.from)}%)`}></i>
                     {/each}
                 </span>
-                <input type="range" min={j.range[0]} max={j.range[1]} step={stepOf(j)} value={v} oninput={(e) => (values = { ...values, [j.name]: Number(e.currentTarget.value) })} ondblclick={() => (values = { ...values, [j.name]: j.rest })} />
+                <input type="range" aria-label={j.label || j.name} min={j.range[0]} max={j.range[1]} step={stepOf(j)} value={v} oninput={(e) => (values = { ...values, [j.name]: Number(e.currentTarget.value) })} ondblclick={() => (values = { ...values, [j.name]: j.rest })} />
             </span>
+            <span class="bounds" aria-hidden="true"><span>{j.range[0]}{unit(j)}</span><span>{j.range[1]}{unit(j)}</span></span>
             {#if clash}
                 <span class="note"><CircleAlert size={11} /> {name(clash.part)} hits {name(clash.other)} here</span>
             {:else if j.clashes == null}
-                <span class="note quiet">Not checked for collisions</span>
+                <span class="note quiet">Collisions not checked</span>
             {:else if j.min_gap}
-                <span class="note quiet">Clear over its travel · closest {j.min_gap.mm.toFixed(2)} mm at {+Number(j.min_gap.at).toFixed(1)}{unit(j)}</span>
+                <span class="note quiet">Minimum clearance {j.min_gap.mm.toFixed(2)} mm at {+Number(j.min_gap.at).toFixed(1)}{unit(j)}</span>
             {/if}
             {#if driven.length}
                 <span class="note quiet">Also moves {driven.map((k) => `${k.label || name(k.child)}${k.ratio != null && k.ratio !== 1 ? ` (×${+Number(k.ratio).toFixed(3)})` : ""}`).join(", ")}</span>
@@ -70,9 +72,11 @@
 <style>
     .assembly {
         position: absolute;
-        top: 56px;
+        top: 60px;
+        max-height: calc(100% - 190px);
+        overflow-y: auto;
         left: 14px;
-        width: 270px;
+        width: min(280px, calc(100% - 28px));
         padding: 6px 6px 8px;
         background: var(--raised);
         backdrop-filter: blur(14px);
@@ -115,9 +119,13 @@
         display: flex;
         flex-direction: column;
         gap: 4px;
-        padding: 6px 8px;
+        padding: 10px 8px;
         border-radius: 10px;
     }
+    @container model (max-width: 570px) {
+        .assembly { top: 108px; max-height: calc(100% - 270px); }
+    }
+    .row + .row { border-top: 1px solid var(--line); }
     .row:hover {
         background: var(--accent-bg);
     }
@@ -125,7 +133,8 @@
         display: flex;
         justify-content: space-between;
         gap: 8px;
-        font-size: 12px;
+        font-size: 13px;
+        font-weight: 550;
         color: var(--text);
     }
     .label {
@@ -148,7 +157,8 @@
         left: 8px;
         right: 8px;
         top: 50%;
-        height: 6px;
+        height: 4px;
+        z-index: 1;
         transform: translateY(-50%);
         pointer-events: none;
     }
@@ -158,16 +168,26 @@
         bottom: 0;
         border-radius: 3px;
         background: var(--warn);
-        opacity: 0.55;
+        opacity: 0.85;
     }
     input[type="range"] {
         width: 100%;
         accent-color: var(--accent);
         position: relative;
+        display: block;
+        margin: 0;
+        cursor: pointer;
         background: transparent;
     }
     .clash input[type="range"] {
         accent-color: var(--warn);
+    }
+    .count { font-size: 11.5px; color: var(--muted); }
+    .bounds {
+        display: flex;
+        justify-content: space-between;
+        font-size: 11px;
+        color: var(--muted);
     }
     .note {
         display: flex;
@@ -177,6 +197,6 @@
         color: var(--warn);
     }
     .note.quiet {
-        color: var(--muted);
+        color: var(--text-2);
     }
 </style>

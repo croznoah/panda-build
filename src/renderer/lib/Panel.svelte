@@ -107,7 +107,7 @@
 <section class="panel">
     <div class="bar" bind:clientWidth={width}>
         <Tabs compact={width < tabs.length * 122 + (showStages ? 250 : 0)} options={tabs} bind:value={tab} />
-        {#if showStages}<StageBar {progress} {projectId} {modelVersion} compact={width < tabs.length * 56 + 620} />{/if}
+        {#if showStages}<StageBar {progress} {projectId} {modelVersion} compact={width < tabs.length * 110 + 570} />{/if}
     </div>
     {#if preview}
         <div class="preview" transition:reveal>
