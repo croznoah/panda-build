@@ -20,19 +20,16 @@ specs, measured pixels), never from what the object "usually" looks like.
 - Confirm every image is the exact model (number, variant, size). A
   near-identical sibling with a different length ruins a 1:1 copy.
 - Scale, best first:
-  1. A photo on the Panda measuring mat. The app rectifies it on arrival
-     (the message names the true-scale file, 10 px/mm). Measure the outline
-     there: no perspective, no scale guess.
-  2. A drawing callout or a spec (overall length, hole spacing, thread size).
-  3. A known rectangle lying flat in the photo (credit card 85.6 x 53.98 mm,
+  1. A drawing callout or a spec (overall length, hole spacing, thread size).
+  2. A known rectangle lying flat in the photo (credit card 85.6 x 53.98 mm,
      A4 sheet 210 x 297, a ruler): rectify(image, corners, size_mm) gives a
      true-scale view of that plane. Read the corners from a view_image grid.
-  4. A standard part in view (M-screw, coin) for a rough scale.
-  5. Nothing gives a scale: finish the model from your best estimate, mark
+  3. A standard part in view (M-screw, coin) for a rough scale.
+  4. Nothing gives a scale: finish the model from your best estimate, mark
      every dependent size (est.), and in your summary ask for the one to three
      measurements that would fix it ("overall length, tip to tip"), or for a
-     photo from above on the measuring mat (attach a photo and the composer
-     offers it). Never present an estimated scale as measured.
+     photo from straight above with a credit card or ruler lying flat beside
+     the part. Never present an estimated scale as measured.
 
 ## 2. Inventory every feature
 

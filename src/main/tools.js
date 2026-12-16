@@ -183,7 +183,7 @@ export const TOOLS = [
         : []),
     fn(
         "rectify",
-        "Turn a photo into a true-scale, top-down image (default 10 px/mm) so you can measure it in mm and use it with compare. Without corners it finds the Panda measuring mat (printed sheet with four corner squares) in the photo. Otherwise give the four image-pixel corners (top-left, top-right, bottom-right, bottom-left) of a rectangle of known size lying in the plane you want to measure, such as a credit card (85.6 x 53.98 mm), a sheet of paper, or a ruler segment. Only things in that plane are true scale.",
+        "Turn a photo into a true-scale, top-down image (default 10 px/mm) so you can measure it in mm and use it with compare. Give the four image-pixel corners (top-left, top-right, bottom-right, bottom-left) of a rectangle of known size lying in the plane you want to measure, such as a credit card (85.6 x 53.98 mm), a sheet of paper, or a ruler segment. Only things in that plane are true scale.",
         {
             image: { type: "string", description: "Workspace image path." },
             corners: {
@@ -195,9 +195,8 @@ export const TOOLS = [
             },
             size_mm: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2, description: "Known rectangle [width, height] in mm (width = top edge)." },
             px_per_mm: { type: "number", description: "Output resolution, default 10." },
-            mat_scale: { type: "number", description: "If the user says the mat's 100 mm check bar printed at another length, that length / 100." },
         },
-        ["image"],
+        ["image", "corners", "size_mm"],
     ),
 ];
 
@@ -479,13 +478,10 @@ export async function runTool(name, args, ctx) {
             const rel = String(args.image || "");
             const file = resolveIn(dir, rel);
             if (!fs.existsSync(file)) return { text: `No such image: ${rel}`, ok: false };
-            const parts = ["python -W ignore -m mat rectify", "--image", shellQuote(path.relative(dir, file))];
-            if (args.corners?.length === 4) {
-                if (args.size_mm?.length !== 2) return { text: "corners need size_mm [width, height].", ok: false };
-                parts.push("--corners", ...args.corners.map((c) => `${Number(c[0])},${Number(c[1])}`), "--size", Number(args.size_mm[0]), Number(args.size_mm[1]));
-            }
+            const parts = ["python -W ignore -m rectify", "--image", shellQuote(path.relative(dir, file))];
+            if (args.corners?.length !== 4 || args.size_mm?.length !== 2) return { text: "rectify needs corners (four [x, y] pixels) and size_mm [width, height].", ok: false };
+            parts.push("--corners", ...args.corners.map((c) => `${Number(c[0])},${Number(c[1])}`), "--size", Number(args.size_mm[0]), Number(args.size_mm[1]));
             if (args.px_per_mm) parts.push("--ppm", Math.min(40, Math.max(1, Number(args.px_per_mm))));
-            if (args.mat_scale) parts.push("--scale", Number(args.mat_scale));
             const r = await sandbox.run(dir, parts.join(" "), { timeoutMs: 120000, signal });
             const line = r.output.trim().split("\n").reverse().find((l) => l.startsWith("{"));
             let info = null;
@@ -501,7 +497,6 @@ export async function runTool(name, args, ctx) {
                     (info.origin_px?.some((v) => v)
                         ? `Pixel (u, v) = ((u - ${info.origin_px[0]}) / ${info.px_per_mm}, (v - ${info.origin_px[1]}) / ${info.px_per_mm}) mm from ${info.origin}; x right, y down. `
                         : `Pixel (u, v) = (u / ${info.px_per_mm}, v / ${info.px_per_mm}) mm from ${info.origin}; x right, y down. `) +
-                    (info.fit_error_mm != null ? `Marker fit ${info.fit_error_mm} mm. ` : "") +
                     `Measure it with view_image (grid) or opencv, and overlay the model on it with compare (points: px from this image, at: model mm).` +
                     (info.warnings?.length ? "\nNotes: " + info.warnings.join(" ") : ""),
                 images: [{ buffer: await forModel(fs.readFileSync(out), 1200), caption: `${info.out} (true scale, ${info.px_per_mm} px/mm)` }],

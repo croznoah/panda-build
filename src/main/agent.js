@@ -161,12 +161,10 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
         return { label: p.label, part: p.part, image, ...(p.color ? { color: p.color } : {}) };
     });
     push({ id: uid(), kind: "user", text, images: stored.map((s) => s.rel), ...(attached.length ? { files: attached.map((a) => a.refName) } : {}), ...(shownPicks.length ? { picks: shownPicks } : {}), time: Date.now() });
-    // Photos taken on the measuring mat become true-scale top views right away.
-    for (const s of stored) s.mat = await matView(dir, s.refName, ctx, signal, push);
     const userContent = [{ type: "text", text: (preface ? preface + "\n\n" : "") + (text || "(see attached images)") + (context ? "\n\n" + context : "") }];
     for (const s of stored)
         userContent.push(
-            { type: "text", text: `Attached image saved as ${s.refName}` + (s.mat ? `\n${s.mat}` : "") },
+            { type: "text", text: `Attached image saved as ${s.refName}` },
             { type: "image_url", image_url: { url: "panda:" + s.rel } },
         );
     for (const a of attached) userContent[0].text += "\n\n" + (await attachmentNote(dir, a, ctx, signal, push));
@@ -435,8 +433,6 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
     return totals;
 }
 
-// If an attached photo shows the Panda measuring mat, rectify it and return a
-// note for the agent (null when there is no mat or no sandbox).
 // A short description of an attached file for the model. STEP files are opened
 // in the sandbox right away so the agent starts with their size and holes.
 const SOLID_EXT = new Set([".iges", ".igs", ".brep", ".brp", ".fcstd"]);
@@ -488,22 +484,6 @@ async function attachmentNote(dir, { refName, ext }, ctx, signal, push) {
         `Take mating dimensions (hole positions, bores, faces) from it with holes(ref) and bounding boxes, not from photos.` +
         (summary ? `\nWhat it contains:\n${summary}` : "")
     );
-}
-
-async function matView(dir, rel, ctx, signal, push) {
-    if (!ctx.sandbox?.run) return null;
-    let info = null;
-    try {
-        const r = await ctx.sandbox.run(dir, `python -W ignore -m mat rectify --image '${rel}'`, { timeoutMs: 60000, signal, onOutput: null });
-        info = JSON.parse(r.output.trim().split("\n").reverse().find((l) => l.startsWith("{")) || "null");
-    } catch {}
-    if (!info?.ok) return null;
-    const note =
-        `It shows the measuring mat (${info.markers} of 4 corner markers, fit ${info.fit_error_mm} mm). A true-scale top view is at ${info.out}: ` +
-        `${info.px_per_mm} px/mm, origin at ${info.origin}, x right, y down. Measure the outline there and overlay it with compare.` +
-        (info.warnings?.length ? " " + info.warnings.join(" ") : "");
-    push({ id: uid(), kind: "tool", name: "rectify", label: "Measuring", detail: `found the measuring mat in ${rel}`, status: "done", output: note });
-    return note;
 }
 
 function summarizeArgs(name, args) {

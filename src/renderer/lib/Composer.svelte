@@ -2,9 +2,9 @@
     import WorkingDots from "./WorkingDots.svelte";
     import { flip } from "svelte/animate";
     import { prefersReducedMotion } from "svelte/motion";
-    import { scale, slide } from "svelte/transition";
+    import { scale } from "svelte/transition";
     import { pickInk } from "./pick-color.js";
-    import { ArrowUp, Square, Plus, X, MousePointer2, Ruler, Box, FileText, CornerDownRight } from "@lucide/svelte";
+    import { ArrowUp, Square, Plus, X, MousePointer2, Box, FileText, CornerDownRight } from "@lucide/svelte";
     import ModelPicker from "./ModelPicker.svelte";
     import ContextMeter from "./ContextMeter.svelte";
     import { ui, removePick } from "./ui.svelte.js";
@@ -133,14 +133,6 @@
             <WorkingDots size={11} />
             <span>Panda is working in <strong>{busyElsewhere}</strong></span>
             {#if onshowbusy}<button onclick={onshowbusy}>Go to chat</button>{/if}
-        </div>
-    {/if}
-    {#if images.length}
-        <div class="mat-tip" transition:slide={{ duration: motion }}>
-            <Ruler size={13} />
-            <span>For true size, photograph the part from above on the measuring mat:</span>
-            <button onclick={() => window.panda.saveMat("a4")}>A4</button>
-            <button onclick={() => window.panda.saveMat("letter")}>Letter</button>
         </div>
     {/if}
     <!-- Measure the row's natural height so adding the first item and removing the last both animate. -->
@@ -429,24 +421,6 @@
     .send.stop {
         animation: pop 0.3s var(--spring);
     }
-    .mat-tip {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin: 2px 8px 6px;
-        font-size: 12px;
-        color: var(--muted);
-    }
-    .mat-tip button {
-        padding: 1px 8px;
-        border-radius: 999px;
-        border: 1px solid var(--line-2);
-        font-size: 11.5px;
-        font-weight: 560;
-        color: var(--text-2);
-    }
-    .mat-tip button:hover { background: var(--bg-2); color: var(--text); }
     /* One row that scrolls sideways; the padding leaves room for the pick outline. */
     .thumbs {
         display: flex;

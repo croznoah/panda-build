@@ -959,22 +959,6 @@ function registerIpc() {
         return true;
     });
 
-    // The printable measuring mat (runtime/assets), saved where the user picks and opened for printing.
-    ipcMain.handle("mat:save", async (_e, paper) => {
-        const name = `measuring-mat-${paper === "letter" ? "letter" : "a4"}.pdf`;
-        const src = path.join(SHIPPED_RUNTIME, "assets", name);
-        if (!fs.existsSync(src)) return false;
-        const { canceled, filePath } = await dialog.showSaveDialog(win, {
-            title: "Save the Panda measuring mat",
-            defaultPath: path.join(app.getPath("downloads"), "panda-" + name),
-            filters: [{ name: "PDF", extensions: ["pdf"] }],
-        });
-        if (canceled || !filePath) return false;
-        fs.copyFileSync(src, filePath);
-        shell.openPath(filePath);
-        return true;
-    });
-
     // UI studies and scripts in the Simulation skill share the sandbox and file format.
     const simulations = new Map();
     ipcMain.handle("simulation:request", async (_e, id, request) => {

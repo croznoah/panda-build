@@ -59,7 +59,6 @@ contextBridge.exposeInMainWorld("panda", {
     simulation: (id, request) => ipcRenderer.invoke("simulation:request", id, request),
     pick: (id, request) => ipcRenderer.invoke("pick:query", id, request),
     features: (id) => ipcRenderer.invoke("model:features", id),
-    saveMat: (paper) => ipcRenderer.invoke("mat:save", paper),
     threads: {
         list: (id) => ipcRenderer.invoke("threads:list", id),
         open: (id, threadId) => ipcRenderer.invoke("threads:open", id, threadId),

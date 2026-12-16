@@ -63,7 +63,6 @@
       "build/icon.png",
       "runtime/lib/**",
       "runtime/skills/**",
-      "runtime/assets/**",
       "!**/__pycache__/**"
     ],
     "asarUnpack": [
