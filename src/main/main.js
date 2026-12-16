@@ -177,6 +177,9 @@ function sendBlockedSoon() {
     }, 300);
 }
 
+// How the Files tab treats a file, by extension. Anything else is read as text unless it looks binary.
+const IMAGE_TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", bmp: "image/bmp", avif: "image/avif", ico: "image/x-icon" };
+const BINARY_TYPES = new Set(["stl", "step", "stp", "3mf", "glb", "fcstd", "zip", "gz", "7z", "tar", "exe", "so", "dll", "bin", "npz", "npy", "pkl", "db", "sqlite", "mp4", "mov", "webm", "mp3", "wav", "woff", "woff2", "ttf", "otf"]);
 // Corner radius of the browser page: the card's 20 px, less its 1 px border and the page's 6 px inset.
 const BROWSER_RADIUS = 13;
 const shq = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
@@ -560,11 +563,16 @@ function registerIpc() {
         const file = resolveIn(store.dir(id), rel);
         if (!fs.existsSync(file)) return { kind: "missing" };
         const st = fs.statSync(file);
-        if (/\.(png|jpe?g|webp|gif)$/i.test(file))
-            return { kind: "image", data: `data:image/${/png$/i.test(file) ? "png" : "jpeg"};base64,` + fs.readFileSync(file).toString("base64") };
-        if (/\.pdf$/i.test(file)) return st.size > 100_000_000 ? { kind: "binary", size: st.size } : { kind: "pdf", size: st.size };
-        if (st.size > 2_000_000 || /\.(stl|step|stp|3mf)$/i.test(file)) return { kind: "binary", size: st.size };
-        return { kind: "text", text: fs.readFileSync(file, "utf8") };
+        const ext = path.extname(file).slice(1).toLowerCase();
+        if (IMAGE_TYPES[ext])
+            return st.size > 60_000_000 ? { kind: "binary", size: st.size, reason: "large" } : { kind: "image", size: st.size, data: `data:${IMAGE_TYPES[ext]};base64,` + fs.readFileSync(file).toString("base64") };
+        if (ext === "pdf") return st.size > 100_000_000 ? { kind: "binary", size: st.size, reason: "large" } : { kind: "pdf", size: st.size };
+        if (BINARY_TYPES.has(ext)) return { kind: "binary", size: st.size };
+        if (st.size > (ext === "json" || ext === "geojson" ? 32_000_000 : 8_000_000)) return { kind: "binary", size: st.size, reason: "large" };
+        const buf = fs.readFileSync(file);
+        // Text files have no NUL bytes; anything else (a binary PLY, a zip) would show as garbage.
+        if (buf.subarray(0, 8192).includes(0)) return { kind: "binary", size: st.size };
+        return { kind: "text", size: st.size, text: buf.toString("utf8") };
     });
     ipcMain.handle("files:binary", (_e, id, rel) => {
         const file = resolveIn(store.dir(id), rel);

@@ -1,11 +1,12 @@
 <script>
-    import { Folder, FileText, FileImage, FileCode, File, FolderOpen } from "@lucide/svelte";
+    import { Folder, FileText, FileImage, FileCode, FileBraces, FileSpreadsheet, FileBox, FileArchive, File, FolderOpen } from "@lucide/svelte";
     import Segmented from "./Segmented.svelte";
     import PdfIcon from "./PdfIcon.svelte";
+    import Loading from "./Loading.svelte";
     // pdf.js is large; load it the first time a PDF is opened.
     const pdfView = () => import("./PdfView.svelte");
     import { md } from "./markdown.js";
-    import { highlightLines } from "./highlight.js";
+    import { prepare } from "./source.js";
     import { loadImage } from "./ProjectImage.svelte";
     import { ui } from "./ui.svelte.js";
 
@@ -14,14 +15,63 @@
     let selected = $state(null);
     let preview = $state(null);
     let mode = $state("rendered");
+    let imageReady = $state(false);
     let request = 0;
-    const markdown = $derived(preview?.kind === "text" && /\.(md|markdown|mdown)$/i.test(selected));
-    // Code files get syntax colours; other text stays plain.
-    const code = $derived(preview?.kind === "text" ? highlightLines(preview.text, selected) : null);
-    const modes = [{ id: "rendered", label: "Rendered" }, { id: "raw", label: "Raw" }];
+
+    const extOf = (path) => String(path || "").split("/").pop().split(".").pop().toLowerCase();
+    const name = $derived(selected ? selected.split("/").pop() : "");
+    // Text files that also have a rendered view, and what their two views are called.
+    const VIEWS = {
+        markdown: [{ id: "rendered", label: "Rendered" }, { id: "raw", label: "Raw" }],
+        json: [{ id: "rendered", label: "Formatted" }, { id: "raw", label: "Raw" }],
+        csv: [{ id: "rendered", label: "Table" }, { id: "raw", label: "Raw" }],
+        svg: [{ id: "rendered", label: "Image" }, { id: "raw", label: "Code" }],
+    };
+    const special = $derived.by(() => {
+        if (preview?.kind !== "text") return null;
+        const ext = extOf(selected);
+        if (["md", "markdown", "mdown"].includes(ext)) return "markdown";
+        if (["json", "geojson", "ipynb"].includes(ext)) return "json";
+        if (["csv", "tsv"].includes(ext)) return "csv";
+        if (ext === "svg") return "svg";
+        return null;
+    });
+    const rendered = $derived(special && special !== "json" && mode === "rendered");
+
+    // The text as shown (JSON formatted, colours added), prepared in a worker so big files
+    // don't freeze the window. `source` belongs to the file and view it was made for.
+    // Blocks are added a few per frame, and the browser skips laying out the ones off screen,
+    // so a file of 100,000 lines opens as fast as a short one.
+    let source = $state.raw(null);
+    let shownBlocks = $state(0);
+    let growing = 0;
+    const LINE = 19.2; // px: 12 px text at line-height 1.6
+    $effect(() => {
+        const text = preview?.kind === "text" && !rendered ? preview.text : null;
+        if (text === null) return;
+        const path = selected;
+        const raw = mode === "raw";
+        return prepare(text, path, {
+            raw,
+            onDone: (r) => {
+                for (const b of r.blocks) b.numbers = Array.from({ length: b.count }, (_, i) => b.start + i + 1).join("\n");
+                source = { path, raw, blocks: r.blocks, widest: r.widest };
+                shownBlocks = Math.min(2, r.blocks.length);
+                const run = ++growing;
+                const grow = () => {
+                    if (run !== growing || shownBlocks >= r.blocks.length) return;
+                    shownBlocks = Math.min(r.blocks.length, shownBlocks + 4);
+                    requestAnimationFrame(grow);
+                };
+                requestAnimationFrame(grow);
+            },
+        });
+    });
+    const ready = $derived(source && source.path === selected && source.raw === (mode === "raw"));
+    const pendingLines = $derived(ready ? source.blocks.slice(shownBlocks).reduce((n, b) => n + b.count, 0) : 0);
 
     const html = $derived.by(() => {
-        if (!markdown || mode !== "rendered") return "";
+        if (special !== "markdown" || mode !== "rendered") return "";
         const images = new Map();
         const text = preview.text;
         const initial = md(text, href => { images.set(href, null); });
@@ -39,6 +89,34 @@
         })).then(() => md(text, href => images.get(href)));
     });
 
+    // CSV and TSV as a table. Very long files show their first rows; Raw has the rest.
+    const ROW_LIMIT = 2000;
+    const table = $derived.by(() => {
+        if (special !== "csv" || mode !== "rendered") return null;
+        const sep = extOf(selected) === "tsv" ? "\t" : preview.text.split("\n", 1)[0].split(";").length > preview.text.split("\n", 1)[0].split(",").length ? ";" : ",";
+        const rows = [];
+        let row = [], cell = "", quoted = false;
+        const text = preview.text;
+        for (let i = 0; i < text.length && rows.length <= ROW_LIMIT; i++) {
+            const ch = text[i];
+            if (quoted) {
+                if (ch === '"' && text[i + 1] === '"') (cell += '"'), i++;
+                else if (ch === '"') quoted = false;
+                else cell += ch;
+            } else if (ch === '"' && !cell) quoted = true;
+            else if (ch === sep) row.push(cell), (cell = "");
+            else if (ch === "\n" || ch === "\r") {
+                if (ch === "\r" && text[i + 1] === "\n") i++;
+                row.push(cell), rows.push(row), (row = []), (cell = "");
+            } else cell += ch;
+        }
+        if (cell || row.length) row.push(cell), rows.push(row);
+        const more = rows.length > ROW_LIMIT;
+        return { head: rows[0] || [], body: rows.slice(1, ROW_LIMIT), more };
+    });
+
+    const svgSrc = $derived(special === "svg" ? "data:image/svg+xml;charset=utf-8," + encodeURIComponent(preview.text) : "");
+
     async function refresh() {
         files = await window.panda.files.list(projectId);
         if (selected && files.some((f) => f.path === selected)) show(selected, true);
@@ -50,7 +128,7 @@
 
     async function show(path, quiet = false) {
         const mine = ++request;
-        if (path !== selected) mode = "rendered";
+        if (path !== selected) (mode = "rendered"), (imageReady = false);
         selected = path;
         if (!quiet) preview = null;
         const result = await window.panda.files.read(projectId, path);
@@ -68,8 +146,29 @@
         preview = null;
     });
 
-    const icon = (f) => (f.dir ? Folder : /\.pdf$/i.test(f.path) ? PdfIcon : /\.(png|jpe?g|webp)$/i.test(f.path) ? FileImage : /\.(py|js|json|md|txt)$/i.test(f.path) ? FileCode : /\.(stl|step)$/i.test(f.path) ? File : FileText);
+    const loading = $derived(
+        !!selected &&
+            (!preview ||
+                (preview.kind === "text" && !rendered && !ready) ||
+                (preview.kind === "image" && !imageReady)),
+    );
+
+    const ICONS = [
+        [/^(png|jpe?g|webp|gif|bmp|avif|ico|svg)$/, FileImage],
+        [/^(json|geojson|ipynb|jsonl)$/, FileBraces],
+        [/^(csv|tsv|xlsx?|ods)$/, FileSpreadsheet],
+        [/^(py|pyi|js|mjs|cjs|ts|tsx|jsx|sh|bash|c|h|cpp|cc|hpp|ino|rs|scad|gcode|gco|nc|html?|css|xml|ya?ml|toml|ini|cfg|sql)$/, FileCode],
+        [/^(stl|step|stp|3mf|obj|ply|glb|gltf|iges|igs|brep|brp|fcstd|off|dxf)$/, FileBox],
+        [/^(zip|gz|7z|tar)$/, FileArchive],
+        [/^(md|markdown|txt|log|rst)$/, FileText],
+    ];
+    const icon = (f) => (f.dir ? Folder : extOf(f.path) === "pdf" ? PdfIcon : (ICONS.find(([re]) => re.test(extOf(f.path)))?.[1] ?? File));
     const size = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : n > 1e3 ? Math.round(n / 1e3) + " KB" : n + " B");
+    const DESCRIBE = { stl: "an STL mesh", step: "a STEP model", stp: "a STEP model", "3mf": "a 3MF print file", glb: "a glTF model", fcstd: "a FreeCAD file", zip: "a zip archive" };
+    const binaryNote = (p) =>
+        p.reason === "large"
+            ? `At ${size(p.size)}, this file is too large to preview here.`
+            : `This is ${DESCRIBE[extOf(selected)] || "a binary file"}, which can't be previewed here.`;
 </script>
 
 <div class="files">
@@ -98,33 +197,69 @@
         {/each}
     </div>
     <div class="preview">
-        {#if markdown}
-            <div class="format"><Segmented size="sm" options={modes} bind:value={mode} /></div>
+        {#if special}
+            <div class="format"><Segmented size="sm" options={VIEWS[special]} bind:value={mode} /></div>
         {/if}
         {#key selected}
-            <div class="document" class:full={preview?.kind === "pdf"}>
-                {#if markdown && mode === "rendered"}
-                    {#await html then content}
+            <div class="document" class:full={preview?.kind === "pdf"} data-file={selected}>
+                {#if special === "markdown" && mode === "rendered"}
+                    {#await html}
+                        <Loading label="Loading {name}…" />
+                    {:then content}
                         <article class="md">{@html content}</article>
                     {/await}
-                {:else if code}
-                    <pre class="selectable code">{#each code as line, i}<span class="ln">{i + 1}</span>{@html line}{"\n"}{/each}</pre>
-                {:else if preview?.kind === "text"}
-                    <pre class="selectable">{#each preview.text.split("\n") as line, i}<span class="ln">{i + 1}</span>{line}{"\n"}{/each}</pre>
+                {:else if special === "csv" && mode === "rendered"}
+                    <div class="sheet selectable">
+                        <table>
+                            <thead><tr><th class="n"></th>{#each table.head as cell}<th>{cell}</th>{/each}</tr></thead>
+                            <tbody>
+                                {#each table.body as row, i}
+                                    <tr><td class="n">{i + 1}</td>{#each row as cell}<td>{cell}</td>{/each}</tr>
+                                {/each}
+                            </tbody>
+                        </table>
+                        {#if table.more}<p class="more">Showing the first {ROW_LIMIT.toLocaleString()} rows. Switch to Raw to see the whole file.</p>{/if}
+                    </div>
+                {:else if special === "svg" && mode === "rendered"}
+                    <button class="img vector" onclick={() => (ui.lightbox = svgSrc)}><img src={svgSrc} alt={name} /></button>
+                {:else if preview?.kind === "text" && ready}
+                    <div class="source" style:--cols={source.widest} style:--digits={Math.max(3, String(source.blocks.at(-1).start + source.blocks.at(-1).count).length)}>
+                        {#each source.blocks.slice(0, shownBlocks) as b (b.start)}
+                            <div class="block" style:contain-intrinsic-block-size="auto {b.count * LINE}px">
+                                <pre class="gutter" aria-hidden="true">{b.numbers}</pre>
+                                {#if b.html !== null}
+                                    <pre class="selectable code">{@html b.html}</pre>
+                                {:else}
+                                    <pre class="selectable">{b.text}</pre>
+                                {/if}
+                            </div>
+                        {/each}
+                        {#if pendingLines}<div style:height="{pendingLines * LINE}px"></div>{/if}
+                    </div>
                 {:else if preview?.kind === "pdf"}
-                    {#await pdfView() then { default: PdfView }}
+                    {#await pdfView()}
+                        <Loading label="Opening {name}…" />
+                    {:then { default: PdfView }}
                         <PdfView {projectId} path={selected} {version} />
                     {/await}
                 {:else if preview?.kind === "image"}
-                    <button class="img" onclick={() => (ui.lightbox = preview.data)}><img src={preview.data} alt={selected} /></button>
+                    <button class="img" class:ready={imageReady} onclick={() => (ui.lightbox = preview.data)}>
+                        <img src={preview.data} alt={name} decoding="async" onload={() => (imageReady = true)} onerror={() => (imageReady = true)} />
+                    </button>
                 {:else if !selected}
                     <div class="bin pick">Select a file to preview it.</div>
                 {:else if preview?.kind === "binary"}
+                    {@const Icon = icon({ path: selected })}
                     <div class="bin">
-                        <p>{selected}</p>
+                        <Icon size={30} strokeWidth={1.4} />
+                        <b>{name}</b>
+                        <p>{binaryNote(preview)}</p>
                         <button class="btn" onclick={() => window.panda.projects.reveal(projectId, selected)}>Show in folder</button>
                     </div>
+                {:else if preview?.kind === "missing"}
+                    <div class="bin pick">This file no longer exists.</div>
                 {/if}
+                {#if loading}<Loading label="Loading {name}…" />{/if}
             </div>
         {/key}
     </div>
@@ -208,6 +343,7 @@
     }
     .document {
         flex: 1;
+        position: relative;
         overflow: auto;
     }
     .document.full {
@@ -231,13 +367,45 @@
         border-left: 3px solid var(--line-2);
         color: var(--text-2);
     }
+    /* Line numbers sit in their own column, so even a file of 100,000 lines is two text blocks. */
+    .source {
+        padding: 12px 0;
+        font: 12px/1.6 var(--mono);
+        /* As wide as the longest line, so every block scrolls sideways together. */
+        min-width: calc(var(--cols) * 1ch + 80px);
+    }
+    .block {
+        display: flex;
+        align-items: flex-start;
+        content-visibility: auto;
+    }
     pre {
         margin: 0;
-        padding: 12px 14px;
+        padding: 0 14px 0 0;
         font: 12px/1.6 var(--mono);
         color: var(--text-2);
         white-space: pre;
-        counter-reset: ln;
+        tab-size: 4;
+    }
+    .gutter {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        flex: none;
+        align-self: stretch;
+        /* Same width in every block, sized for the last line number, so the code lines up. */
+        width: calc(var(--digits) * 1ch + 24px);
+        box-sizing: border-box;
+        padding: 0 12px 0 10px;
+        text-align: right;
+        color: var(--muted);
+        background: var(--bg);
+        /* Covers the sub-pixel seam at the panel edge when scrolled sideways. */
+        box-shadow: -2px 0 0 var(--bg);
+        user-select: none;
+    }
+    .block:first-child .gutter + pre {
+        animation: fade 0.15s var(--ease);
     }
     /* Syntax colours (highlight.js classes), tuned for both themes. */
     .code {
@@ -293,29 +461,96 @@
     .code :global(.hljs-link) { color: var(--meta); }
     .code :global(.hljs-emphasis) { font-style: italic; }
     .code :global(.hljs-strong) { font-weight: 700; }
-    .ln {
-        display: inline-block;
-        width: 34px;
-        margin-right: 12px;
-        text-align: right;
-        color: var(--muted);
-        opacity: 0.6;
-        user-select: none;
-    }
     .img {
         display: block;
         padding: 14px;
         cursor: zoom-in;
     }
+    /* Vector images may have no size of their own: draw them at a comfortable width. */
+    .img.vector img {
+        width: min(100%, 640px);
+        padding: 16px;
+    }
+    .img:not(.ready):not(.vector) img {
+        opacity: 0;
+    }
     .img img {
+        transition: opacity 0.2s var(--ease);
         max-width: 100%;
         border-radius: 14px;
         background: #fff;
         box-shadow: var(--shadow);
     }
     .bin {
-        padding: 20px;
+        min-height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 24px;
         color: var(--muted);
+        text-align: center;
+    }
+    .bin b {
+        margin-top: 4px;
+        color: var(--text-2);
+        font-size: 14px;
+        font-weight: 600;
+    }
+    .bin p {
+        max-width: 340px;
+        margin: 0 0 8px;
+        font-size: 12.5px;
+        line-height: 1.45;
+    }
+    .sheet {
+        padding: 0 0 20px;
+    }
+    table {
+        border-collapse: separate;
+        border-spacing: 0;
+        font: 12px/1.5 var(--mono);
+        color: var(--text-2);
+    }
+    th,
+    td {
+        padding: 4px 12px;
+        border-bottom: 1px solid var(--line);
+        border-right: 1px solid var(--line);
+        text-align: left;
+        white-space: nowrap;
+        max-width: 360px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    th {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        background: var(--bg-1);
+        color: var(--text);
+        font-weight: 600;
+    }
+    td.n,
+    th.n {
+        position: sticky;
+        left: 0;
+        background: var(--bg-1);
+        color: var(--muted);
+        text-align: right;
+        user-select: none;
+    }
+    th.n {
+        z-index: 2;
+    }
+    tbody tr:hover td {
+        background: var(--bg-2);
+    }
+    .more {
+        padding: 12px 14px;
+        color: var(--muted);
+        font-size: 12.5px;
     }
     .pick {
         height: 100%;

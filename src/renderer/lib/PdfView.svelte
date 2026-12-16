@@ -8,7 +8,8 @@
     // A PDF from the project, drawn page by page with pdf.js. Pages render
     // when they scroll into view, at the screen's pixel density.
     import { onDestroy } from "svelte";
-    import { Minus, Plus, FolderOpen, LoaderCircle } from "@lucide/svelte";
+    import { Minus, Plus, FolderOpen } from "@lucide/svelte";
+    import Loading from "./Loading.svelte";
 
     let { projectId, path, version } = $props();
     let doc = $state(null);
@@ -113,7 +114,7 @@
         {#if error}
             <p class="note">Couldn't open this PDF: {error}</p>
         {:else if !pages.length}
-            <p class="note"><LoaderCircle size={14} class="spin" /> Opening…</p>
+            <Loading label="Opening {path.split('/').pop()}…" />
         {:else}
             {#each pages as info (info.n)}
                 <canvas
@@ -166,6 +167,7 @@
         background: var(--bg-3);
     }
     .pages {
+        position: relative;
         flex: 1;
         min-height: 0;
         overflow: auto;
