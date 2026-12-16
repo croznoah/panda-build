@@ -4,3 +4,5 @@ runtime/py/
 .env
 test-output/
 runtime/ble/
+release/
+build/uv/

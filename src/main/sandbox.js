@@ -20,8 +20,17 @@ const WIN_BASH = [
 ].filter(Boolean);
 
 export class Sandbox {
-    constructor({ runtimeDir, onOutput, platform = process.platform }) {
+    /**
+     * runtimeDir holds the shipped pieces (lib, ble). pyDir is the Python venv,
+     * runtimeDir/py by default; installed builds keep it in the user's app data
+     * (src/main/runtime-setup.js). pythonDirs are extra folders the venv's
+     * interpreter lives in, made readable inside the sandbox.
+     */
+    constructor({ runtimeDir, pyDir = path.join(runtimeDir, "py"), pythonDirs = [], setupHint = "Run npm run setup:runtime.", onOutput, platform = process.platform }) {
         this.runtimeDir = runtimeDir;
+        this.pyDir = pyDir;
+        this.pythonDirs = pythonDirs;
+        this.setupHint = setupHint;
         this.onOutput = onOutput;
         this.platform = platform;
         this.running = new Set();
@@ -30,7 +39,7 @@ export class Sandbox {
 
     // Host paths of the runtime pieces.
     get hostPython() {
-        return this.platform === "win32" ? path.join(this.runtimeDir, "py", "Scripts", "python.exe") : path.join(this.runtimeDir, "py", "bin", "python");
+        return this.platform === "win32" ? path.join(this.pyDir, "Scripts", "python.exe") : path.join(this.pyDir, "bin", "python");
     }
     get hostLib() {
         return path.join(this.runtimeDir, "lib");
@@ -63,7 +72,7 @@ export class Sandbox {
 
     /** Why available() is false, in words the user can act on. */
     problem() {
-        if (!fs.existsSync(this.hostPython)) return "The CAD runtime is not installed. Run npm run setup:runtime.";
+        if (!fs.existsSync(this.hostPython)) return `The CAD runtime is not installed. ${this.setupHint}`;
         if (!this.bash) return this.platform === "win32" ? "Install Git for Windows (it provides Git Bash), then restart Panda Build." : "Bash was not found.";
         if (this.mode === "bwrap" && !fs.existsSync("/usr/bin/bwrap")) return "Install bubblewrap (bwrap) for the sandbox, for example: sudo dnf install bubblewrap or sudo apt install bubblewrap.";
         if (this.mode === "seatbelt" && !fs.existsSync("/usr/bin/sandbox-exec")) return "macOS sandbox-exec was not found.";
@@ -86,7 +95,7 @@ export class Sandbox {
             // The host's time zone, so dates written in the sandbox (drawing title blocks) are local.
             ...ro("/etc/localtime"),
             ...(network ? [...ro("/etc/resolv.conf"), ...ro("/etc/ssl"), ...ro("/etc/pki"), ...ro("/etc/hosts")] : []),
-            ...ro(path.join(this.runtimeDir, "py"), "/opt/py"),
+            ...ro(this.pyDir, "/opt/py"),
             ...ro(this.hostLib, "/opt/lib"),
             ...ro(path.join(this.runtimeDir, "ble"), "/opt/ble"),
             "--bind", workspace, "/work",
@@ -94,6 +103,9 @@ export class Sandbox {
             "--proc", "/proc",
             "--dev", "/dev",
             "--tmpfs", "/tmp",
+            // A uv-managed interpreter outside /usr, at its own path so the venv's links
+            // resolve. After the /tmp mount, which would otherwise hide one kept there.
+            ...this.interpreterDirs().filter((d) => !/^\/usr(\/|$)/.test(d)).flatMap((d) => ro(d)),
             "--unshare-all",
             ...(network ? ["--share-net"] : []),
             "--die-with-parent",
@@ -120,7 +132,7 @@ export class Sandbox {
     // Pythons in ~/.local/share/uv), so its install must stay readable.
     pythonHome() {
         try {
-            const cfg = fs.readFileSync(path.join(this.runtimeDir, "py", "pyvenv.cfg"), "utf8");
+            const cfg = fs.readFileSync(path.join(this.pyDir, "pyvenv.cfg"), "utf8");
             const home = cfg.match(/^home\s*=\s*(.+)$/m)?.[1]?.trim();
             return home ? path.dirname(fs.realpathSync(home)) : null;
         } catch {
@@ -128,9 +140,13 @@ export class Sandbox {
         }
     }
 
+    interpreterDirs() {
+        return [...new Set([...this.pythonDirs, this.pythonHome()].filter(Boolean))];
+    }
+
     seatbeltProfile(workspace, tmp, network) {
         const q = (p) => JSON.stringify(fs.existsSync(p) ? fs.realpathSync(p) : p);
-        const readable = [workspace, this.runtimeDir, this.pythonHome()].filter(Boolean);
+        const readable = [workspace, this.runtimeDir, this.pyDir, ...this.interpreterDirs()];
         return [
             "(version 1)",
             "(allow default)",

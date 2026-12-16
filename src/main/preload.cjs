@@ -83,6 +83,9 @@ contextBridge.exposeInMainWorld("panda", {
         resize: (id, cols, rows) => ipcRenderer.send("terminal:session", { action: "resize", id, cols, rows }),
         close: (id) => ipcRenderer.send("terminal:session", { action: "close", id }),
     },
+    runtime: {
+        install: () => ipcRenderer.invoke("runtime:install"),
+    },
     renderResult: (result) => ipcRenderer.send("render:result", result),
     on: {
         agent: on("agent:event"),
@@ -95,5 +98,6 @@ contextBridge.exposeInMainWorld("panda", {
         browser: on("browser:state"),
         render: on("render:request"),
         window: on("window:state"),
+        runtime: on("runtime:progress"),
     },
 });

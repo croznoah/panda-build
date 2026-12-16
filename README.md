@@ -33,7 +33,33 @@ Static studies can compare three quadratic meshes, refine individual faces or th
 
 Treat results as estimates. Plane impact, hinge motion and topology optimization use simplified models. General sliding contact, fracture, shell and beam elements and laminate failure are unsupported. Verify material data, fixtures, mesh and time-step sensitivity. The thermal cards use typical [6061-T6](https://asia.matweb.com/search/SpecificMaterialPrint.asp?bassnum=ma6061t6) and [304 stainless](https://www.azom.com/article.aspx?articleid=965) data. Run `runtime/py/bin/python scripts/test_simulation.py` to check the numerical benchmarks.
 
-## Run it
+## Install
+
+Download the installer for your system from the [latest release](https://github.com/croznoah/panda-build/releases/latest):
+
+| System | File | Notes |
+| --- | --- | --- |
+| Windows | `Panda-Build-…-win-x64.exe` | Also install [Git for Windows](https://git-scm.com/download/win), which gives the agent its Bash shell. The installer isn't code-signed yet, so SmartScreen warns: choose **More info → Run anyway**. |
+| macOS (Apple silicon or Intel) | `Panda-Build-…-mac-arm64.dmg` / `…-mac-x64.dmg` | Not notarized yet. After dragging it to Applications, open it once, then go to **System Settings → Privacy & Security → Open Anyway**. |
+| Debian, Ubuntu | `Panda-Build-…-linux-amd64.deb` | `sudo apt install ./Panda-Build-…-linux-amd64.deb` pulls in bubblewrap. |
+| Fedora, RHEL | `Panda-Build-…-linux-x86_64.rpm` | `sudo dnf install ./Panda-Build-…-linux-x86_64.rpm` |
+| Other Linux | `Panda-Build-…-linux-x86_64.AppImage` | Needs `bwrap` (bubblewrap) and the GLU library from your package manager. `chmod +x` it, then run it. |
+
+On first launch the home screen offers to **set up the CAD engine**: a one-time download of Python and the CAD libraries (about 1 GB, a few minutes). Then open Settings and paste your [OpenRouter API key](https://openrouter.ai/keys). The key is stored only on your computer, in the app's settings file.
+
+## Release it
+
+Installers have to be built on each operating system (native modules, macOS disk images), so GitHub Actions builds them. From a clean `master`:
+
+```bash
+npm run release            # 0.1.0 -> 0.1.1; or: npm run release -- minor, npm run release -- 1.0.0
+```
+
+This bumps the version, tags it and pushes. [`.github/workflows/release.yml`](.github/workflows/release.yml) then builds Windows, macOS (arm64 and x64) and Linux installers and attaches them to a draft release. Check the draft on GitHub's Releases page and press **Publish**.
+
+To try an installer for your own system locally, `npm run dist` writes it to `release/`. Nothing from `.env` is packaged: `build.files` in `package.json` lists exactly what goes in, and installed builds never read `.env`.
+
+## Run it from source
 
 ```bash
 npm install
@@ -79,6 +105,7 @@ src/main/        Electron main process
   tools.js         tool definitions and implementations
   agent-browser.js the agent's browser (digest, real input, search, downloads)
   sandbox.js       command runner: bubblewrap (Linux), Seatbelt (macOS), Git Bash (Windows)
+  runtime-setup.js installs Python and the CAD packages with uv (dev setup and first launch)
   store.js         projects on disk, version snapshots, copies, thumbnails
 src/renderer/    Svelte 5 UI: Drive (home), Editor (chat, panels, history), theme tokens in app.css
 runtime/lib/     panda.py (export, checks, requirements, tolerances, STEP import), standards.py,
@@ -86,6 +113,7 @@ runtime/lib/     panda.py (export, checks, requirements, tolerances, STEP import
                  drag); mounted read-only in the sandbox
 runtime/skills/  skill guides the agent loads on demand
 scripts/e2e.mjs  drives the built app with Playwright for end-to-end tests
+scripts/dist.mjs builds installers for this OS (bundles a pinned uv); release.sh tags a release
 ```
 
 ## Tests

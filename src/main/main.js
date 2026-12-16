@@ -15,14 +15,16 @@ import { watchTree } from "./watch-tree.js";
 import { readParams, applyEdits, parseBuild, readSweep, narrowRanges, sweepBasis } from "./params.js";
 import { identities } from "./revisions.js";
 import { bomOf, bomCsv } from "./bom.js";
+import { installRuntime, runtimeState } from "./runtime-setup.js";
 import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
 
 const IS_MAC = process.platform === "darwin";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DEV_URL = process.env.VITE_DEV_URL;
 
-// Local .env for development (OPENROUTER_API_KEY). Never required in production.
-try {
+// Local .env for development (OPENROUTER_API_KEY). Never read by installed builds:
+// users paste their own key in Settings.
+if (!app.isPackaged) try {
     for (const line of fs.readFileSync(path.join(ROOT, ".env"), "utf8").split("\n")) {
         const m = line.match(/^\s*([A-Z_]+)\s*=\s*(.*)\s*$/);
         if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
@@ -47,6 +49,50 @@ function migrate() {
     const oldRoot = path.join(docs, "Panda Studio"),
         newRoot = path.join(docs, "Panda Build");
     if (!process.env.PANDA_PROJECTS && fs.existsSync(oldRoot) && !fs.existsSync(newRoot)) fs.renameSync(oldRoot, newRoot);
+}
+
+// The CAD runtime. A checkout uses runtime/ (npm run setup:runtime). An installed
+// build ships runtime/lib, skills and assets unpacked next to app.asar, and installs
+// Python and the CAD packages into the user's app data on first launch, with the uv
+// binary bundled in its resources (scripts/dist.mjs).
+const SHIPPED_RUNTIME = path.join(ROOT.replace(/app\.asar$/, "app.asar.unpacked"), "runtime");
+const runtimeData = () => path.join(app.getPath("userData"), "runtime");
+const pyDir = () => (app.isPackaged ? path.join(runtimeData(), "py") : path.join(SHIPPED_RUNTIME, "py"));
+const bundledUv = () => {
+    if (!app.isPackaged) return null;
+    const uv = path.join(process.resourcesPath, "uv", process.platform === "win32" ? "uv.exe" : "uv");
+    return fs.existsSync(uv) ? uv : null;
+};
+let runtimeJob = null; // the running install: { promise, step, lines }
+
+function runtimeInfo() {
+    const { installed, current } = runtimeState(pyDir());
+    return { installable: !!bundledUv(), installed, current: !app.isPackaged || current, installing: !!runtimeJob, step: runtimeJob?.step || 0, lines: runtimeJob?.lines || [] };
+}
+
+function startRuntimeInstall() {
+    if (runtimeJob) return runtimeJob.promise;
+    const uv = bundledUv();
+    if (!uv) return Promise.resolve({ error: "This build has no installer. Run npm run setup:runtime." });
+    const job = (runtimeJob = { step: 1, lines: [] });
+    job.promise = installRuntime({
+        uv,
+        pyDir: pyDir(),
+        pythonDir: path.join(runtimeData(), "python"),
+        onLine: (line, step) => {
+            job.step = step;
+            job.lines = [...job.lines, line].slice(-6);
+            send("runtime:progress", { step, line });
+        },
+    })
+        .then(() => ({ ok: true }))
+        .catch((error) => ({ error: error.message }))
+        .then((result) => {
+            runtimeJob = null;
+            send("runtime:progress", { done: true, ...result });
+            return result;
+        });
+    return job.promise;
 }
 
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
@@ -647,12 +693,14 @@ function registerIpc() {
         effort: loadSettings().effort,
         sandbox: sandbox.available(),
         sandboxInfo: { ...sandbox.describe(), problem: sandbox.problem() },
+        runtime: runtimeInfo(),
         platform: process.platform,
         hasKey: !!apiKey(),
         models: MODELS.map((m) => ({ ...m, context: contextWindow(m.id) })),
         model: loadSettings().model,
         root: store.root,
     }));
+    ipcMain.handle("runtime:install", () => startRuntimeInstall());
     ipcMain.handle("settings:get", () => {
         const s = loadSettings();
         return {
@@ -744,7 +792,7 @@ function registerIpc() {
             .filter((f) => f && typeof f.name === "string" && IMPORT_3D.test(f.name) && f.bytes instanceof ArrayBuffer && f.bytes.byteLength <= 50 * 1024 * 1024)
             .slice(0, 6);
         if (!picked.length) return { error: "Pick a STEP, IGES, BREP, FreeCAD, STL, 3MF, OBJ, PLY, glTF or OFF file under 50 MB." };
-        if (!sandbox.available()) return { error: sandbox.problem() || "The CAD runtime is missing. Run npm run setup:runtime in the app folder." };
+        if (!sandbox.available()) return { error: sandbox.problem() || "The CAD runtime is missing." };
         const title = path.basename(picked[0].name, path.extname(picked[0].name)).replace(/[_-]+/g, " ").trim();
         const { dir, ...meta } = store.create(title || "Imported design");
         const refs = picked.map((f) => saveRef(dir, f.name, Buffer.from(f.bytes)));
@@ -936,7 +984,7 @@ function registerIpc() {
     // The printable measuring mat (runtime/assets), saved where the user picks and opened for printing.
     ipcMain.handle("mat:save", async (_e, paper) => {
         const name = `measuring-mat-${paper === "letter" ? "letter" : "a4"}.pdf`;
-        const src = path.join(ROOT, "runtime", "assets", name);
+        const src = path.join(SHIPPED_RUNTIME, "assets", name);
         if (!fs.existsSync(src)) return false;
         const { canceled, filePath } = await dialog.showSaveDialog(win, {
             title: "Save the Panda measuring mat",
@@ -1101,7 +1149,7 @@ function registerIpc() {
             closeTerminal();
             const output = payload => send("terminal:data", { id, projectId, ...payload });
             try {
-                if (!sandbox.available()) throw Error(sandbox.problem() || "CAD runtime unavailable. Run npm run setup:runtime.");
+                if (!sandbox.available()) throw Error(sandbox.problem() || "CAD runtime unavailable.");
                 const shell = sandbox.openShell(store.dir(projectId), {
                     rows, cols,
                     onData: data => output({ data }),
@@ -1132,7 +1180,12 @@ app.whenReady().then(() => {
     nativeTheme.themeSource = loadSettings().theme;
     store = new Store(process.env.PANDA_PROJECTS || path.join(app.getPath("documents"), "Panda Build"));
     progress = new Progress(store, send);
-    sandbox = new Sandbox({ runtimeDir: path.join(ROOT, "runtime") });
+    sandbox = new Sandbox({
+        runtimeDir: SHIPPED_RUNTIME,
+        pyDir: pyDir(),
+        pythonDirs: app.isPackaged ? [path.join(runtimeData(), "python")] : [],
+        setupHint: app.isPackaged ? "Install it from the home screen." : "Run npm run setup:runtime.",
+    });
     applyApiBase();
     loadContextWindows();
     registerIpc();

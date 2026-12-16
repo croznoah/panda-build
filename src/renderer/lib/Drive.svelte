@@ -20,8 +20,11 @@
     import gear from "../assets/templates/gear.png";
     import tray from "../assets/templates/tray.png";
     import WindowControls from "./WindowControls.svelte";
+    import RuntimeSetup from "./RuntimeSetup.svelte";
 
     let { projects, running, info, heroId, onopen, oncreate, onimport, onnew, onchanged, notify } = $props();
+    // An installed build sets up Python and the CAD packages from here on first launch.
+    const needsRuntime = $derived(!!info?.runtime?.installable && (info.runtime.installing || !info.runtime.installed || !info.runtime.current));
     let query = $state("");
     let view = $state(localStorage.getItem("driveView") || "grid");
     let sort = $state(localStorage.getItem("driveSort") || "recent");
@@ -313,10 +316,11 @@
     <!-- Only the page scrolls, so the header (and its window controls) spans the full window. -->
     <div class="scroll">
     <main>
-        {#if info && (!info.hasKey || !info.sandbox)}
+        {#if needsRuntime}<RuntimeSetup runtime={info.runtime} />{/if}
+        {#if info && (!info.hasKey || (!info.sandbox && !needsRuntime))}
             <div class="notice">
                 {#if !info.hasKey}<button onclick={() => (ui.settings = true)}>Add an OpenRouter API key</button> to start building with Panda.{/if}
-                {#if !info.sandbox}The CAD runtime is missing. Run <code>npm run setup:runtime</code> in the app folder.{/if}
+                {#if !info.sandbox && !needsRuntime}{info.sandboxInfo?.problem || "The CAD runtime is missing."}{/if}
             </div>
         {/if}
 

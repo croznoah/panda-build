@@ -16,26 +16,138 @@
     "setup:shell": "bash scripts/setup-shell.sh",
     "setup:runtime": "node scripts/setup-runtime.mjs",
     "test:e2e": "node scripts/e2e.mjs",
-    "test": "node --test scripts/*.test.mjs"
+    "test": "node --test scripts/*.test.mjs",
+    "dist": "node scripts/dist.mjs",
+    "release": "bash scripts/release.sh"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "electron": "^45.7.0",
-    "playwright-core": "^1.66.0",
-    "svelte": "^5.61.0",
-    "vite": "^8.4.2"
-  },
-  "dependencies": {
     "@fontsource-variable/figtree": "^5.3.1",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
-    "@ghostery/adblocker-electron": "^2.20.3",
     "@lucide/svelte": "^1.91.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "highlight.js": "^11.13.0",
     "marked": "^18.4.1",
     "pdfjs-dist": "^6.5.438",
-    "sharp": "^0.35.6",
-    "three": "^0.187.0"
+    "playwright-core": "^1.66.0",
+    "svelte": "^5.61.0",
+    "three": "^0.187.0",
+    "vite": "^8.4.2"
+  },
+  "dependencies": {
+    "@ghostery/adblocker-electron": "^2.20.3",
+    "sharp": "^0.35.6"
+  },
+  "author": {
+    "name": "Noah Crozier"
+  },
+  "homepage": "https://github.com/croznoah/panda-build",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/croznoah/panda-build.git"
+  },
+  "build": {
+    "appId": "io.github.croznoah.pandabuild",
+    "productName": "Panda Build",
+    "executableName": "panda-build",
+    "artifactName": "Panda-Build-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "package.json",
+      "dist/**",
+      "src/**/*.js",
+      "src/main/preload.cjs",
+      "build/icon.png",
+      "runtime/lib/**",
+      "runtime/skills/**",
+      "runtime/assets/**",
+      "runtime/ble/**",
+      "!**/__pycache__/**"
+    ],
+    "asarUnpack": [
+      "runtime/**",
+      "**/node_modules/sharp/**/*",
+      "**/node_modules/@img/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "build/uv",
+        "to": "uv",
+        "filter": [
+          "uv",
+          "uv.exe"
+        ]
+      }
+    ],
+    "publish": {
+      "provider": "github",
+      "releaseType": "draft"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb",
+        "rpm"
+      ],
+      "icon": "build/icon.png",
+      "category": "Graphics",
+      "synopsis": "Desktop CAD agent",
+      "maintainer": "croznoah <croznoah@users.noreply.github.com>"
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "bubblewrap",
+        "libglu1-mesa"
+      ]
+    },
+    "rpm": {
+      "depends": [
+        "gtk3",
+        "libnotify",
+        "nss",
+        "libXScrnSaver",
+        "(libXtst or libXtst6)",
+        "xdg-utils",
+        "at-spi2-core",
+        "(libuuid or libuuid1)",
+        "bubblewrap",
+        "mesa-libGLU"
+      ]
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.graphics-design",
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
   }
 }

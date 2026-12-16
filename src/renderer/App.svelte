@@ -269,6 +269,10 @@
             window.panda.on.progress((e) => {
                 if (e.projectId === currentId) progress = e.progress;
             }),
+            // The CAD runtime finished installing: the sandbox is usable now.
+            window.panda.on.runtime((e) => {
+                if (e.done) window.panda.info().then((i) => (info = i));
+            }),
         ];
         const keys = (ev) => {
             if (ui.settings || ev.target.closest?.(".xterm")) return;
