@@ -749,13 +749,13 @@ function registerIpc() {
         // The agent may already be navigating before the tab opens.
         const wc = view.webContents;
         if (visible && !browserVisible && !wc.isLoading() && (!wc.getURL() || wc.getURL() === "about:blank")) {
-            wc.loadURL("https://duckduckgo.com/").catch(() => {});
+            wc.loadURL("https://search.brave.com/").catch(() => {});
         }
         browserVisible = visible;
         layoutBrowser();
     });
     ipcMain.handle("browser:navigate", async (_e, url) => {
-        const target = /^https?:\/\//.test(url) ? url : /\.\w{2,}(\/|$)/.test(url) && !/\s/.test(url) ? "https://" + url : "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(url);
+        const target = /^https?:\/\//.test(url) ? url : /\.\w{2,}(\/|$)/.test(url) && !/\s/.test(url) ? "https://" + url : "https://search.brave.com/search?q=" + encodeURIComponent(url);
         view.webContents.loadURL(target).catch(() => {});
     });
     ipcMain.handle("browser:control", (_e, action) => {
