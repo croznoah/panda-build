@@ -110,6 +110,8 @@ function createWindow() {
         webPreferences: { session: agentSession, contextIsolation: true, sandbox: true, backgroundThrottling: false },
     });
     view.setBackgroundColor("#ffffff");
+    // Rounded to sit inside the workspace card (BrowserPanel insets the page to match).
+    view.setBorderRadius(BROWSER_RADIUS);
     adblock = createAdblock({
         session: agentSession,
         cacheFile: path.join(app.getPath("userData"), "adblock-engine.bin"),
@@ -175,6 +177,8 @@ function sendBlockedSoon() {
     }, 300);
 }
 
+// Corner radius of the browser page: the card's 20 px, less its 1 px border and the page's 6 px inset.
+const BROWSER_RADIUS = 13;
 const shq = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
 // 3D files the home page can import as a new design (2D drawings and PDFs need the agent).
 const IMPORT_3D = /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off)$/i;

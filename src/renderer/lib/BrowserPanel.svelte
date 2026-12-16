@@ -189,10 +189,14 @@
     .shield.off {
         color: var(--muted);
     }
+    /* The live page is inset in the card and rounded to match it (main.js BROWSER_RADIUS). */
     .view {
         flex: 1;
         position: relative;
-        background: var(--bg);
+        margin: 6px;
+        border-radius: 13px;
+        overflow: hidden;
+        background: var(--bg-1);
     }
     .held {
         position: absolute;
