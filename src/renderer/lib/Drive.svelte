@@ -120,9 +120,10 @@
     function ago(t) {
         const s = (Date.now() - t) / 1000;
         if (s < 60) return "just now";
-        if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-        if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-        if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`;
+        const unit = (n, word) => `${n} ${word}${n === 1 ? "" : "s"} ago`;
+        if (s < 3600) return unit(Math.floor(s / 60), "minute");
+        if (s < 86400) return unit(Math.floor(s / 3600), "hour");
+        if (s < 86400 * 7) return unit(Math.floor(s / 86400), "day");
         return new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", year: new Date(t).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
     }
 
