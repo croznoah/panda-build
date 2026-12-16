@@ -31,7 +31,8 @@ jobs:
         include:
           # The oldest supported Ubuntu, so the AppImage runs on older glibc too.
           - { os: ubuntu-22.04, arch: x64 }
-          - { os: macos-14, arch: arm64 }
+          # macos-latest is Apple silicon and follows GitHub as it retires older images.
+          - { os: macos-latest, arch: arm64 }
           - { os: macos-15-intel, arch: x64 }
           - { os: windows-latest, arch: x64 }
     runs-on: ${{ matrix.os }}
