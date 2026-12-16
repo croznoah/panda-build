@@ -1,7 +1,6 @@
 <script>
     import { Folder, FileText, FileImage, FileCode, FileBraces, FileSpreadsheet, FileBox, FileArchive, File, FolderOpen } from "@lucide/svelte";
     import Segmented from "./Segmented.svelte";
-    import PdfIcon from "./PdfIcon.svelte";
     import Loading from "./Loading.svelte";
     // pdf.js is large; load it the first time a PDF is opened.
     const pdfView = () => import("./PdfView.svelte");
@@ -160,9 +159,9 @@
         [/^(py|pyi|js|mjs|cjs|ts|tsx|jsx|sh|bash|c|h|cpp|cc|hpp|ino|rs|scad|gcode|gco|nc|html?|css|xml|ya?ml|toml|ini|cfg|sql)$/, FileCode],
         [/^(stl|step|stp|3mf|obj|ply|glb|gltf|iges|igs|brep|brp|fcstd|off|dxf)$/, FileBox],
         [/^(zip|gz|7z|tar)$/, FileArchive],
-        [/^(md|markdown|txt|log|rst)$/, FileText],
+        [/^(pdf|md|markdown|txt|log|rst)$/, FileText],
     ];
-    const icon = (f) => (f.dir ? Folder : extOf(f.path) === "pdf" ? PdfIcon : (ICONS.find(([re]) => re.test(extOf(f.path)))?.[1] ?? File));
+    const icon = (f) => (f.dir ? Folder : (ICONS.find(([re]) => re.test(extOf(f.path)))?.[1] ?? File));
     const size = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : n > 1e3 ? Math.round(n / 1e3) + " KB" : n + " B");
     const DESCRIBE = { stl: "an STL mesh", step: "a STEP model", stp: "a STEP model", "3mf": "a 3MF print file", glb: "a glTF model", fcstd: "a FreeCAD file", zip: "a zip archive" };
     const binaryNote = (p) =>
