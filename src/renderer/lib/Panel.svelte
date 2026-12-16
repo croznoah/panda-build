@@ -1,6 +1,9 @@
 <script>
-    import { Box, Globe, SquareTerminal, Folder, Eye, RotateCcw, X, Activity } from "@lucide/svelte";
+    import { Box, Globe, SquareTerminal, Folder, Eye, RotateCcw, Activity } from "@lucide/svelte";
     import { onMount, untrack } from "svelte";
+    import { slide } from "svelte/transition";
+    import { cubicOut } from "svelte/easing";
+    import { prefersReducedMotion } from "svelte/motion";
     import Simulation from "./Simulation.svelte";
     import ModelView from "./ModelView.svelte";
     import BrowserPanel from "./BrowserPanel.svelte";
@@ -11,7 +14,7 @@
     import { ghostColor } from "./theme-color.js";
     import { ui } from "./ui.svelte.js";
 
-    let { askPanda, projectId, canvas, theme, edges, tab = $bindable(), modelVersion, filesVersion, running, preview, compare = $bindable("version"), onexitpreview, onrestore } = $props();
+    let { askPanda, projectId, canvas, theme, edges, tab = $bindable(), modelVersion, filesVersion, running, preview, compare = $bindable("version"), onrestore } = $props();
     let width = $state(900);
     let previews = $state.raw(new Map());
     let simulationOpened = $state(false);
@@ -53,6 +56,13 @@
     ]);
     const clock = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
     const versionRoot = $derived(preview ? `.panda/versions/${preview.id}/files/` : "");
+    // The preview bar opens and closes by its height, so the model below eases down and back up
+    // instead of jumping; its contents fade with it.
+    function reveal(node) {
+        if (prefersReducedMotion.current) return { duration: 0 };
+        const base = slide(node, { duration: 300, easing: cubicOut });
+        return { ...base, css: (t, u) => `${base.css(t, u)}opacity:${Math.min(1, t * 1.6)};` };
+    }
     // A/B: the saved version, the current design, or both with the current one as a ghost.
     const modelRoot = $derived(preview && compare !== "current" ? versionRoot : "");
     const ghostRoot = $derived(preview && compare === "overlay" ? "" : null);
@@ -81,13 +91,12 @@
         {#if running}<span class="follow">Following the agent</span>{/if}
     </div>
     {#if preview}
-        <div class="preview">
+        <div class="preview" transition:reveal>
             <Eye size={15} />
             <span class="what">{compare === "current" ? "Showing the current design, comparing with" : "Previewing the version from"} <strong>{clock.format(preview.createdAt)}</strong>
                 {#if compare === "overlay"}<span class="legend" style:--ghost={ghostColor(theme)}><i></i> Current design</span>{/if}</span>
             <Segmented size="sm" bind:value={compare} options={compareOptions} />
             <button class="btn primary" disabled={running} onclick={() => onrestore(preview)}><RotateCcw size={13} /> Restore</button>
-            <button class="btn ghost" onclick={onexitpreview}><X size={13} /> Back to current</button>
         </div>
     {/if}
     <div class="body">
@@ -137,7 +146,6 @@
         background: var(--bg-2);
         border-bottom: 1px solid var(--line);
         font-size: 13px;
-        animation: slide 0.35s var(--ease);
     }
     .preview .what {
         flex: 1;
@@ -165,12 +173,6 @@
         height: 30px;
         padding: 0 13px;
         font-size: 12.5px;
-    }
-    @keyframes slide {
-        from {
-            opacity: 0;
-            transform: translateY(-8px);
-        }
     }
     .body {
         flex: 1;

@@ -462,7 +462,7 @@
                         </div>
                     {/if}
                 </div>
-                {#if viewer}<ViewCube {viewer} showHome={false} />{/if}
+                {#if viewer}<ViewCube {viewer} />{/if}
             </div>
             <div class="bottom">
                 {#if probe}

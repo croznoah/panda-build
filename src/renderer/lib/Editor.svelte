@@ -346,7 +346,6 @@
                 {target}
                 {preview}
                 bind:compare
-                onexitpreview={() => (preview = null)}
                 onrestore={restore}
             />
         </main>

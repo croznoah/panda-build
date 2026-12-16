@@ -1,7 +1,5 @@
 <script>
-    import { House } from "@lucide/svelte";
-
-    let { viewer, showHome = true } = $props();
+    let { viewer } = $props();
     let cube;
     let drag;
     const faces = [
@@ -43,9 +41,6 @@
 </script>
 
 <div class="widget" role="group" aria-label="View cube">
-    {#if showHome}
-        <button class="home" title="Isometric view" aria-label="Isometric view" onclick={() => viewer.view("iso")}><House size={15} /></button>
-    {/if}
     <div class="cube" bind:this={cube}>
         {#each faces as [label, rotation]}
             <button class="face" style:transform="{rotation} translateZ(30px)"
@@ -68,21 +63,6 @@
         display: grid;
         place-items: center;
         filter: drop-shadow(0 4px 5px rgb(0 0 0 / 0.10));
-    }
-    .home {
-        position: absolute;
-        left: -6px;
-        top: -2px;
-        width: 26px;
-        height: 26px;
-        display: grid;
-        place-items: center;
-        color: var(--muted);
-        border-radius: 8px;
-    }
-    .home:hover {
-        color: var(--text);
-        background: var(--raised);
     }
     .cube {
         width: 60px;
