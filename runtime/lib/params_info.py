@@ -161,7 +161,7 @@ def _char_col(line_text, byte_col):
     return len(line_text.encode("utf-8")[:byte_col].decode("utf-8", errors="ignore"))
 
 
-def read(path):
+def read(path, *, literals_only=False):
     with open(path, encoding="utf-8") as f:
         source = f.read()
     tree = ast.parse(source)
@@ -172,7 +172,7 @@ def read(path):
     env = {"math": math, "pi": math.pi, "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan,
            "radians": math.radians, "degrees": math.degrees, "atan": math.atan, "atan2": math.atan2,
            "ceil": math.ceil, "floor": math.floor, "round": round, "min": min, "max": max, "abs": abs, "int": int, "float": float}
-    if whole:
+    if whole and not literals_only:
         # params.py is plain values: run it whole so every derived value is exact.
         try:
             exec(compile(source, path, "exec"), env)
@@ -190,7 +190,11 @@ def read(path):
         name = targets[0].id
         value_node = node.value
         literal = _literal(value_node)
-        if not whole:
+        if literals_only:
+            if literal is None:
+                continue
+            env[name] = literal
+        elif not whole:
             try:
                 env[name] = eval(compile(ast.Expression(value_node), path, "eval"), env)
             except Exception:
@@ -267,7 +271,7 @@ def main():
         print(json.dumps({"file": None, "params": [], "parts": {}}))
         return
     try:
-        params = read(path)
+        params = read(path, literals_only="--literals" in sys.argv)
     except SyntaxError as error:
         print(json.dumps({"file": path, "error": f"{path} line {error.lineno}: {error.msg}", "params": [], "parts": {}}))
         return

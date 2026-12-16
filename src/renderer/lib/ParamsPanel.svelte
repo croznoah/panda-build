@@ -31,7 +31,7 @@
 
     async function load() {
         const mine = ++seq;
-        const r = await window.panda.params.read(projectId);
+        const r = await window.panda.params.read(projectId, info ? "refresh" : undefined);
         if (mine !== seq) return;
         loadError = r?.error || "";
         if (r?.error) return;

@@ -245,6 +245,7 @@ function startRun({ projectId, threadId, text, images, selections, files }, key)
         onBuild: (intent) => track(() => progress.build(projectId, intentOf(intent))),
     };
     stopSweep(projectId);
+    probes.get(projectId)?.abort();
     const context = [takeParamEdits(projectId), sweepContext(projectId), turnContext(projectId, selections)].filter(Boolean).join("\n");
     const attachments = (Array.isArray(files) ? files : [])
         .filter((f) => f && typeof f.name === "string" && /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off|dxf|svg|pdf)$/i.test(f.name) && f.bytes instanceof ArrayBuffer && f.bytes.byteLength <= 50 * 1024 * 1024)
@@ -390,6 +391,7 @@ function closeTerminal() {
 
 // Parameter edits from the panel: rebuilt one at a time per design, told to Panda
 // at its next turn, and saved to History once the user pauses.
+const probes = new Map(); // Only explicit face searches may start a probe.
 const rebuilds = new Map(); // projectId -> { running: Promise, pending: edits[] | null }
 const paramEdits = new Map(); // projectId -> [{ name, label, unit, from, to }] since Panda's last turn
 const paramVersionTimers = new Map();
@@ -501,38 +503,51 @@ function sweepContext(id) {
         ". If your change touches these parameters or the user asks, make the ranges hold or narrow them to what works; otherwise leave them.";
 }
 
-async function setParams(id, edits) {
+async function setParams(id, edits, dragBasis) {
     if (runs.has(id)) return { error: "Panda is working on this design. Parameters unlock when it finishes." };
     const dir = store.dir(id);
-    const info = await readParams(sandbox, dir);
+    const info = await readParams(sandbox, dir, !!dragBasis);
     if (info.error || !info.file) return { error: info.error || "This design has no parameters." };
+    if (dragBasis && dragBasis !== sweepBasis(dir)) return { error: "Design changed. Select the face again." };
     const file = path.join(dir, info.file);
-    let result;
+    let original, result;
     try {
-        result = applyEdits(fs.readFileSync(file, "utf8"), { ...info, params: info.params.map((p) => ({ ...p, file: info.file })) }, edits);
+        original = fs.readFileSync(file, "utf8");
+        result = applyEdits(original, { ...info, params: info.params.map((p) => ({ ...p, file: info.file })) }, edits);
     } catch (error) {
         return { error: error.message };
     }
     if (!result.changes.length) return { ok: true, changes: [], skipped: true };
+    probes.get(id)?.abort();
+    if (dragBasis) stopSweep(id);
     fs.writeFileSync(file, result.text);
+    const basis = dragBasis ? sweepBasis(dir) : undefined;
     const build = await rebuildModel(id);
     if (build.ok) {
         noteParamEdits(id, result.changes);
-        runSweep(id);
+        // A drag pays for one real build. Recheck ranges on the next panel open.
+        if (!dragBasis) runSweep(id);
+    } else if (dragBasis && fs.readFileSync(file, "utf8") === result.text) {
+        fs.writeFileSync(file, original);
     }
-    return { ...build, changes: result.changes };
+    return { ...build, changes: result.changes, basis };
 }
 
 function registerIpc() {
     ipcMain.handle("model:bom", (_e, id) => bomOf(store.dir(id)));
-    ipcMain.handle("params:read", async (_e, id) => {
+    ipcMain.handle("params:read", async (_e, id, mode) => {
         try {
             const dir = store.dir(id);
+            if (mode === "drag") {
+                const basis = sweepBasis(dir);
+                const info = await readParams(sandbox, dir, true);
+                return { ...info, basis, sweep: readSweep(dir) };
+            }
             const info = await readParams(sandbox, dir);
             if (info.error || !info.params?.length) return info;
             const sweep = readSweep(dir);
             // Opening the panel on a design whose ranges were never checked starts a check.
-            if (!sweep?.complete) runSweep(id);
+            if (mode !== "refresh" && !sweep?.complete) runSweep(id);
             const live = sweeps.get(id);
             return { ...info, sweep, sweeping: live ? { done: live.done, total: live.total } : null };
         } catch (error) {
@@ -540,6 +555,7 @@ function registerIpc() {
         }
     });
     // Which parameters move the face under a point, and how fast (runtime/lib/probe.py).
+    ipcMain.on("params:cancel-probe", (_e, id) => probes.get(id)?.abort());
     ipcMain.handle("params:probe", async (_e, id, request) => {
         if (runs.has(id)) return { error: "Panda is working on this design." };
         const dir = store.dir(id);
@@ -550,7 +566,16 @@ function registerIpc() {
             normal: (request?.normal || []).slice(0, 3).map(Number),
         };
         if (!spec.part || spec.point.length !== 3 || spec.normal.length !== 3 || [...spec.point, ...spec.normal].some((v) => !Number.isFinite(v))) return { error: "Bad request" };
-        const r = await sandbox.run(dir, `python -W ignore -m probe ${shq(JSON.stringify(spec))}`, { timeoutMs: 120000, echo: false, onOutput: () => {} });
+        if (rebuilds.has(id) || probes.has(id)) return { error: "Another operation is still running." };
+        if (request.basis !== sweepBasis(dir)) return { error: "Design changed. Select the face again." };
+        stopSweep(id);
+        const controller = new AbortController();
+        probes.set(id, controller);
+        const r = await sandbox.run(dir, `python -W ignore -m probe ${shq(JSON.stringify(spec))}`, {
+            signal: controller.signal, timeoutMs: 20000, echo: false, onOutput: () => {},
+        }).finally(() => probes.delete(id));
+        if (controller.signal.aborted) return { error: "Search cancelled." };
+        if (r.timedOut) return { error: "Search timed out. Try Parameters instead." };
         const line = r.output.split("\n").reverse().find((l) => l.trim().startsWith("{"));
         try {
             return line ? JSON.parse(line) : { error: "No answer from the probe" };
@@ -586,16 +611,17 @@ function registerIpc() {
         return { ok: true, changed: result.changed };
     });
     // Edits arriving while a rebuild runs are merged and applied once it finishes.
-    ipcMain.handle("params:set", async (_e, id, edits) => {
+    ipcMain.handle("params:set", async (_e, id, edits, dragBasis) => {
         const state = rebuilds.get(id);
         if (state) {
+            if (dragBasis) return { error: "A rebuild is in progress. Try again when it finishes." };
             state.pending = [...(state.pending || []).filter((e) => !edits.some((x) => x.name === e.name)), ...edits];
             return state.running.then(() => ({ queued: true }));
         }
         const entry = { pending: null, running: null };
         rebuilds.set(id, entry);
         entry.running = (async () => {
-            let result = await setParams(id, edits);
+            let result = await setParams(id, edits, dragBasis);
             while (entry.pending) {
                 const next = entry.pending;
                 entry.pending = null;

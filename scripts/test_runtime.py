@@ -292,6 +292,27 @@ class EngineeringOutputTests(unittest.TestCase):
 
 
 class EditingTests(unittest.TestCase):
+    def test_drag_metadata_does_not_execute_the_design(self):
+        import params_info
+
+        with TemporaryDirectory() as d:
+            write(d, {"params.py": "W = 20.0  # [mm] Width\nraise SystemExit(2)\n"})
+            params = params_info.read(os.path.join(d, "params.py"), literals_only=True)
+            self.assertEqual([(p["name"], p["value"]) for p in params], [("W", 20.0)])
+
+    def test_range_checks_link_only_planes_that_change_size(self):
+        with TemporaryDirectory() as d:
+            write(d, PROJECT)
+            run(d)
+            env = {**os.environ, "PYTHONPATH": str(LIB)}
+            subprocess.run([sys.executable, "-W", "ignore", "-m", "sweep"], cwd=d, env=env, check=True, capture_output=True, timeout=120)
+            report = json.loads(Path(d, ".cache/sweep.json").read_text())
+            self.assertEqual(set(report["face_links"]), {"plate"})
+            links = report["face_links"]["plate"]
+            self.assertEqual(set(links), {"-x", "+x"})
+            for name in links:
+                self.assertEqual(links[name], [{"name": "PLATE_W", "rate": 0.5, "expected": [-30, 30]}])
+
     def test_probe_finds_the_parameter_behind_a_face(self):
         with TemporaryDirectory() as d:
             write(d, PROJECT)

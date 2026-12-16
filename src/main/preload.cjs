@@ -42,9 +42,10 @@ contextBridge.exposeInMainWorld("panda", {
     drawings: (id) => ipcRenderer.invoke("drawings:make", id),
     bom: (id) => ipcRenderer.invoke("model:bom", id),
     params: {
-        read: (id) => ipcRenderer.invoke("params:read", id),
-        set: (id, edits) => ipcRenderer.invoke("params:set", id, edits),
+        read: (id, mode) => ipcRenderer.invoke("params:read", id, mode),
+        set: (id, edits, basis) => ipcRenderer.invoke("params:set", id, edits, basis),
         narrow: (id) => ipcRenderer.invoke("params:narrow", id),
+        cancelProbe: (id) => ipcRenderer.send("params:cancel-probe", id),
         probe: (id, request) => ipcRenderer.invoke("params:probe", id, request),
     },
     simulation: (id, request) => ipcRenderer.invoke("simulation:request", id, request),

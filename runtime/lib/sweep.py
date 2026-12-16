@@ -138,6 +138,43 @@ def run(tasks, workers, deadline, progress, target=None):
     return results
 
 
+def face_links(params, results, state):
+    """Reuse successful range builds. The viewer checks the predicted planes
+    against the actual STL before offering an inferred dimension."""
+    links = {}
+    for p in params:
+        name = p["name"]
+        ends = [state[name][side] for side in ("min", "max")]
+        if p["unit"] != "mm" or not all(e["ok"] for e in ends):
+            continue
+        lo, hi = (e["value"] for e in ends)
+        if not lo < p["value"] < hi:
+            continue
+        by_end = []
+        for side, v in (("min", lo), ("max", hi)):
+            build = results.get((name, side, v)) or {}
+            by_end.append({part["name"]: part["bounds"] for part in build.get("manifest", [])
+                           if not part.get("reference") and "bounds" in part})
+        for part, a in by_end[0].items():
+            b = by_end[1].get(part)
+            if not b:
+                continue
+            for axis, letter in enumerate("xyz"):
+                # Ignore a translation of the entire part and changes to unrelated axes.
+                low = (b[axis] - a[axis]) / (hi - lo)
+                high = (b[axis + 3] - a[axis + 3]) / (hi - lo)
+                if abs(high - low) < 0.02:
+                    continue
+                for sign, rate in (("-", -low), ("+", high)):
+                    if abs(rate) < 0.02:
+                        continue
+                    expected = [round(a[i] + (b[i] - a[i]) * (p["value"] - lo) / (hi - lo), 5)
+                                for i in (axis, axis + 3)]
+                    links.setdefault(part, {}).setdefault(sign + letter, []).append(
+                        {"name": name, "rate": round(rate, 6), "expected": expected})
+    return links
+
+
 def main(argv):
     import params_info
 
@@ -228,7 +265,7 @@ def main(argv):
             "safe": [s["lo"], s["hi"]] if (s["min"]["ok"] is False or s["max"]["ok"] is False) else None,
         }
     report = {"basis": stamp, "at": time.time(), "seconds": round(time.time() - start, 1), "complete": time.time() <= deadline,
-              "params": out}
+              "params": out, "face_links": face_links(params, results, state)}
     tmp = RESULT + ".tmp"
     with open(tmp, "w") as f:
         json.dump(report, f, indent=1)

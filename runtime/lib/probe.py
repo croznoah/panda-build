@@ -92,27 +92,36 @@ def main(arg):
         source = spec.get("source")
         if source and source in usage:
             names = [n for n in usage[source] if n in editable]
+    # This is an explicit fallback for an unlinked face. Keep the search serial
+    # and bounded, including models that use panda.parts() internally.
+    names = [n for n in names if editable[n]["unit"] == "mm"]
+    limited = len(names) > 30
     names = names[:30]
+    if not names:
+        print(json.dumps({"candidates": [], "error": "This part has no editable lengths."}))
+        return
     import build123d  # noqa: F401 - shared by the forks
 
     tasks = [(("base", None), {})]
-    steps = {}
     for n in names:
         p = editable[n]
         v = p["value"]
+        step = 1 if p["integer"] else max(abs(v) * 0.04, 0.2)
+        if p["max"] is not None and v + step > p["max"]:
+            step = -step
+            if p["min"] is not None and v + step < p["min"]:
+                step = max((p["min"] - v, p["max"] - v), key=abs)
         if p["integer"]:
-            step = 1
-        else:
-            step = max(abs(v) * 0.04, 0.2 if p.get("unit") in ("mm", None, "") else 0.5)
-            if p["max"] is not None and v + step > p["max"]:
-                step = -step
-        steps[n] = step
+            step = int(step)
+        if abs(step) < 1e-6:
+            continue
         tasks.append(((n, step), {n: (v + step) if not p["integer"] else int(v + step)}))
     started = time.time()
-    results = sweep.run(tasks, max(1, min(4, (os.cpu_count() or 2) // 2)), started + 90, lambda: None, target=_child(spec))
+    results = sweep.run(tasks, 1, started + 15, lambda: None, target=_child(spec))
     base = (results.get(("base", None)) or {}).get("offset")
     if base is None:
-        base = 0.0
+        print(json.dumps({"error": "Could not match that face in the current model."}))
+        return
     out = []
     for (n, step), r in results.items():
         if n == "base" or not r or r.get("offset") is None:
@@ -121,7 +130,13 @@ def main(arg):
         if abs(rate) > 0.02:
             out.append({"name": n, "rate": round(rate, 4)})
     out.sort(key=lambda c: -abs(c["rate"]))
-    print(json.dumps({"candidates": out, "seconds": round(time.time() - started, 1)}))
+    report = {"candidates": out, "seconds": round(time.time() - started, 1)}
+    if not out:
+        if limited or len(results) < len(tasks) or not all(results.values()):
+            report["error"] = "Search limit reached. Try editing the dimension in Parameters."
+        elif any(r.get("error") for r in results.values()):
+            report["error"] = "Some test builds failed. Try Parameters instead."
+    print(json.dumps(report))
 
 
 if __name__ == "__main__":

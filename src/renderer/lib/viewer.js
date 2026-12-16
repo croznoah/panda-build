@@ -840,84 +840,145 @@ export class Viewer {
         this.measureHandlers = { down, up };
     }
 
-    /**
-     * Push/pull mode: press on a part's face and drag along its normal. grab(hit)
-     * on press (hit: part, point, local point and normal); move(mm) while dragging,
-     * mm being how far the pointer has pulled the face out (+) or pushed it in (-);
-     * release(mm). Presses that miss every part orbit as usual.
-     */
+    // Raycast locally. Only linked planes get a handle and a translucent
+    // preview. Selecting an unknown face never executes the model.
     setDragging(on, handlers = {}) {
         const el = this.renderer.domElement;
-        if (this.dragHandlers) {
-            el.removeEventListener("pointerdown", this.dragHandlers.down, true);
-            el.removeEventListener("pointermove", this.dragHandlers.move);
-            el.removeEventListener("pointerup", this.dragHandlers.up);
-            el.removeEventListener("pointercancel", this.dragHandlers.up);
-            this.dragHandlers = null;
-            this.controls.enabled = true;
-        }
-        this.setDragArrow(null);
-        el.style.cursor = on ? "grab" : this.pickHandlers || this.measureHandlers ? "crosshair" : "";
+        this.dragHandlers?.abort();
+        this.cancelDrag?.();
+        this.cancelDrag = null;
+        this.dragHandlers = null;
+        el.style.cursor = this.pickHandlers || this.measureHandlers ? "crosshair" : "";
         if (!on) return;
+        this.dragHandlers = new AbortController();
+        const { signal } = this.dragHandlers;
         let state = null;
-        const down = (e) => {
-            if (e.button !== 0 || !this.group) return;
+        let hoverFrame;
+        const hitAt = (e) => {
+            if (!this.group) return null;
             const rect = el.getBoundingClientRect();
-            const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
             const ray = new THREE.Raycaster();
-            ray.setFromCamera(ndc, this.camera);
+            ray.setFromCamera(new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1,
+                1 - ((e.clientY - rect.top) / rect.height) * 2), this.camera);
             const meshes = this.group.children.filter((o) => o.isMesh && o.visible && o.material.side !== THREE.BackSide && o.material.opacity > 0.5);
             const hit = ray.intersectObjects(meshes, false).find((h) => !this.sectionOn || this.sectionPlane.distanceToPoint(h.point) >= 0);
-            if (!hit) return;
-            // The press is on a part: it drags the face, not the view.
-            this.controls.enabled = false;
-            el.setPointerCapture(e.pointerId);
-            el.style.cursor = "grabbing";
+            if (!hit) return null;
             const mesh = hit.object;
-            const normal = hit.face.normal.clone().transformDirection(mesh.matrixWorld).normalize();
             const local = mesh.worldToLocal(hit.point.clone());
-            state = { x: e.clientX - rect.left, y: e.clientY - rect.top, point: hit.point.clone(), normal, mm: 0 };
-            this.setDragArrow(hit.point, normal, 0);
-            handlers.grab?.({ part: mesh.name, point: hit.point.toArray(), local: local.toArray(), normal: hit.face.normal.toArray(), worldNormal: normal.toArray() });
+            const normal = hit.face.normal.clone().transformDirection(mesh.matrixWorld);
+            const face = handlers.lookup({ part: mesh.name, local: local.toArray(), normal: hit.face.normal.toArray() });
+            return { mesh, point: hit.point, normal, local, plane: hit.face.normal, face };
         };
-        const move = (e) => {
-            if (!state) return;
-            const rect = el.getBoundingClientRect();
-            const x = e.clientX - rect.left, y = e.clientY - rect.top;
-            // The normal as it looks on screen: how many pixels 10 mm along it covers.
-            const a = this.toScreen(state.point.toArray());
-            const b = this.toScreen(state.point.clone().addScaledVector(state.normal, 10).toArray());
-            let mmMoved;
-            const dx = b && a ? b.x - a.x : 0, dy = b && a ? b.y - a.y : 0;
-            const px2 = dx * dx + dy * dy;
-            if (px2 > 16) mmMoved = (((x - state.x) * dx + (y - state.y) * dy) / px2) * 10;
-            else {
-                // Facing the camera: drag up to pull it out.
-                const dist = this.camera.position.distanceTo(state.point);
-                const perPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / rect.height;
-                mmMoved = (state.y - y) * perPx;
+        const highlight = (hit) => {
+            const linked = !!hit?.face?.candidates.length;
+            el.style.cursor = linked ? "grab" : hit ? "pointer" : "";
+            if (linked && this.dragFace?.key === hit.face.key) {
+                this.dragFace.point = hit.point;
+                return;
             }
-            state.mm = mmMoved;
-            this.setDragArrow(state.point, state.normal, mmMoved);
-            handlers.move?.(mmMoved, { shift: e.shiftKey });
+            this.clearDragFace();
+            if (!linked) return;
+            // The STL loader emits flat, non-indexed triangles. Copy only the
+            // coplanar ones once per hover, then translate the overlay on drag.
+            const { position, normal } = hit.mesh.geometry.attributes;
+            const points = [];
+            const v = new THREE.Vector3();
+            const offset = hit.plane.dot(hit.local);
+            for (let i = 0; i < position.count; i += 3) {
+                if (v.fromBufferAttribute(normal, i).dot(hit.plane) < 0.9999999 ||
+                    Math.abs(v.fromBufferAttribute(position, i).dot(hit.plane) - offset) > 0.001) continue;
+                for (let j = i; j < i + 3; j++) points.push(position.getX(j), position.getY(j), position.getZ(j));
+            }
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute("position", new THREE.Float32BufferAttribute(points, 3));
+            geometry.applyMatrix4(hit.mesh.matrixWorld);
+            const overlay = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+                color: "#ff9a44", transparent: true, opacity: 0.52, depthWrite: false,
+                polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+                clippingPlanes: hit.mesh.material.clippingPlanes,
+            }));
+            overlay.renderOrder = 30;
+            this.scene.add(overlay);
+            this.dragFace = { key: hit.face.key, overlay, normal: hit.normal, point: hit.point };
         };
-        const up = () => {
-            if (!state) return;
-            const done = state.mm;
+        this.cancelDrag = () => {
+            cancelAnimationFrame(hoverFrame);
+            if (state && el.hasPointerCapture(state.pointerId)) el.releasePointerCapture(state.pointerId);
             state = null;
             this.controls.enabled = true;
-            el.style.cursor = "grab";
-            handlers.release?.(done);
+            this.clearDragFace();
+            el.style.cursor = "";
         };
-        el.addEventListener("pointerdown", down, true);
-        el.addEventListener("pointermove", move);
-        el.addEventListener("pointerup", up);
-        el.addEventListener("pointercancel", up);
-        this.dragHandlers = { down, move, up };
+        el.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0 || state) return;
+            cancelAnimationFrame(hoverFrame);
+            const hit = hitAt(e);
+            if (!hit?.face) return;
+            this.controls.enabled = false;
+            el.setPointerCapture(e.pointerId);
+            highlight(hit);
+            state = { x: e.clientX, y: e.clientY, pointerId: e.pointerId, ...hit };
+            if (hit.face.candidates.length) el.style.cursor = "grabbing";
+            handlers.grab(hit.face);
+        }, { capture: true, signal });
+        el.addEventListener("pointermove", (e) => {
+            if (!state) {
+                // At most one mesh raycast per frame, even on high-rate mice.
+                cancelAnimationFrame(hoverFrame);
+                if (!e.buttons) hoverFrame = requestAnimationFrame(() => highlight(hitAt(e)));
+                return;
+            }
+            if (e.pointerId !== state.pointerId || !state.face?.candidates.length) return;
+            const x = e.clientX - state.x, y = e.clientY - state.y;
+            const a = this.toScreen(state.point.toArray());
+            const b = this.toScreen(state.point.clone().addScaledVector(state.normal, 10).toArray());
+            const dx = b && a ? b.x - a.x : 0, dy = b && a ? b.y - a.y : 0;
+            const px2 = dx * dx + dy * dy;
+            const perPx = (2 * this.camera.position.distanceTo(state.point) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / el.clientHeight;
+            const mm = px2 > 16 ? (x * dx + y * dy) / px2 * 10 : -y * perPx;
+            handlers.move(Math.hypot(x, y) < 4 ? 0 : mm, e.shiftKey);
+        }, { signal });
+        el.addEventListener("pointerleave", () => {
+            cancelAnimationFrame(hoverFrame);
+            if (!state) highlight(null);
+        }, { signal });
+        const finish = (e) => {
+            if (e.pointerId !== state?.pointerId) return;
+            this.cancelDrag();
+            if (e.type === "pointerup") handlers.release();
+            else handlers.cancel();
+        };
+        for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) el.addEventListener(type, finish, { signal });
+    }
+
+    previewDrag(mm) {
+        const face = this.dragFace;
+        if (!face) return;
+        face.overlay.position.copy(face.normal).multiplyScalar(mm);
+        face.overlay.material.depthTest = mm === 0;
+        this.setDragArrow(mm ? face.point : null, face.normal, mm);
+    }
+
+    clearDragFace() {
+        this.setDragArrow(null);
+        if (!this.dragFace) return;
+        const { overlay } = this.dragFace;
+        this.scene.remove(overlay);
+        overlay.geometry.dispose();
+        overlay.material.dispose();
+        this.dragFace = null;
     }
 
     /** An arrow from a grabbed face along its normal, as long as the drag (null hides it). */
     setDragArrow(point, normal, mm) {
+        const length = point ? Math.abs(mm) : 0;
+        const head = Math.min(4, length * 0.35);
+        const width = Math.min(2.6, length * 0.22);
+        if (this.dragArrow && point) {
+            this.dragArrow.setDirection(normal.clone().multiplyScalar(mm < 0 ? -1 : 1));
+            this.dragArrow.setLength(length, head, width);
+            return;
+        }
         if (this.dragArrow) {
             this.scene.remove(this.dragArrow);
             this.dragArrow.traverse((o) => {
@@ -928,8 +989,7 @@ export class Viewer {
         }
         if (!point) return;
         const dir = normal.clone().multiplyScalar(mm < 0 ? -1 : 1);
-        const length = Math.max(Math.abs(mm), 6);
-        const arrow = new THREE.ArrowHelper(dir, point, length, "#e8823a", Math.min(4, length * 0.35), Math.min(2.6, length * 0.22));
+        const arrow = new THREE.ArrowHelper(dir, point, length, "#e8823a", head, width);
         arrow.traverse((o) => {
             if (o.material) {
                 o.material.depthTest = false;
@@ -1131,6 +1191,7 @@ export class Viewer {
     }
 
     dispose() {
+        this.setDragging(false);
         cancelAnimationFrame(this.frame);
         if (this.planned) disposeTree(this.planned);
         this.resize.disconnect();

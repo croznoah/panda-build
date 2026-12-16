@@ -453,7 +453,7 @@ def parts(*names, **overrides_by_name):
             out[name] = (path, key, used, None)
         else:
             jobs.append((name, over, path, key, used))
-    if len(jobs) > 1 and (os.cpu_count() or 1) > 1:
+    if len(jobs) > 1 and (os.cpu_count() or 1) > 1 and not os.environ.get("PANDA_STOP_AFTER"):
         try:
             results = _forked_builds([(n, o, p) for n, o, p, _k, _u in jobs], min(len(jobs), os.cpu_count()))
         except Exception as error:
@@ -582,8 +582,9 @@ def _signature(shape):
 _instances = {}
 
 
-def export(shape, name, print_pose=None, color=None, reference=False, label=None, material=None, process=None, group=None):
-    """Export one part. print_pose: a Location/Rot applied before laying it on the bed.
+def export(shape, name, print_pose=None, color=None, reference=False, label=None, material=None, process=None, group=None, face_params=None):
+    """Export one part. face_params maps outer planes in assembly coordinates to
+    (parameter name, outward mm per unit), e.g. {"+z": ("HEIGHT", 1)}. print_pose: a Location/Rot applied before laying it on the bed.
     group: the subassembly it belongs to, such as "Hinge" or "Drive train": the
     parts list folds each group, and drawings and the BOM keep them together.
     Exporting the same solid again at another place (shape.moved(loc)) is
@@ -664,6 +665,8 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
         # The first exported part this is a copy of (same solid at another place).
         "instance_of": copy_of,
     }
+    if face_params and not reference:
+        info["face_params"] = face_params
     if material:
         try:
             from standards import material as _material
@@ -706,8 +709,10 @@ def _export_measure(shape, name, source, reference, label, group=None, copy_of=N
     _shapes[name] = shape
     if os.environ.get("PANDA_STOP_AFTER") == name:
         raise StopBuild(shape)
-    size = shape.bounding_box().size
+    box = shape.bounding_box()
+    size = box.size
     info = {
+        "bounds": [*box.min, *box.max],
         "name": name, "size": [round(size.X, 2), round(size.Y, 2), round(size.Z, 2)],
         "volume_cm3": round(shape.volume / 1000, 3), "solids": len(shape.solids()), "valid": bool(shape.is_valid),
         "reference": bool(reference), "label": label, "source": source,

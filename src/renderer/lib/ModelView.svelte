@@ -1,6 +1,7 @@
 <script>
     import { onMount, untrack } from "svelte";
     import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Box, History, ScanEye, SlidersHorizontal, Move3d, Ruler, Scissors, FlipVertical2, Grab, ChevronRight } from "@lucide/svelte";
+    import { faceLinks, facePlane, planeKey, usableLinks, dragTarget as resolveDrag } from "./push-pull.js";
     import { measureBetween, mm } from "./measure.js";
     import ParamsPanel from "./ParamsPanel.svelte";
     import AssemblyControls from "./AssemblyControls.svelte";
@@ -349,10 +350,17 @@
 
     // ---- push/pull: drag a face to change the parameter that drives it --------
     let pushing = $state(false);
-    let drag = $state(null); // { part, candidates, pick, mm, status, message, param }
-    let paramInfo = null; // params:read for this model version
-    let probeCache = new Map();
+    let drag = $state(null);
+    let paramInfo = $state.raw(null);
+    // Positive and negative search results are valid only for this source revision.
+    let links = { basis: null, planes: new Map() };
+    let search = null;
+    let refresh = $state(0);
     const canPush = $derived(canParams && layout === "assembled" && !locked);
+    const hasLengths = $derived(paramInfo?.params?.some((p) => p.editable && p.unit === "mm"));
+    const pushHint = $derived(!paramInfo ? "Reading dimensions…" : paramInfo.error ||
+        (hasLengths ? "Drag a highlighted face or click another to find its dimension." : "No editable lengths. Ask Panda to add dimensions."));
+    const dragTarget = $derived(drag?.status === "ready" ? resolveDrag(drag, paramInfo) : null);
     $effect(() => {
         if (!canPush) pushing = false;
     });
@@ -362,100 +370,142 @@
     $effect(() => {
         if (measuring) motionOpen = pushing = false;
     });
+
+    function cancelSearch() {
+        if (search) window.panda.params.cancelProbe(search.projectId);
+        search = null;
+    }
+    function cancelDrag() {
+        cancelSearch();
+        viewer?.cancelDrag?.();
+        drag = null;
+    }
     $effect(() => {
+        const id = projectId;
         version;
-        projectId;
+        refresh;
         paramInfo = null;
-        probeCache = new Map();
+        if (!pushing || !active) {
+            drag = null;
+            return;
+        }
+        let disposed = false;
+        // Only read literals and cached results here. Never run a sweep on grab.
+        window.panda.params.read(id, "drag").then((info) => {
+            if (disposed) return;
+            if (links.basis !== info.basis || links.id !== id) links = { id, basis: info.basis, planes: new Map() };
+            if (info.sweep?.face_links) links.faces = info.sweep.face_links;
+            paramInfo = { ...info, faceLinks: links.faces };
+        }).catch((e) => {
+            if (!disposed) paramInfo = { error: e.message };
+        });
+        return () => {
+            disposed = true;
+            cancelSearch();
+            viewer?.cancelDrag?.();
+            if (!["rebuilding", "done", "error", "warn"].includes(drag?.status)) drag = null;
+        };
     });
     $effect(() => {
-        viewer?.setDragging(pushing && active, { grab: onGrab, move: (v, m) => drag && (drag = { ...drag, mm: v, fine: m.shift }), release: onRelease });
-        if (!pushing) drag = null;
+        if (pushing && active) return window.panda.on.sweep((event) => {
+            if (event.projectId === projectId && !event.running && !drag) refresh++;
+        });
     });
-    const fmtV = (p, v) => (p.integer ? String(Math.round(v)) : String(+Number(v).toFixed(Math.abs(v) >= 100 ? 1 : 2)));
-    // The value the drag asks for: the face moves rate mm per unit of the parameter.
-    function target(d) {
-        const c = d?.candidates?.[d.pick];
-        const p = c && paramInfo?.params.find((q) => q.name === c.name);
-        if (!p) return null;
-        let v = p.value + d.mm / c.rate;
-        if (p.min != null) v = Math.max(p.min, v);
-        if (p.max != null) v = Math.min(p.max, v);
-        // Round to a friendly step unless Shift is held: 0.5 mm on larger sizes, 0.1 below 10.
-        const grid = p.integer ? 1 : d.fine ? 0.01 : p.unit === "mm" || !p.unit ? (Math.abs(p.value) >= 10 ? 0.5 : 0.1) : 1;
-        v = Math.round(v / grid) * grid;
-        v = p.integer ? Math.round(v) : Math.round(v * 100) / 100;
-        const limit = paramInfo.sweep?.params?.[p.name]?.safe;
-        const risky = limit && (v < limit[0] - 1e-9 || v > limit[1] + 1e-9);
-        return { p, value: v, risky };
+    $effect(() => {
+        viewer?.setDragging(pushing && active, {
+            lookup: lookupFace, grab: onGrab, release: onRelease, cancel: cancelDrag,
+            move: (mm, fine) => {
+                if (drag?.status === "ready") drag = { ...drag, mm, fine };
+            },
+        });
+    });
+    $effect(() => {
+        if (dragTarget) viewer?.previewDrag(dragTarget.mm);
+    });
+
+    function lookupFace(hit) {
+        const part = parts.find((p) => p.name === hit.part && !p.reference);
+        if (!part || !hasLengths || drag?.status === "rebuilding" || loading) return null;
+        const plane = facePlane(hit, part.geometry.boundingBox);
+        const candidates = links.planes.get(plane.key) ?? faceLinks(part, plane, paramInfo);
+        return { ...hit, key: plane.key, source: part.info.source, candidates };
     }
-    async function onGrab(hit) {
-        if (!parts.some((q) => q.name === hit.part && !q.reference)) {
-            drag = { status: "none", message: "That is reference geometry; it has no parameters", mm: 0 };
+    function onGrab(face) {
+        if (!face || drag?.status === "rebuilding") return;
+        cancelSearch();
+        if (face.candidates.length) {
+            drag = { ...face, status: "ready", pick: 0, mm: 0, fine: false };
+        } else if (links.planes.has(face.key)) {
+            drag = { status: "none", message: "No editable length moved this face. Try another face." };
+        } else {
+            drag = { ...face, status: "unlinked", message: "No link yet. Searching runs test builds for up to 20 seconds." };
+        }
+    }
+
+    // Discovery is opt-in. A result only arms the next drag, never a past release.
+    async function findDimension() {
+        if (drag?.status !== "unlinked" || search) return;
+        const { part, source, local, normal, key } = drag;
+        const job = { projectId };
+        search = job;
+        drag = { status: "probing", message: "Testing dimensions one at a time…" };
+        const result = await window.panda.params.probe(projectId, {
+            part, source, point: [...local], normal: [...normal], basis: paramInfo.basis,
+        }).catch((e) => ({ error: e.message }));
+        if (search !== job) return;
+        search = null;
+        if (result.error) {
+            drag = { status: "error", message: result.error };
             return;
         }
-        const source = parts.find((q) => q.name === hit.part)?.info?.source || null;
-        drag = { part: hit.part, candidates: null, pick: 0, mm: 0, status: "probing", message: "Finding the dimension that drives this face…" };
-        const key = `${hit.part}|${hit.local.map((v) => v.toFixed(1))}|${hit.normal.map((v) => v.toFixed(2))}`;
-        const mine = drag;
-        if (!paramInfo) paramInfo = await window.panda.params.read(projectId);
-        let r = probeCache.get(key);
-        if (!r) {
-            r = await window.panda.params.probe(projectId, { part: hit.part, source, point: hit.local, normal: hit.normal });
-            if (!r?.error) probeCache.set(key, r);
-        }
-        if (drag !== mine && drag?.part !== hit.part) return;
-        const candidates = (r?.candidates || []).filter((c) => paramInfo?.params?.some((p) => p.name === c.name));
-        if (r?.error || !candidates.length) {
-            drag = { ...drag, status: "none", message: r?.error ? `Couldn’t probe this face: ${r.error}` : "No parameter moves this face. Ask Panda to add one." };
+        const candidates = usableLinks(result.candidates, paramInfo);
+        links.planes.set(key, candidates);
+        const p = paramInfo.params.find((q) => q.name === candidates[0]?.name);
+        drag = { status: "none", message: p ? `Found ${p.label}. Drag the highlighted face to adjust it.` : "No editable length moved this face. Try another face." };
+    }
+
+    const fmtV = (p, v) => p.integer ? String(Math.round(v)) : String(+v.toFixed(4));
+    async function onRelease() {
+        if (drag?.status !== "ready") return;
+        const t = dragTarget;
+        if (!t || !drag.mm || t.value === t.p.value) {
+            drag = { status: "none", message: t?.limited ? `${t.p.label} is at its limit. Drag the other way.`
+                : !drag.mm ? "Drag outward or inward to change this dimension." : "Below one step. Hold Shift for finer adjustments." };
             return;
         }
-        drag = { ...drag, candidates, status: drag.released ? "commit" : "ready" };
-        if (drag.released) commitDrag();
-    }
-    function onRelease(v) {
-        if (!drag) return;
-        drag = { ...drag, mm: v, released: true };
-        if (drag.status === "ready") commitDrag();
-    }
-    async function commitDrag() {
-        const t = target(drag);
-        if (!t || Math.abs(t.value - t.p.value) < (t.p.integer ? 0.5 : 0.005)) {
-            drag = null;
-            viewer?.setDragArrow(null);
-            return;
-        }
-        drag = { ...drag, status: "rebuilding", message: `${t.p.label} ${fmtV(t.p, t.p.value)} → ${fmtV(t.p, t.value)}${t.p.unit ? " " + t.p.unit : ""}` };
-        const r = await window.panda.params.set(projectId, [{ name: t.p.name, value: t.value }]);
-        viewer?.setDragArrow(null);
-        if (!drag) return;
-        const bad = r?.requirements?.filter((q) => !q.passed) || [];
+        const nextKey = planeKey(drag, t.mm);
+        const candidate = { name: t.p.name, rate: drag.candidates[drag.pick].rate };
+        const message = `${t.p.label} ${fmtV(t.p, t.p.value)} → ${fmtV(t.p, t.value)} mm`;
+        drag = { status: "rebuilding", message };
+        const pending = drag;
+        const r = await window.panda.params.set(projectId, [{ name: t.p.name, value: t.value }], paramInfo.basis)
+            .catch((e) => ({ error: e.message }));
+        if (drag !== pending) return;
+        // Keep the selected link only where the new mesh actually has the
+        // predicted plane. Other sweep links must still match both bounds.
+        if (r.ok && r.basis) links = { id: projectId, basis: r.basis, planes: new Map([[nextKey, [candidate]]]), faces: links.faces };
+        const bad = r.requirements?.filter((q) => !q.passed) || [];
         drag = {
-            ...drag,
-            status: r?.ok ? (bad.length ? "warn" : "done") : "error",
-            message: r?.ok ? `${drag.message} · ${bad.length ? `${bad.length} check${bad.length === 1 ? "" : "s"} fail: ${bad[0].text}` : "rebuilt, checks pass"}` : `Didn’t build: ${r?.error || "unknown error"}`,
+            status: r.ok ? (bad.length ? "warn" : "done") : "error",
+            message: r.ok ? `${message} · ${bad.length ? bad[0].text : "rebuilt"}` : r.error || "Couldn’t rebuild the model.",
         };
-        paramInfo = null;
-        probeCache = new Map();
+        refresh++;
     }
     $effect(() => {
         if (!pushing || !active) return;
         const key = (e) => {
-            if (e.key === "Tab" && drag?.candidates?.length > 1 && drag.status === "ready") {
+            if (e.key === "Tab" && drag?.status === "ready" && drag.candidates.length > 1) {
                 e.preventDefault();
                 drag = { ...drag, pick: (drag.pick + 1) % drag.candidates.length };
             } else if (e.key === "Escape") {
                 e.stopImmediatePropagation();
-                if (drag) {
-                    drag = null;
-                    viewer?.setDragArrow(null);
-                } else pushing = false;
+                if (drag && drag.status !== "rebuilding") cancelDrag();
+                else pushing = false;
             }
         };
         addEventListener("keydown", key, true);
         return () => removeEventListener("keydown", key, true);
     });
-    const dragTarget = $derived(drag?.status === "ready" ? target(drag) : null);
     $effect(() => {
         viewer?.setMeasuring(measuring && active, onMeasure);
         if (!measuring) marks = [];
@@ -646,19 +696,26 @@
                             <button class="done" onclick={() => (measuring = false)} title="Stop measuring (Esc)">Done</button>
                         </div>
                     {:else}
-                        <div class="measure-bar" class:warn={drag?.status === "error" || drag?.status === "warn" || dragTarget?.risky} role="status" aria-live="polite">
+                        <div class="measure-bar" class:warn={drag?.status === "error" || drag?.status === "warn" || dragTarget?.risky || dragTarget?.limited} role="status" aria-live="polite">
                             {#if drag?.status === "probing" || drag?.status === "rebuilding"}<LoaderCircle size={14} class="spin" />{:else}<Grab size={14} />{/if}
                             {#if !drag}
-                                <span>Drag a face to change its dimension. Hold Shift for finer steps.</span>
+                                <span>{pushHint}</span>
                             {:else if drag.status === "ready" && dragTarget}
                                 <span><strong>{dragTarget.p.label} {fmtV(dragTarget.p, dragTarget.p.value)} → {fmtV(dragTarget.p, dragTarget.value)}{dragTarget.p.unit ? " " + dragTarget.p.unit : ""}</strong></span>
-                                <span class="muted">face {drag.mm >= 0 ? "+" : ""}{mm(drag.mm)} mm{drag.fine ? "" : " · Shift for fine steps"}</span>
+                                <span class="muted">{dragTarget.limited ? "Range limit" : `Face ${dragTarget.mm >= 0 ? "+" : ""}${mm(dragTarget.mm)} mm`}{drag.fine ? "" : " · Shift for fine steps"}</span>
                                 {#if dragTarget.risky}<span>· outside the range that builds</span>{/if}
                                 {#if drag.candidates.length > 1}<span class="muted">· Tab: {drag.candidates.map((c, i) => (i === drag.pick ? "" : paramInfo?.params.find((p) => p.name === c.name)?.label)).filter(Boolean).join(", ")}</span>{/if}
                             {:else}
                                 <span>{drag.message}</span>
                             {/if}
-                            <button class="done" onclick={() => (pushing = false)} title="Stop (Esc)">Done</button>
+                            {#if drag?.status === "unlinked"}
+                                <button class="find" onclick={findDimension}>Find dimension</button>
+                            {/if}
+                            {#if drag?.status === "probing"}
+                                <button class="done" onclick={cancelDrag} title="Cancel search (Esc)">Cancel</button>
+                            {:else}
+                                <button class="done" onclick={() => (pushing = false)} title="Stop (Esc)">Done</button>
+                            {/if}
                         </div>
                     {/if}
                 </div>
@@ -1161,6 +1218,13 @@
         font-size: 12.5px;
         font-weight: 600;
     }
+    .find {
+        padding: 6px 10px;
+        border-radius: 999px;
+        font-weight: 600;
+        background: var(--accent-bg);
+    }
+    .find:hover { background: var(--line-2); }
     .done:hover { background: var(--accent-hover); }
     .parts {
         position: absolute;

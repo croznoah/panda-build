@@ -45,6 +45,7 @@ shapes = panda.parts("box", "lid")          # builds changed parts in parallel, 
 panda.export(shapes["box"], "box", label="Box", print_pose=...)
 panda.export(shapes["lid"], "lid", label="Lid", print_pose=...)
 - The export name matches the part file name, so the panel knows which file makes which part.
+- For Push/Pull, link outer flat faces to plain millimetre parameters at export. Use assembly axes before print_pose. For a box centred on X with its bottom on Z=0, pass face_params={"+x": ("BOX_W", 0.5), "-x": ("BOX_W", 0.5), "+z": ("BOX_H", 1)}. Each pair gives the parameter name and outward face travel in mm per unit increase. A fixed bottom gets no entry. Omit curved surfaces, interior faces, and any link whose rate is uncertain.
 - group="Hinge" puts a part in a subassembly: the parts list folds each group, the BOM keeps them together. Give designs with more than about 6 parts groups.
 - Export repeated parts once per placement, moved: for i, x in enumerate(xs): panda.export(foot.moved(Location((x, 0, 0))), f"foot_{i}", group="Feet"). Copies of a solid (moved or rotated, not mirrored) are counted together: one BOM row with the quantity, one row in the parts list.
 - panda.part("arm", length=90) builds one part with build(length=90) for variants.
