@@ -1,6 +1,6 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { Plus, X, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, SlidersHorizontal, DraftingCompass, LoaderCircle, Layers, Globe, Shapes, ListChecks } from "@lucide/svelte";
+    import { ArrowLeft, X, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, SlidersHorizontal, DraftingCompass, LoaderCircle, Layers, Globe, Shapes, ListChecks } from "@lucide/svelte";
     import ObjectGlyph from "./ObjectGlyph.svelte";
     import Chat from "./Chat.svelte";
     import ThreadBar from "./ThreadBar.svelte";
@@ -214,7 +214,7 @@
 <div class="editor" class:collapsed={!sideOpen} style:--side-width={sideWidth + "px"}>
     <header class="window-drag">
         <nav aria-label="Open designs">
-            <button class="icon-btn add" title="All designs" aria-label="Open another design" onclick={onhome}><Plus size={19} /></button>
+            <button class="icon-btn add" title="All designs" aria-label="All designs" onclick={onhome}><ArrowLeft size={19} /></button>
             <div class="strip" bind:this={strip} onwheel={(event) => {
                 if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) strip.scrollLeft += event.deltaY;
             }}>

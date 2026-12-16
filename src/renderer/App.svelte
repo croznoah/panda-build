@@ -5,7 +5,8 @@
     import Editor from "./lib/Editor.svelte";
     import Settings from "./lib/Settings.svelte";
     import Lightbox from "./lib/Lightbox.svelte";
-    import { FolderOpen } from "@lucide/svelte";
+    import Menu from "./lib/Menu.svelte";
+    import { FolderOpen, Undo2, Redo2, Scissors, Copy, ClipboardPaste, TextSelect } from "@lucide/svelte";
     import { startRenderService, makeThumb } from "./lib/render-service.js";
     import { ui, transition, clearPicks } from "./lib/ui.svelte.js";
 
@@ -35,7 +36,33 @@
     let draft = $state(null);
     let views = $state({});
     let progress = $state(null); // the open design's stage, plan, builds and latest image
+    let editMenu = $state(null); // right-click menu for text fields and selected text
     let toastTimer;
+
+    // Built from what Electron reports about the field or selection under the pointer.
+    const MOD = window.panda.window.platform === "darwin" ? "⌘" : "Ctrl+";
+    function showEditMenu({ x, y, editable, flags, misspelled, suggestions }) {
+        const run = (action, word) => () => window.panda.edit(action, word);
+        const items = [];
+        if (misspelled) {
+            for (const word of suggestions) items.push({ label: word, onclick: run("replace", word) });
+            if (!suggestions.length) items.push({ label: "No spelling suggestions", disabled: true, onclick: () => {} });
+            items.push("-");
+        }
+        if (editable) items.push(
+            { label: "Undo", icon: Undo2, shortcut: MOD + "Z", disabled: !flags.canUndo, onclick: run("undo") },
+            { label: "Redo", icon: Redo2, shortcut: MOD + "Shift+Z", disabled: !flags.canRedo, onclick: run("redo") },
+            "-",
+            { label: "Cut", icon: Scissors, shortcut: MOD + "X", disabled: !flags.canCut, onclick: run("cut") },
+        );
+        items.push({ label: "Copy", icon: Copy, shortcut: MOD + "C", disabled: !flags.canCopy, onclick: run("copy") });
+        if (editable) items.push(
+            { label: "Paste", icon: ClipboardPaste, shortcut: MOD + "V", disabled: !flags.canPaste, onclick: run("paste") },
+            "-",
+            { label: "Select all", icon: TextSelect, shortcut: MOD + "A", disabled: !flags.canSelectAll, onclick: run("selectAll") },
+        );
+        editMenu = { x, y, items };
+    }
 
     // notify(text) or notify(text, [{ label, run }]): toasts with actions stay longer
     // and don't vanish while the pointer is over them.
@@ -100,9 +127,10 @@
         filesVersion++;
     }
 
-    // Openings get separate tabs, even when they share a project on disk.
+    // A design has at most one tab: opening it again goes back to that tab, draft and all.
     function open(id) {
-        return activate(id ? { key: ++nextKey, id, side: "chat", panel: "model", text: "", images: [], files: [] } : null);
+        if (!id) return activate(null);
+        return activate(tabs.find((t) => t.id === id) ?? { key: ++nextKey, id, side: "chat", panel: "model", text: "", images: [], files: [] });
     }
 
     async function activate(target, closing = null) {
@@ -124,8 +152,10 @@
             if (request !== navigation) return;
             if (closing) tabs = tabs.filter(t => t !== closing);
             if (target) {
-                if (!tabs.includes(target)) tabs.push(target);
-                activeTab = tabs.find(t => t.key === target.key);
+                // Two openings of one design can race here; the second reuses the first's tab.
+                const existing = tabs.find((t) => t.id === target.id);
+                if (!existing) tabs.push(target);
+                activeTab = existing ?? tabs.find((t) => t.key === target.key);
                 applyDesign(target.id, data);
             } else {
                 activeTab = null;
@@ -324,6 +354,7 @@
             window.panda.on.runtime((e) => {
                 if (e.done) window.panda.info().then((i) => (info = i));
             }),
+            window.panda.on.editMenu(showEditMenu),
         ];
         const keys = (ev) => {
             if (ui.settings) return;
@@ -444,6 +475,11 @@
         onclose={() => (ui.settings = false)}
         onsaved={() => window.panda.info().then((i) => (info = i))}
     />
+{/if}
+{#if editMenu}
+    {#key editMenu}
+        <Menu {...editMenu} onclose={() => (editMenu = null)} />
+    {/key}
 {/if}
 {#if ui.lightbox}
     <Lightbox src={ui.lightbox} onclose={() => (ui.lightbox = null)} />

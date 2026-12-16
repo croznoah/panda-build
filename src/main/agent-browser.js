@@ -102,6 +102,7 @@ export class AgentBrowser {
         this.wc = view.webContents;
         this.status = 0;
         this.lastDigest = null;
+        this.inputAt = 0; // when the agent last sent the page a mouse or key event
         this.wc.on("did-navigate", (_e, url, code) => {
             this.status = code;
             onNavigate?.(url);
@@ -112,6 +113,12 @@ export class AgentBrowser {
             this.wc.loadURL(url).catch(() => {});
             return { action: "deny" };
         });
+    }
+
+    // Mouse and key events from the agent, marked so they are not taken for the user's.
+    input(event) {
+        this.inputAt = Date.now();
+        this.wc.sendInputEvent(event);
     }
 
     async settle(ms = 15000) {
@@ -199,7 +206,7 @@ export class AgentBrowser {
         } else if (action === "scroll") {
             const dy = Number(amount) || 800;
             const before = await wc.executeJavaScript("scrollY").catch(() => 0);
-            wc.sendInputEvent({ type: "mouseWheel", x: 400, y: 300, deltaX: 0, deltaY: -dy });
+            this.input({ type: "mouseWheel", x: 400, y: 300, deltaX: 0, deltaY: -dy });
             await new Promise((r) => setTimeout(r, 500));
             // Wheel events need a painted view; fall back to script scrolling.
             const after = await wc.executeJavaScript("scrollY").catch(() => 0);
@@ -210,7 +217,7 @@ export class AgentBrowser {
             if (!point) return { text: `No element #${id} on this page. Call browser_read to refresh the element list.` };
             await new Promise((r) => setTimeout(r, 250));
             for (const type of ["mouseMove", "mouseDown", "mouseUp"])
-                wc.sendInputEvent({ type, x: point.x, y: point.y, button: "left", clickCount: 1 });
+                this.input({ type, x: point.x, y: point.y, button: "left", clickCount: 1 });
             if (action === "type") {
                 await new Promise((r) => setTimeout(r, 150));
                 await wc.executeJavaScript(
@@ -218,13 +225,13 @@ export class AgentBrowser {
                 );
                 wc.insertText(String(text || ""));
                 if (submit) {
-                    wc.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
-                    wc.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
+                    this.input({ type: "keyDown", keyCode: "Enter" });
+                    this.input({ type: "keyUp", keyCode: "Enter" });
                 }
             }
         } else if (action === "enter") {
-            wc.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
-            wc.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
+            this.input({ type: "keyDown", keyCode: "Enter" });
+            this.input({ type: "keyUp", keyCode: "Enter" });
         } else {
             return { text: "Unknown action. Use click, type, enter, scroll, back or forward." };
         }

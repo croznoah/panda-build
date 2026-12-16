@@ -129,7 +129,7 @@ panda.hardware("electric.servo.HD-1900A", 1)
     if (errors.length) throw Error(errors.join("\n"));
 } else if (mode === "tabs") {
     win.setDefaultTimeout(6000);
-    const plus = win.getByRole("button", { name: "Open another design" });
+    const plus = win.getByRole("button", { name: "All designs" });
     const blank = win.getByRole("button", { name: /^New design/ });
     const tabs = win.locator(".design-tab");
     const draft = win.locator(".composer.floating textarea");
@@ -185,12 +185,21 @@ panda.hardware("electric.servo.HD-1900A", 1)
     await emit({ kind: "running", running: false });
     await coverRow.getByText("Working", { exact: true }).waitFor({ state: "detached" });
     await win.locator('[title="Grid view"]').click();
+    // A design has one tab: opening it again goes back to that tab and keeps its draft.
     await win.locator(".card", { hasText: "Base" }).first().click();
-    await tabs.nth(2).waitFor();
-    await tabs.first().locator(".close").click();
-    await tabs.nth(2).waitFor({ state: "detached" });
     await win.locator(".design-tab.active", { hasText: "Base" }).waitFor();
+    await win.waitForTimeout(400);
+    if (await tabs.count() !== 2) throw Error("Opening an open design added a tab");
+    if (await draft.inputValue() !== "First draft") throw Error("Lost draft when reopening");
     await tabs.last().locator(".close").click();
+    await tabs.nth(1).waitFor({ state: "detached" });
+    // A double click opens one tab, not two.
+    await plus.click();
+    await win.locator(".card", { hasText: "Cover" }).dblclick();
+    await win.locator(".design-tab.active", { hasText: "Cover" }).waitFor();
+    await win.waitForTimeout(600);
+    if (await tabs.count() !== 2) throw Error(`Expected two tabs after a double click, got ${await tabs.count()}`);
+    await tabs.first().locator(".close").click();
     await win.locator(".design-tab.active", { hasText: "Cover" }).waitFor();
     await tabs.first().locator(".close").click();
     await win.locator(".drive").waitFor();
@@ -238,7 +247,7 @@ panda.hardware("electric.servo.HD-1900A", 1)
     await shot("chat-collapsed");
     await win.keyboard.press("Control+b");
     await win.waitForTimeout(700);
-    await win.getByRole("button", { name: "Open another design" }).click();
+    await win.getByRole("button", { name: "All designs" }).click();
     await win.waitForSelector(".drive", { timeout: 10000 });
     await win.waitForTimeout(2500);
     await shot("drive-with-thumb");
@@ -286,12 +295,12 @@ panda.hardware("electric.servo.HD-1900A", 1)
     await win.waitForTimeout(400);
     await shot("menu");
     await win.keyboard.press("Escape");
-    await win.getByRole("button", { name: "Open another design" }).click();
+    await win.getByRole("button", { name: "All designs" }).click();
     await win.waitForSelector(".drive", { timeout: 10000 });
     await win.getByRole("button", { name: /^New design/ }).click();
     await win.waitForSelector(".editor", { timeout: 10000 });
     await win.waitForTimeout(800);
-    await win.getByRole("button", { name: "Open another design" }).click();
+    await win.getByRole("button", { name: "All designs" }).click();
     await win.waitForSelector(".drive", { timeout: 10000 });
     await win.waitForTimeout(1200);
     await shot("drive-blank-card");
@@ -369,7 +378,7 @@ if (bench || mode === "run" || mode === "followup") {
     const text = await win.locator(".chat .scroll").innerText();
     fs.writeFileSync(path.join(out, "chat.txt"), text);
     console.log("CHAT TAIL:\n" + text.slice(-3000));
-    await win.getByRole("button", { name: "Open another design" }).click();
+    await win.getByRole("button", { name: "All designs" }).click();
     await win.waitForTimeout(2500);
     await shot("final-drive");
 }

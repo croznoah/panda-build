@@ -1,5 +1,6 @@
 <script>
-    // Small popover menu anchored to its trigger. Items: { label, icon, onclick, danger } or "-" for a divider.
+    // Small popover menu anchored to its trigger. Items: { label, icon, onclick, danger, disabled, shortcut } or "-" for a divider.
+    // Clicking an item leaves focus and the text selection where they were, so edit commands act on them.
     import { onMount } from "svelte";
     import { Check } from "@lucide/svelte";
     import { ui } from "./ui.svelte.js";
@@ -17,6 +18,7 @@
         // Keep the menu on screen.
         const r = el.getBoundingClientRect();
         if (r.bottom > innerHeight - 8) el.style.top = Math.max(8, y - r.height) + "px";
+        if (r.right > innerWidth - 8) el.style.left = Math.max(8, innerWidth - 8 - r.width) + "px";
         return () => {
             ui.menu = false;
             removeEventListener("pointerdown", away);
@@ -35,6 +37,8 @@
                 role={item.role || "menuitem"}
                 aria-checked={item.checked}
                 class:danger={item.danger}
+                disabled={item.disabled}
+                onmousedown={(e) => e.preventDefault()}
                 onclick={() => {
                     onclose();
                     item.onclick();
@@ -42,6 +46,7 @@
             >
                 {#if item.icon}<item.icon size={15} />{/if}
                 <span class="lbl">{item.label}{#if item.note}<small>{item.note}</small>{/if}</span>
+                {#if item.shortcut}<kbd>{item.shortcut}</kbd>{/if}
                 {#if item.checked}<Check size={15} class="check" />{/if}
             </button>
         {/if}
@@ -58,7 +63,7 @@
     .lbl small {
         font-size: 11.5px;
         color: var(--muted);
-        font-weight: 450;
+        font-weight: 480;
     }
     .menu {
         position: fixed;
@@ -81,18 +86,29 @@
         padding: 6px 12px;
         border-radius: 10px;
         font-size: 14px;
+        font-weight: 500;
         color: var(--text);
         text-align: left;
         transition: background 0.12s;
     }
-    button:hover {
+    button:hover:not(:disabled) {
         background: var(--bg-2);
+    }
+    button:disabled {
+        opacity: 0.4;
+        cursor: default;
+    }
+    kbd {
+        font: inherit;
+        font-size: 12.5px;
+        color: var(--muted);
+        padding-left: 16px;
     }
     button :global(svg) {
         color: var(--muted);
     }
     button[aria-checked="true"] {
-        font-weight: 560;
+        font-weight: 600;
     }
     button :global(.check) {
         color: var(--text);

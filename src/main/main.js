@@ -118,6 +118,17 @@ const pickers = new Map(); // projectId -> sandboxed face/edge picker (runtime/l
 const watchers = new Map();
 let browserBounds = { x: 0, y: 0, width: 0, height: 0 };
 let browserVisible = false;
+// Loading a page moves keyboard focus into the agent's browser, even while it is hidden
+// and the user is typing in the app. It keeps focus only after the user clicks into it.
+let userInBrowser = false;
+
+function keepAppFocus() {
+    // Deferred: a navigation hands focus to the page again right after its focus event.
+    setTimeout(() => {
+        if (userInBrowser || !win || win.isDestroyed() || !win.isFocused()) return;
+        if (view?.webContents.isFocused()) win.webContents.focus();
+    });
+}
 
 const send = (channel, payload) => win && !win.isDestroyed() && win.webContents.send(channel, payload);
 
@@ -125,6 +136,10 @@ function layoutBrowser() {
     if (!view) return;
     const visible = browserVisible && browserBounds.width > 10 && browserBounds.height > 10;
     view.setVisible(visible);
+    if (!visible) {
+        userInBrowser = false;
+        keepAppFocus();
+    }
     // Keep a real size while hidden so pages lay out and screenshots work.
     view.setBounds(
         visible
@@ -191,7 +206,23 @@ function createWindow() {
     });
     for (const evt of ["did-start-loading", "did-stop-loading", "page-title-updated"])
         view.webContents.on(evt, () => send("browser:state", browserState()));
+    // The agent's own clicks raise the same event, so they are told apart by browser.inputAt.
+    view.webContents.on("before-mouse-event", (_e, mouse) => {
+        if (mouse.type === "mouseDown" && browserVisible && Date.now() - browser.inputAt > 1000) userInBrowser = true;
+    });
+    view.webContents.on("focus", keepAppFocus);
+    win.webContents.on("focus", () => (userInBrowser = false));
+    // Focus taken while the window was in the background comes back when it is raised.
+    win.on("focus", keepAppFocus);
 
+    // Electron shows no context menu of its own, and native popups are unreliable on Wayland,
+    // so text fields and selected text get the edit menu drawn by the app (App.svelte).
+    // Elements with their own menu (Drive cards, History) cancel the event, so this stays out of their way.
+    win.webContents.on("context-menu", (_e, params) => {
+        const { isEditable, selectionText, editFlags, misspelledWord, dictionarySuggestions, x, y } = params;
+        if (!isEditable && !selectionText.trim()) return;
+        send("edit:menu", { x, y, editable: isEditable, flags: { ...editFlags }, misspelled: isEditable ? misspelledWord : "", suggestions: dictionarySuggestions.slice(0, 5) });
+    });
     win.webContents.setWindowOpenHandler(({ url }) => {
         if (/^https?:/.test(url)) shell.openExternal(url);
         return { action: "deny" };
@@ -1064,6 +1095,12 @@ function registerIpc() {
         else if (action === "maximize") w.isMaximized() ? w.unmaximize() : w.maximize();
         // Centre the macOS traffic lights on the header that is showing (headers differ in height).
         else if (action === "lights" && IS_MAC && Number.isFinite(arg)) w.setWindowButtonPosition({ x: 20, y: Math.round(arg) });
+    });
+    // Edit commands from the app's context menu act on the focused field, as the keyboard shortcuts do.
+    const EDIT = new Set(["undo", "redo", "cut", "copy", "paste", "selectAll"]);
+    ipcMain.on("edit:run", (e, action, word) => {
+        if (EDIT.has(action)) e.sender[action]();
+        else if (action === "replace" && typeof word === "string") e.sender.replaceMisspelling(word);
     });
     ipcMain.on("browser:bounds", (_e, { bounds, visible }) => {
         browserBounds = {

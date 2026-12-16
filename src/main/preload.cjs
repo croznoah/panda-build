@@ -79,6 +79,7 @@ contextBridge.exposeInMainWorld("panda", {
     runtime: {
         install: () => ipcRenderer.invoke("runtime:install"),
     },
+    edit: (action, word) => ipcRenderer.send("edit:run", action, word),
     renderResult: (result) => ipcRenderer.send("render:result", result),
     on: {
         agent: on("agent:event"),
@@ -91,5 +92,6 @@ contextBridge.exposeInMainWorld("panda", {
         render: on("render:request"),
         window: on("window:state"),
         runtime: on("runtime:progress"),
+        editMenu: on("edit:menu"),
     },
 });
