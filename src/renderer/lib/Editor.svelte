@@ -488,10 +488,11 @@
         transition: width 0.28s var(--ease);
     }
     @media (prefers-reduced-motion: reduce) {
-        .design-name, .side { transition: none; }
+        .design-name, .side, .divider { transition: none; }
     }
     :global(.app.dragging) .design-name,
-    :global(.app.dragging) .side {
+    :global(.app.dragging) .side,
+    :global(.app.dragging) .divider {
         transition: none;
     }
     .side-inner {
@@ -583,6 +584,20 @@
         flex: none;
         cursor: col-resize;
         position: relative;
+        transition: width 0.28s var(--ease);
+    }
+    /* With the panel hidden the divider takes no room, so the model sits as close to the
+       left edge as to the right; it stays grabbable in the window's edge inset. */
+    .collapsed .divider {
+        width: 0;
+    }
+    .collapsed .divider::before {
+        content: "";
+        position: absolute;
+        inset: 0 0 0 calc(-1 * var(--inset));
+    }
+    .collapsed .divider::after {
+        left: calc(var(--inset) / -2 - 2px);
     }
     .divider::after {
         content: "";
