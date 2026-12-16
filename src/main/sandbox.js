@@ -21,7 +21,7 @@ const WIN_BASH = [
 
 export class Sandbox {
     /**
-     * runtimeDir holds the shipped pieces (lib, ble). pyDir is the Python venv,
+     * runtimeDir holds the shipped pieces (lib, skills, assets). pyDir is the Python venv,
      * runtimeDir/py by default; installed builds keep it in the user's app data
      * (src/main/runtime-setup.js). pythonDirs are extra folders the venv's
      * interpreter lives in, made readable inside the sandbox.
@@ -97,7 +97,6 @@ export class Sandbox {
             ...(network ? [...ro("/etc/resolv.conf"), ...ro("/etc/ssl"), ...ro("/etc/pki"), ...ro("/etc/hosts")] : []),
             ...ro(this.pyDir, "/opt/py"),
             ...ro(this.hostLib, "/opt/lib"),
-            ...ro(path.join(this.runtimeDir, "ble"), "/opt/ble"),
             "--bind", workspace, "/work",
             "--chdir", "/work",
             "--proc", "/proc",
@@ -119,9 +118,7 @@ export class Sandbox {
             "--setenv", "LANG", "C.UTF-8",
             "--setenv", "TERM", "xterm-256color",
             "--setenv", "PANDA_LIB", "/opt/lib",
-            "--setenv", "PANDA_BLE", "/opt/ble",
             "--setenv", "PANDA_TMP", "/tmp",
-            "--setenv", "PANDA_BASH", "/usr/bin/bash",
             ...(process.env.TZ ? ["--setenv", "TZ", process.env.TZ] : []),
         ];
     }
@@ -180,9 +177,7 @@ export class Sandbox {
             TEMP: tmp,
             TMP: tmp,
             PANDA_LIB: this.hostLib,
-            PANDA_BLE: path.join(this.runtimeDir, "ble"),
             PANDA_TMP: tmp,
-            PANDA_BASH: this.bash || "",
             // Belt and braces where the OS cannot cut the network (runtime/lib/sitecustomize.py).
             PANDA_BLOCK_NET: "1",
             ...(win ? { SystemRoot: process.env.SystemRoot, MSYS: "winsymlinks:native" } : {}),
@@ -217,92 +212,7 @@ export class Sandbox {
         return spawn(args[0], args.slice(1), { cwd: workspace, env, stdio, windowsHide: true });
     }
 
-    // Allocate the PTY inside the sandbox so no host terminal is exposed.
-    openShell(workspace, { rows, cols, onData, onExit }) {
-        if (this.platform === "win32") return this.lineShell(workspace, { onData, onExit });
-        const child = this.spawn(workspace, ["python", "-I", "lib:terminal.py", String(rows), String(cols)], { stdio: ["pipe", "pipe", "pipe"] });
-        for (const stream of [child.stdout, child.stderr]) {
-            stream.setEncoding("utf8");
-            stream.on("data", onData);
-        }
-        child.on("error", (error) => onData(error.message + "\r\n"));
-        child.stdin.on("error", (error) => {
-            if (error.code !== "EPIPE") onData(error.message + "\r\n");
-        });
-        child.once("close", onExit);
-        return {
-            send(event) {
-                if (child.stdin.writable) child.stdin.write(JSON.stringify(event) + "\n");
-            },
-            close() {
-                child.kill("SIGKILL");
-            },
-        };
-    }
-
-    // Windows has no forkpty: a small line editor that runs each command with run().
-    lineShell(workspace, { onData, onExit }) {
-        let line = "",
-            busy = null,
-            closed = false;
-        const history = [];
-        let cursor = 0;
-        const prompt = () => onData("\x1b[1;34m" + path.basename(workspace) + "\x1b[0m \x1b[1;32m❯\x1b[0m ");
-        onData("\x1b[2mWindows terminal: line mode (no interactive programs).\x1b[0m\r\n");
-        prompt();
-        const self = this;
-        return {
-            send(event) {
-                if (closed || typeof event.data !== "string") return;
-                for (const ch of event.data.replace(/\x1b\[[AB]/g, (m) => (m === "\x1b[A" ? "\x01UP" : "\x01DN")).split(/(\x01UP|\x01DN)|/)) {
-                    if (!ch) continue;
-                    if (ch === "\x03") {
-                        if (busy) busy.abort();
-                        else (onData("^C\r\n"), (line = ""), prompt());
-                    } else if (busy) continue;
-                    else if (ch === "\x01UP" || ch === "\x01DN") {
-                        if (!history.length) continue;
-                        cursor = Math.max(0, Math.min(history.length, cursor + (ch === "\x01UP" ? -1 : 1)));
-                        onData("\r\x1b[2K");
-                        prompt();
-                        line = history[cursor] || "";
-                        onData(line);
-                    } else if (ch === "\r" || ch === "\n") {
-                        onData("\r\n");
-                        const cmd = line.trim();
-                        line = "";
-                        if (!cmd) {
-                            prompt();
-                            continue;
-                        }
-                        if (cmd === "exit") {
-                            closed = true;
-                            onExit();
-                            return;
-                        }
-                        history.push(cmd);
-                        cursor = history.length;
-                        busy = new AbortController();
-                        self.run(workspace, cmd, { signal: busy.signal, onOutput: (t) => onData(t), echo: false }).then(() => {
-                            busy = null;
-                            prompt();
-                        });
-                    } else if (ch === "\x7f" || ch === "\b") {
-                        if (line) (line = line.slice(0, -1)), onData("\b \b");
-                    } else if (ch >= " ") {
-                        line += ch;
-                        onData(ch);
-                    }
-                }
-            },
-            close() {
-                closed = true;
-                busy?.abort();
-            },
-        };
-    }
-
-    /** Run a command; resolves with {code, output, timedOut}. Output streams to the terminal panel. */
+    /** Run a command; resolves with {code, output, timedOut}. Output streams to onOutput. */
     run(workspace, command, { timeoutMs = 120000, network = false, signal, onOutput = this.onOutput, echo = true } = {}) {
         return new Promise((resolve) => {
             if (echo) onOutput?.(`\x1b[38;5;208m$\x1b[0m ${command.replace(/\n/g, "\r\n  ")}\r\n`);

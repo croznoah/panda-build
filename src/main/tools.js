@@ -378,7 +378,7 @@ export async function runTool(name, args, ctx) {
             const stop = ctx.onProgress ? watchProgress(dir, ctx.onProgress) : null;
             let r;
             try {
-                r = await sandbox.run(dir, String(args.command || ""), { timeoutMs, signal, onOutput: ctx.onOutput });
+                r = await sandbox.run(dir, String(args.command || ""), { timeoutMs, signal });
             } finally {
                 stop?.();
             }
@@ -486,7 +486,7 @@ export async function runTool(name, args, ctx) {
             }
             if (args.px_per_mm) parts.push("--ppm", Math.min(40, Math.max(1, Number(args.px_per_mm))));
             if (args.mat_scale) parts.push("--scale", Number(args.mat_scale));
-            const r = await sandbox.run(dir, parts.join(" "), { timeoutMs: 120000, signal, onOutput: ctx.onOutput });
+            const r = await sandbox.run(dir, parts.join(" "), { timeoutMs: 120000, signal });
             const line = r.output.trim().split("\n").reverse().find((l) => l.startsWith("{"));
             let info = null;
             try {

@@ -14,7 +14,7 @@ export function agentView(tool) {
         }
         case "bash":
             if (/\b(simulate|simulation)\b/.test(tool.detail || "")) return { panel: "simulation", action: "Analyzing the model" };
-            return { panel: "terminal", action: "Running a command" };
+            return { action: "Running a command" };
         case "compare":
             return { panel: "model", action: "Comparing with the reference" };
         case "render":

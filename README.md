@@ -1,6 +1,6 @@
 # Panda Build
 
-A desktop CAD agent. Paste a product link, drop in photos, or describe a part. Panda researches it in its own browser, downloads the photos and dimensioned drawings, measures them, and writes a parametric CAD model you can print. Follow the design in Model, Simulation, Browser, Terminal and Files.
+A desktop CAD agent. Paste a product link, drop in photos, or describe a part. Panda researches it in its own browser, downloads the photos and dimensioned drawings, measures them, and writes a parametric CAD model you can print. Follow the design in Model, Simulation, Browser and Files.
 
 ## Using it
 
@@ -10,7 +10,6 @@ A desktop CAD agent. Paste a product link, drop in photos, or describe a part. P
 - **Chats.** A design can have any number of chats. Use **New chat** above the conversation to start one, and the chat switcher to go back to an earlier one, rename it or delete it. All chats share the design's files, so the agent works in one chat at a time; a chat whose files changed elsewhere is told to read them again. While the agent works, the reasoning trace streams in a clipped window and folds into "Thought for Ns".
 - **Steering.** While Panda is working, the send button becomes **Steer**: your message appears in the chat right away and the agent reads it at its next step (or keeps going if it was about to finish). Stop is beside it.
 - **Context.** The small pie in the composer shows how much of the model's context window the chat uses. Click it for a colour-coded breakdown: system prompt, tool definitions, your messages, images, replies and tool results.
-- **Terminal.** Type directly into the Bash prompt. Tab completes paths, Up and Down recall commands, and Ctrl+C interrupts a program. Use Ctrl+Shift+C and Ctrl+Shift+V to copy and paste. Shell state lasts while the design is open. The agent has a separate output tab. Both use the same project folder at `/work` without network access.
 - **Version history.** Each finished agent turn saves a snapshot of the design's files (references are kept separately). Open the history button to preview any version in the viewer, then restore it or save it as a copy. Restoring first saves the current state, so nothing is lost.
 - **Simulation.** Describe loads, fixtures, materials and desired studies in chat. Panda loads the simulation skill, writes a project Python script and runs it in the sandbox. Inspect setup overlays, mesh, stress, displacement and other fields in Simulation. Click a point to draft a follow-up question. Compare recent runs or export the selected PDF report. Changes and reruns go through chat.
 - **Requirements.** Give the agent numbers (load, envelope, mating parts, printer size). It records each one as a pass/fail check (`panda.requirement`) shown on drawings.
@@ -18,7 +17,7 @@ A desktop CAD agent. Paste a product link, drop in photos, or describe a part. P
 - **Measure, section, push/pull.** Press **M** and click a start point. Hover to preview the distance in millimetres, then click to lock it in. A larger ring marks a snapped corner. Use the unit menu beside the length to switch between mm, cm, m, in and ft. The scissors cut a section along X, Y or Z. Press **D** for Push/Pull. Hover to highlight linked faces, then drag to preview the face position and dimension. Shift gives finer steps, Tab cycles available dimensions and Escape cancels a drag. Releasing a changed value rebuilds once. Reopen Parameters to recheck ranges. For an unlinked face, click it and choose **Find dimension** to try a cancellable search (`python -m probe`, one trial build at a time, up to 20 seconds). A search never changes the dimension. Drag again to apply the result.
 - **Motion, explode and BOM.** Designs that declare joints (`panda.joint`, with `follows=`/`ratio=` for gears and linkages) get sliders on the model with collisions from `panda.motion_check` (mesh-exact, refined where gaps close) marked in red, and every multi-part design has an exploded view. Parts can be grouped (`export(..., group=)`), and copies of a solid are counted together. Properties lists the bill of materials with part numbers and revisions (printed parts plus `panda.hardware`); Export → Bill of materials writes it as CSV.
 - **Hardware.** Only designs with required hardware show this tab. It lists quantities, dimensions, specifications and installation notes. Drag a preview to rotate it, or press **Show on model** to highlight its mounting locations. Older designs without mounting data still show their parts list.
-- **On-demand catalog.** For required hardware Panda loads the hardware skill. In the project terminal, `python -m catalog` lists 80 size templates, `python -m catalog screw` filters them, and `python -m catalog screw.socket_head.M3x12` shows one record. `catalog.get(id)` returns dimensions in mm and `catalog.cutter(id, depth, allowance=0.2)` makes the mating cut. Only `panda.hardware(id, qty, parts=["lid"], points=seats)` adds an item to the hardware list. Examples describe requested dimensions. Check supplier-specific sizes against drawings, especially insert pilot holes and mounting patterns. See [the hardware guide](runtime/skills/hardware.md).
+- **On-demand catalog.** For required hardware Panda loads the hardware skill. In its sandbox, `python -m catalog` lists 80 size templates, `python -m catalog screw` filters them, and `python -m catalog screw.socket_head.M3x12` shows one record. `catalog.get(id)` returns dimensions in mm and `catalog.cutter(id, depth, allowance=0.2)` makes the mating cut. Only `panda.hardware(id, qty, parts=["lid"], points=seats)` adds an item to the hardware list. Examples describe requested dimensions. Check supplier-specific sizes against drawings, especially insert pilot holes and mounting patterns. See [the hardware guide](runtime/skills/hardware.md).
 - **Hardware fit.** Catalog declarations check mounting counts and recognizable circular screw entrances. With `fit=dict(depth=4, head=True)` a socket screw checks the actual 4 mm passage and head envelope on the first linked part. Optional checks cover radial gaps, grip and blind depth, matching threads, shaft clearance and belt pitch. They appear with the existing requirement checks and run during parameter sweeps. They check nominal geometry, leaving strength, manufacturing variation and installation conditions to the designer.
 - **Engineering output.** `panda.fit`, `tolerance`, `datum`, `gdt` and `general_tolerance` go into a tolerance table on each part's drawing; `panda.stackup` checks a gap worst case (and RSS) as a requirement; `panda.dfm(part, "cnc" | "sheet" | "molding")` checks a part can be made that way.
 - **Checks under every reply.** A turn that rebuilt the model ends with the measured requirement checks. If Panda's summary quotes a value the checks contradict, it is sent back once to correct it, and builds that drift far from the planned sizes are flagged to it.
@@ -74,14 +73,12 @@ npm run dev             # Vite + Electron with hot reload for the UI
 
 **Model access for a group.** Settings → Gateway URL accepts any OpenAI-compatible endpoint, so a class, club or lab can run one gateway that holds the provider key and hand members a token instead. `PANDA_API_BASE` and `PANDA_API_KEY` set the same thing from the environment (for a build you hand out).
 
-**Platforms.** The terminal runs commands next to the design folder, isolated as far as each system allows:
+**Platforms.** The agent runs commands next to the design folder, isolated as far as each system allows:
 - Linux: bubblewrap (`bwrap`). The project is the only writable path, no network.
 - macOS: the built-in `sandbox-exec`. Writes only to the project and a temp folder, no network, the rest of your home folder unreadable.
-- Windows: needs [Git for Windows](https://git-scm.com/download/win) for Git Bash. There is no OS sandbox, so commands run in the project folder with Python networking disabled, and the terminal is line-based. Settings shows which mode is active.
+- Windows: needs [Git for Windows](https://git-scm.com/download/win) for Git Bash. There is no OS sandbox, so commands run in the project folder with Python networking disabled. Settings shows which mode is active.
 
 macOS and Windows support is new and has not yet been tested on those systems.
-
-The runtime setup installs [Bash Line Editor](https://github.com/akinomyoga/ble.sh) for live shell syntax highlighting. On an existing installation, run `npm run setup:shell` once. Without it the terminal uses standard interactive Bash.
 
 Requirements: `uv` for the Python runtime and Node 22. Linux also needs `bwrap` (bubblewrap) and the GLU runtime for Gmsh. Windows needs Git for Windows.
 
@@ -122,8 +119,8 @@ scripts/dist.mjs builds installers for this OS (bundles a pinned uv); release.sh
 ## Tests
 
 ```bash
-npm test                                      # unit tests (params, sandbox, terminal, editor, agent)
+npm test                                      # unit tests (params, sandbox, editor, agent)
 npm run build
-node scripts/e2e.mjs smoke                    # builds a model via the terminal, screenshots every view
+node scripts/e2e.mjs smoke                    # builds a model in the design folder, screenshots every view
 node scripts/e2e.mjs run "<prompt or link>" 25  # a full agent run, screenshots in test-output/
 ```

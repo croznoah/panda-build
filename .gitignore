@@ -3,7 +3,6 @@ dist/
 runtime/py/
 .env
 test-output/
-runtime/ble/
 release/
 build/uv/
 __pycache__/

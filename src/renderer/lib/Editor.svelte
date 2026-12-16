@@ -82,7 +82,7 @@
 
     onMount(() => {
         const keys = (e) => {
-            if (ui.settings || e.target.closest?.(".xterm")) return;
+            if (ui.settings) return;
             if ((e.ctrlKey || e.metaKey) && e.key === "b") {
                 e.preventDefault();
                 sideOpen = !sideOpen;

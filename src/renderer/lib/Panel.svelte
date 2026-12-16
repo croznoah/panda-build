@@ -1,7 +1,7 @@
 <script>
     import { hardwareRows } from "../../hardware.js";
     import ScrewIcon from "./ScrewIcon.svelte";
-    import { Box, Globe, SquareTerminal, Folder, Eye, RotateCcw, Activity } from "@lucide/svelte";
+    import { Box, Globe, Folder, Eye, RotateCcw, Activity } from "@lucide/svelte";
     import { onMount, untrack } from "svelte";
     import { slide } from "svelte/transition";
     import { cubicOut } from "svelte/easing";
@@ -9,7 +9,6 @@
     import Simulation from "./Simulation.svelte";
     import ModelView from "./ModelView.svelte";
     import BrowserPanel from "./BrowserPanel.svelte";
-    import TerminalPanel from "./TerminalPanel.svelte";
     import FilesPanel from "./FilesPanel.svelte";
     import Tabs from "./Tabs.svelte";
     import Segmented from "./Segmented.svelte";
@@ -32,9 +31,6 @@
         const offs = [
             window.panda.on.simulation((event) => {
                 if (event.projectId === projectId && tab !== "simulation") activity.simulation = true;
-            }),
-            window.panda.on.terminal((event) => {
-                if (event.projectId === projectId && tab !== "terminal") activity.terminal = true;
             }),
             window.panda.on.browser(() => {
                 if (running && tab !== "browser") activity.browser = true;
@@ -103,7 +99,6 @@
         ...(rows.length ? [{ id: "hardware", label: "Hardware", icon: ScrewIcon, badge: activity.hardware && tab !== "hardware" }] : []),
         ...(!preview ? [{ id: "simulation", label: "Simulation", icon: Activity, badge: activity.simulation && tab !== "simulation" }] : []),
         { id: "browser", label: "Browser", icon: Globe, badge: activity.browser && tab !== "browser" },
-        { id: "terminal", label: "Terminal", icon: SquareTerminal, badge: activity.terminal && tab !== "terminal" },
         { id: "files", label: "Files", icon: Folder, badge: activity.files && tab !== "files" },
     ]);
     const clock = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -126,7 +121,7 @@
     // A and B flip with the arrow keys or Tab while previewing.
     onMount(() => {
         const key = (e) => {
-            if (!preview || tab !== "model" || ui.menu || ui.settings || e.target.closest?.("input, textarea, [contenteditable], [role=tablist], .xterm")) return;
+            if (!preview || tab !== "model" || ui.menu || ui.settings || e.target.closest?.("input, textarea, [contenteditable], [role=tablist]")) return;
             if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
             e.preventDefault();
             const i = compareOptions.findIndex((o) => o.id === compare);
@@ -171,7 +166,6 @@
             </div>
         {/if}
         <div class="pane" class:shown={tab === "browser"}><BrowserPanel active={tab === "browser"} /></div>
-        <div class="pane" class:shown={tab === "terminal"}>{#key projectId}<TerminalPanel {projectId} active={tab === "terminal"} />{/key}</div>
         <div class="pane" class:shown={tab === "files"}><FilesPanel {projectId} version={filesVersion} active={tab === "files"} /></div>
     </div>
 </section>

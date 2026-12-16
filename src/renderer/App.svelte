@@ -326,7 +326,7 @@
             }),
         ];
         const keys = (ev) => {
-            if (ui.settings || ev.target.closest?.(".xterm")) return;
+            if (ui.settings) return;
             const mod = ev.ctrlKey || ev.metaKey;
             if (mod && ev.key === "n") {
                 ev.preventDefault();

@@ -77,12 +77,6 @@ contextBridge.exposeInMainWorld("panda", {
         state: () => ipcRenderer.invoke("browser:state"),
         adblock: (enabled) => ipcRenderer.invoke("browser:adblock", enabled),
     },
-    terminal: {
-        open: (projectId, id, cols, rows) => ipcRenderer.send("terminal:session", { action: "open", projectId, id, cols, rows }),
-        input: (id, data) => ipcRenderer.send("terminal:session", { action: "input", id, data }),
-        resize: (id, cols, rows) => ipcRenderer.send("terminal:session", { action: "resize", id, cols, rows }),
-        close: (id) => ipcRenderer.send("terminal:session", { action: "close", id }),
-    },
     runtime: {
         install: () => ipcRenderer.invoke("runtime:install"),
     },
@@ -94,7 +88,6 @@ contextBridge.exposeInMainWorld("panda", {
         files: on("files:changed"),
         progress: on("progress:changed"),
         sweep: on("params:sweep"),
-        terminal: on("terminal:data"),
         browser: on("browser:state"),
         render: on("render:request"),
         window: on("window:state"),

@@ -13,7 +13,6 @@
     "build": "vite build",
     "start": "vite build && electron .",
     "setup:desktop": "bash scripts/install-desktop.sh",
-    "setup:shell": "bash scripts/setup-shell.sh",
     "setup:runtime": "node scripts/setup-runtime.mjs",
     "test:e2e": "node scripts/e2e.mjs",
     "test": "node --test scripts/*.test.mjs",
@@ -25,8 +24,6 @@
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@lucide/svelte": "^1.91.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
     "highlight.js": "^11.13.0",
@@ -67,7 +64,6 @@
       "runtime/lib/**",
       "runtime/skills/**",
       "runtime/assets/**",
-      "runtime/ble/**",
       "!**/__pycache__/**"
     ],
     "asarUnpack": [

@@ -201,12 +201,7 @@ function createWindow() {
     });
     if (DEV_URL) win.loadURL(DEV_URL);
     else win.loadFile(path.join(ROOT, "dist/index.html"));
-    win.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
-        if (isMainFrame && !isSameDocument) closeTerminal();
-    });
-    win.webContents.on("render-process-gone", closeTerminal);
     win.on("closed", () => {
-        closeTerminal();
         win = null;
     });
 }
@@ -254,10 +249,7 @@ async function makeDrawings(id) {
     const title = meta.title || "Panda Build design";
     const colors = shades(themeOf(meta), parts.length).join(",");
     const revisions = JSON.stringify(identities(dir));
-    const r = await sandbox.run(dir, `python -W ignore -m drawing --title ${shq(title)} --colors ${shq(colors)} --revisions ${shq(revisions)} --png`, {
-        timeoutMs: 240000,
-        onOutput: (data) => send("terminal:data", { projectId: id, data }),
-    });
+    const r = await sandbox.run(dir, `python -W ignore -m drawing --title ${shq(title)} --colors ${shq(colors)} --revisions ${shq(revisions)} --png`, { timeoutMs: 240000 });
     if (r.code !== 0 || !fs.existsSync(path.join(dir, "out", "drawings", "drawings.pdf")))
         return { error: "The drawings could not be made: " + r.output.trim().split("\n").slice(-2).join(" ").slice(0, 300) };
     return { ok: true };
@@ -288,7 +280,6 @@ function startRun({ projectId, threadId, text, images, selections, files }, key)
         dir,
         browser,
         sandbox,
-        onOutput: (data) => send("terminal:data", { projectId, data }),
         signal: controller.signal,
         render: (options) => requestRender(projectId, options),
         plan: (parts) => progress.plan(projectId, parts),
@@ -435,14 +426,6 @@ function requestRender(projectId, options) {
     });
 }
 
-// The editor has one live interactive shell. A session id keeps late events
-// from a previous editor or a restarted shell out of the current terminal.
-let terminal = null;
-function closeTerminal() {
-    terminal?.shell.close();
-    terminal = null;
-}
-
 // Parameter edits from the panel: rebuilt one at a time per design, told to Panda
 // at its next turn, and saved to History once the user pauses.
 const probes = new Map(); // Only explicit face searches may start a probe.
@@ -456,7 +439,7 @@ async function rebuildModel(id) {
     // The user's own edit: the change report compares with the build before it,
     // not with the start of Panda's last turn (src/main/agent.js saves that).
     fs.rmSync(path.join(dir, ".panda", "turn_base.json"), { force: true });
-    const r = await sandbox.run(dir, "python -W ignore model.py", { timeoutMs: 600000, onOutput: (data) => send("terminal:data", { projectId: id, data }) });
+    const r = await sandbox.run(dir, "python -W ignore model.py", { timeoutMs: 600000 });
     return { ...parseBuild(r.output, r.code), seconds: (Date.now() - started) / 1000 };
 }
 
@@ -765,7 +748,6 @@ function registerIpc() {
         if (runs.has(id)) return { error: "Stop the agent before restoring a version." };
         const version = store.versions(id).find((v) => v.id === vid);
         if (!version) return { error: "Version not found" };
-        if (terminal?.projectId === id) terminal.shell.close();
         store.snapshot(id, "Before restoring an earlier version", { kind: "before-restore" });
         store.restore(id, vid);
         const when = new Date(version.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -872,7 +854,6 @@ function registerIpc() {
         });
         if (response !== 0) return false;
         runs.get(id)?.abort();
-        if (terminal?.projectId === id) closeTerminal();
         watchers.get(id)?.close();
         watchers.delete(id);
         pickers.get(id)?.close();
@@ -948,10 +929,7 @@ function registerIpc() {
                 const from = path.join(dir, "out", "export", kind);
                 fs.rmSync(from, { recursive: true, force: true });
                 const colors = shades(themeOf(meta), parts.length).join(",");
-                const r = await sandbox.run(dir, `python -W ignore -m convert export --fmt ${kind} --parts ${shq(parts.map((p) => p.name).join(","))} --colors ${shq(colors)} --out ${shq("out/export/" + kind)} --base ${shq(base)}`, {
-                    timeoutMs: 180000,
-                    onOutput: (data) => send("terminal:data", { projectId: id, data }),
-                });
+                const r = await sandbox.run(dir, `python -W ignore -m convert export --fmt ${kind} --parts ${shq(parts.map((p) => p.name).join(","))} --colors ${shq(colors)} --out ${shq("out/export/" + kind)} --base ${shq(base)}`, { timeoutMs: 180000 });
                 const line = r.output.trim().split("\n").reverse().find((l) => l.startsWith("{"));
                 const result = line ? JSON.parse(line) : null;
                 if (!result?.ok) return { error: "Export failed: " + (result?.error || r.output.trim().split("\n").slice(-1)[0] || "unknown error").slice(0, 300) };
@@ -1138,36 +1116,6 @@ function registerIpc() {
         adsBlocked = 0;
         view.webContents.reload();
         return browserState();
-    });
-
-    ipcMain.on("terminal:session", (event, { action, id, projectId, data, rows, cols }) => {
-        if (event.sender !== win?.webContents || !id) return;
-        if (action === "open" || action === "resize") {
-            if (![rows, cols].every(n => Number.isInteger(n) && n > 0 && n <= 65535)) return;
-        }
-        if (action === "open") {
-            closeTerminal();
-            const output = payload => send("terminal:data", { id, projectId, ...payload });
-            try {
-                if (!sandbox.available()) throw Error(sandbox.problem() || "CAD runtime unavailable.");
-                const shell = sandbox.openShell(store.dir(projectId), {
-                    rows, cols,
-                    onData: data => output({ data }),
-                    onExit: () => {
-                        if (terminal?.id !== id) return;
-                        terminal = null;
-                        output({ exited: true });
-                    },
-                });
-                terminal = { id, projectId, shell };
-            } catch (error) {
-                output({ data: error.message + "\r\n", exited: true });
-            }
-        } else if (terminal?.id === id) {
-            if (action === "close") closeTerminal();
-            if (action === "input" && typeof data === "string") terminal.shell.send({ data });
-            if (action === "resize") terminal.shell.send({ rows, cols });
-        }
     });
 }
 

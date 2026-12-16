@@ -206,15 +206,9 @@ panda.hardware("electric.servo.HD-1900A", 1)
     await shot("editor-empty");
     await rename("Smoke test part");
     await win.getByRole("tab", { name: "Chat", exact: true }).click();
-    await tabBtn("Terminal").click();
-    const cmd = `python -c "from build123d import *; import panda; panda.export(Box(80,50,6) - Pos(25,0,0)*Cylinder(5,10) - Pos(-25,0,0)*Cylinder(5,10), 'base'); panda.export(Pos(0,0,23)*Cylinder(10,40) - Pos(0,0,23)*Cylinder(5,42), 'post')"`;
-    const terminal = win.locator(".term .xterm-rows").first();
-    await terminal.getByText("/work", { exact: false }).first().waitFor();
-    await win.locator(".term .xterm-helper-textarea").first().focus();
-    await win.keyboard.insertText(cmd);
-    await win.keyboard.press("Enter");
-    await win.waitForTimeout(9000);
-    await shot("terminal");
+    const dir = path.join(projects, fs.readdirSync(projects).find(d => fs.existsSync(path.join(projects, d, ".panda"))));
+    execFileSync(path.resolve("runtime/py/bin/python"), ["-B", "-c", "from build123d import *; import panda; panda.export(Box(80,50,6) - Pos(25,0,0)*Cylinder(5,10) - Pos(-25,0,0)*Cylinder(5,10), 'base'); panda.export(Pos(0,0,23)*Cylinder(10,40) - Pos(0,0,23)*Cylinder(5,42), 'post')"],
+        { cwd: dir, env: { ...process.env, PYTHONPATH: path.resolve("runtime/lib") } });
     await tabBtn("Model").click();
     await win.waitForTimeout(1500);
     await shot("model");
@@ -355,7 +349,7 @@ if (bench || mode === "run" || mode === "followup") {
         await app.close();
         process.exit(process.exitCode || 0);
     }
-    for (const tab of ["Model", "Browser", "Terminal", "Files"]) {
+    for (const tab of ["Model", "Browser", "Files"]) {
         await tabBtn(tab).click();
         await win.waitForTimeout(1200);
         await shot("final-" + tab.toLowerCase());

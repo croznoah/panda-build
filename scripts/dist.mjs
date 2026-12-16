@@ -90,8 +90,6 @@ async function fetchUv() {
 }
 
 await fetchUv();
-// The terminal's line editor (ble.sh), pinned and checksummed by setup-shell.sh. Linux only, as in dev.
-if (platform === "linux" && !fs.existsSync(path.join(ROOT, "runtime", "ble", "ble.sh"))) run("bash", ["scripts/setup-shell.sh"]);
 run("npx", ["vite", "build"]);
 const osFlag = { linux: "--linux", darwin: "--mac", win32: "--win" }[platform];
 run("npx", ["electron-builder", osFlag, `--${arch}`, "--publish", publish ? "always" : "never"]);
