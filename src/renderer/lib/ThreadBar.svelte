@@ -23,18 +23,20 @@
             if (time >= today) return "Today";
             if (time >= yesterday) return "Yesterday";
             if (time >= week) return "Previous 7 days";
-            return new Date(time).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+            const date = new Date(time);
+            return date.toLocaleDateString(undefined, date.getFullYear() === today.getFullYear() ? { month: "long" } : { month: "long", year: "numeric" });
         });
     });
 
     const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
     const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
-    const calendar = new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric" });
+    const calendar = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
+    // The group heading already names the day or month, so each row adds only what it leaves out.
     function lastUsed(time, period) {
-        const day = period === "Today" || period === "Yesterday" ? period
-            : period === "Previous 7 days" ? weekday.format(time) : calendar.format(time);
-        return `${day} at ${clock.format(time)}`;
+        if (period === "Today" || period === "Yesterday") return clock.format(time);
+        if (period === "Previous 7 days") return `${weekday.format(time)}, ${clock.format(time)}`;
+        return calendar.format(time);
     }
 
     async function enter(id) {
@@ -67,7 +69,7 @@
                     <button class="pick" title={t.title} onclick={() => enter(t.id)}>
                         <span class="symbol" class:working={runningThread === t.id}>
                             {#if runningThread === t.id}<WorkingDots size={14} />
-                            {:else}<MessageSquareText size={18} />{/if}
+                            {:else}<MessageSquareText size={17} />{/if}
                             {#if unread[t.id]}<span class="dot" aria-label="Unread"></span>{/if}
                         </span>
                         <span class="summary">
@@ -161,18 +163,18 @@
         padding: 0 10px 14px;
     }
     h3 {
-        color: var(--text-2);
-        font-size: 12.5px;
-        font-weight: 640;
-        margin: 7px 10px 2px;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: .1px;
+        margin: 18px 10px 4px;
     }
-    .row + h3 { border-top: 1px solid var(--line); padding-top: 10px; }
-    h3:first-child { margin-top: 2px; }
+    h3:first-child { margin-top: 4px; }
     .row {
         position: relative;
         display: flex;
         align-items: center;
-        border-radius: 14px;
+        border-radius: 12px;
         transition: background .16s;
     }
     .row:hover, .row:focus-within { background: var(--bg-1); }
@@ -180,9 +182,9 @@
         width: 100%;
         min-width: 0;
         display: flex;
-        align-items: center;
-        gap: 9px;
-        padding: 8px 10px;
+        align-items: flex-start;
+        gap: 10px;
+        padding: 9px 10px;
         text-align: left;
         border-radius: inherit;
     }
@@ -190,10 +192,10 @@
         position: relative;
         display: grid;
         place-items: center;
-        width: 22px;
-        height: 22px;
+        width: 20px;
+        height: 20px;
         flex: none;
-        color: var(--text-2);
+        color: var(--muted);
     }
     .symbol.working, strong { color: var(--text); }
     .symbol .dot {
@@ -211,21 +213,22 @@
         -webkit-line-clamp: 2;
         overflow: hidden;
         overflow-wrap: anywhere;
-        font-size: 15px;
-        font-weight: 640;
-        letter-spacing: -.2px;
-        line-height: 1.35;
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -.15px;
+        line-height: 20px;
     }
     .meta {
         display: flex;
         align-items: center;
-        gap: 6px;
-        margin-top: 1px;
-        font-size: 12.5px;
-        font-weight: 480;
-        color: var(--text-2);
+        gap: 5px;
+        margin-top: 2px;
+        font-size: 12px;
+        font-weight: 450;
+        font-variant-numeric: tabular-nums;
+        color: var(--muted);
     }
-    .pick :global(.arrow) { color: var(--muted); }
+    .pick :global(.arrow) { flex: none; align-self: center; color: var(--muted); }
     .delete {
         position: absolute;
         right: 4px;
