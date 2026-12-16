@@ -17,7 +17,7 @@
     // running: the agent is working in this chat (not another of the design's chats).
     // focus: the id of a message to scroll to and highlight, cleared once shown.
     let { meta, timeline, running, info, onsend, onstop, draft = $bindable(null), focus = $bindable(null) } = $props();
-    let scroller;
+    let scroller, column;
     let pinned = $state(true);
 
     const blocks = $derived(chatBlocks(timeline));
@@ -29,6 +29,18 @@
         last?.status;
         running;
         if (pinned) tick().then(() => scroller && (scroller.scrollTop = scroller.scrollHeight));
+    });
+
+    // Images, tool groups and formatted text keep settling after the first scroll, so the
+    // chat grows a little after it opens. While pinned, follow it down to the real bottom.
+    $effect(() => {
+        if (!column) return;
+        const follow = new ResizeObserver(() => {
+            if (pinned && scroller) scroller.scrollTop = scroller.scrollHeight;
+        });
+        follow.observe(column);
+        follow.observe(scroller);
+        return () => follow.disconnect();
     });
 
     $effect(() => {
@@ -76,7 +88,7 @@
 <section class="chat">
 
     <div class="scroll" bind:this={scroller} {onscroll}>
-        <div class="col">
+        <div class="col" bind:this={column}>
             {#if !timeline.length}
                 <div class="empty">
                     <h3>What are we building?</h3>

@@ -46,7 +46,7 @@
 
 <div class="bar" class:overview={chatList}>
     {#if chatList}
-        <h2>Threads</h2>
+        <h2>Previous Threads</h2>
     {:else}
         <button class="icon-btn back" title="Back to threads" aria-label="Back to threads" onclick={() => chatList = true}><ArrowLeft size={17} /></button>
         <span class="name" title={current?.title}>{current?.title || "Chat"}</span>

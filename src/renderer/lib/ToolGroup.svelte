@@ -1,7 +1,7 @@
 <script>
     import {
         Globe, Search, MousePointerClick, Download, Eye, SquareTerminal, FilePen, FileText, Box,
-        MessageCircleQuestion, LoaderCircle, BookOpen, ScanSearch, Ruler, ChevronRight, ShieldCheck, Activity, MessageSquareText, CircleAlert,
+        MessageCircleQuestion, LoaderCircle, BookOpen, ScanSearch, Ruler, ChevronRight, ShieldCheck, Activity, MessageSquareText, CircleAlert, Wrench,
     } from "@lucide/svelte";
     import { slide } from "svelte/transition";
     import { cubicOut } from "svelte/easing";
@@ -119,7 +119,7 @@
 <div class="group">
     {#if log.length}
         <button class="head" aria-expanded={open} onclick={() => (open = !open)}>
-            {#if current || (live && !review)}<LoaderCircle size={15} class="spin" />{:else}<Activity size={15} />{/if}
+            {#if current || (live && !review)}<LoaderCircle size={15} class="spin" />{:else}<Wrench size={15} />{/if}
             <span class="label">{simulating ? "Simulating" : current ? current.label : tools.length ? `${tools.length} action${tools.length === 1 ? "" : "s"}` : "Work notes"}</span>
             {#if current}
                 <span class="detail" title={current.detail}>{simulating ? simulating.title : current.detail}</span>
