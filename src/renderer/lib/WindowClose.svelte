@@ -15,7 +15,8 @@
         height: 34px;
         margin-left: 4px;
         border-radius: 999px;
-        color: var(--text-2);
+        background: var(--bg-3);
+        color: var(--text);
         transition:
             background 0.18s var(--ease),
             color 0.18s var(--ease);
