@@ -5,7 +5,16 @@
     import { cubicOut } from "svelte/easing";
     import { untrack } from "svelte";
 
-    let { edges = $bindable(true), meta, oncanvas, ontheme } = $props();
+    let { edges = $bindable(true), meta, oncanvas, ontheme, modelVersion = 0 } = $props();
+    // What it takes to make this design: the printed parts and the hardware to buy.
+    let bom = $state(null);
+    $effect(() => {
+        modelVersion;
+        const id = meta.id;
+        window.panda.bom(id).then((r) => id === meta.id && (bom = r));
+    });
+    const totalVolume = $derived(bom ? bom.printed.reduce((t, p) => t + (p.volume_cm3 || 0), 0) : 0);
+    const fmtSize = (s) => s.map((v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1))).join(" × ");
     const theme = $derived(themeOf(meta));
     const custom = $derived(!SWATCHES.some((s) => s.hex === theme));
     // Light to dark preview of the shades parts are drawn in.
@@ -161,6 +170,21 @@
         </div>
     </section>
 
+    {#if bom && (bom.printed.length || bom.hardware.length)}
+        <section>
+            <h4>Bill of materials</h4>
+            <p class="sub">{bom.printed.length} printed part{bom.printed.length === 1 ? "" : "s"}{totalVolume ? ` · ${totalVolume.toFixed(1)} cm³ of plastic` : ""}{bom.hardware.length ? ` · ${bom.hardware.reduce((t, h) => t + h.qty, 0)} bought` : ""}</p>
+            <ul class="bom">
+                {#each bom.printed as p (p.name)}
+                    <li><span class="qty">1×</span><span class="item">{p.label}</span><span class="meta">{p.size ? fmtSize(p.size) + " mm" : ""}</span></li>
+                {/each}
+                {#each bom.hardware as h, i (i)}
+                    <li class="hw" title={h.note || ""}><span class="qty">{h.qty}×</span><span class="item">{h.name}</span><span class="meta">{h.spec || ""}</span></li>
+                {/each}
+            </ul>
+        </section>
+    {/if}
+
     <section>
         <h4>Design</h4>
         <dl>
@@ -174,6 +198,49 @@
 </div>
 
 <style>
+    .bom {
+        list-style: none;
+        margin: 10px 0 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+    .bom li {
+        display: grid;
+        grid-template-columns: 28px 1fr auto;
+        align-items: baseline;
+        gap: 6px;
+        padding: 5px 8px;
+        border-radius: 8px;
+        font-size: 12.5px;
+    }
+    .bom li:hover {
+        background: var(--bg-2);
+    }
+    .bom li.hw {
+        border-top: 1px dashed var(--line);
+        border-radius: 0;
+    }
+    .bom li.hw ~ li.hw {
+        border-top: 0;
+    }
+    .bom .qty {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--muted);
+    }
+    .bom .item {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .bom .meta {
+        font-size: 11.5px;
+        color: var(--muted);
+        white-space: nowrap;
+    }
     .edges {
         display: flex;
         align-items: center;

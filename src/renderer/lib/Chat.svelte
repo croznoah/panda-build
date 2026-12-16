@@ -13,6 +13,7 @@
     import ToolGroup from "./ToolGroup.svelte";
     import ProjectImage from "./ProjectImage.svelte";
     import Thinking from "./Thinking.svelte";
+    import ChecksCard from "./ChecksCard.svelte";
 
     // running: the agent is working in this chat (not another of the design's chats).
     // focus: the id of a message to scroll to and highlight, cleared once shown.
@@ -152,6 +153,8 @@
                     </div>
                 {:else if block.kind === "error"}
                     <div class="error"><CircleAlert size={16} /> <span class="selectable">{block.text}</span></div>
+                {:else if block.kind === "checks"}
+                    <ChecksCard {block} />
                 {:else if block.kind === "note"}
                     <div class="note">{block.text}</div>
                 {:else if block.kind === "turn"}

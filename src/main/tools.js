@@ -93,6 +93,28 @@ export const TOOLS = [
         ["path"],
     ),
     fn(
+        "plan_parts",
+        "Show the user your plan on the model canvas before the geometry exists: each part as a labelled box at its planned size and place. Call it once the plan in notes.md is settled, before writing model.py, and again if parts are added, removed or resized a lot. Use the exact names you will pass to panda.export, so each box gives way to its part once it is built.",
+        {
+            parts: {
+                type: "array",
+                maxItems: 24,
+                items: {
+                    type: "object",
+                    properties: {
+                        name: { type: "string", description: "The panda.export name, e.g. clamp_body." },
+                        label: { type: "string", description: "Readable name, e.g. Clamp body." },
+                        size: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Rough bounding box [x, y, z] in mm." },
+                        center: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: "Box centre [x, y, z] in mm, in the assembled frame of model.py." },
+                        reference: { type: "boolean", description: "True for context geometry that is not printed (a desk, a mating part)." },
+                    },
+                    required: ["name", "size", "center"],
+                },
+            },
+        },
+        ["parts"],
+    ),
+    fn(
         "render",
         "Render the exported parts in out/ (from the last model.py run). Default: iso, front, right and top views of the assembly. Optional: print layout, a section cut, specific parts, and a reference image shown beside it for comparison.",
         {
@@ -273,6 +295,8 @@ export function describe(name, args) {
             return { label: "Editing", detail: args.path };
         case "read_file":
             return { label: "Reading", detail: args.path };
+        case "plan_parts":
+            return { label: "Planning", detail: `${args.parts?.length || 0} part${args.parts?.length === 1 ? "" : "s"}` };
         case "render":
             return { label: "Rendering", detail: [args.layout === "print" ? "print layout" : "", args.section ? `section ${args.section.axis}=${args.section.at}` : "", args.focus ? "zoomed" : "", args.reference ? "vs reference" : ""].filter(Boolean).join(", ") };
         case "skill":
@@ -389,6 +413,15 @@ export async function runTool(name, args, ctx) {
             const limit = Math.min(2000, Number(args.limit) || 800);
             const slice = lines.slice(offset - 1, offset - 1 + limit).map((l, i) => `${String(offset + i).padStart(4)}  ${l}`);
             return { text: slice.join("\n") + (lines.length > offset - 1 + limit ? `\n... (${lines.length} lines total)` : ""), ok: true };
+        }
+        case "plan_parts": {
+            if (!ctx.plan) return { text: "Planning is not available here.", ok: false };
+            try {
+                const planned = ctx.plan(args.parts);
+                return { text: `Shown on the canvas: ${planned.map((p) => `${p.name} ${p.size.map((v) => +v.toFixed(1)).join(" x ")} mm`).join(", ")}.`, ok: true };
+            } catch (error) {
+                return { text: "Plan not shown: " + error.message, ok: false };
+            }
         }
         case "render": {
             let reference = null;

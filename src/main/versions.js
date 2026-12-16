@@ -7,11 +7,14 @@ export function summarize(text) {
         .replace(/```[\s\S]*?```/g, " ")
         .split(/\n\s*\n/)
         .map((p) => p.trim())
-        .find((p) => p && !/^#{1,6}\s/.test(p) && !/^[-*>|]/.test(p));
+        .find((p) => p && !/^#{1,6}\s/.test(p) && !/^(?:[-*+]\s|\d+\.\s|[>|])/.test(p));
     if (!s) return "";
     s = s
         .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/[*_`~]+/g, "")
+        .replace(/`/g, "")
+        .replace(/(\*\*|__|~~)(.+?)\1/g, "$2")
+        // Single * or _ only where they wrap words, so clamp_body and M6*1 keep theirs.
+        .replace(/(^|[^\w*])([*_])(?=\S)(.+?)(?<=\S)\2(?![\w*])/g, "$1$3")
         .replace(/\s+/g, " ")
         .trim();
     // Up to the first sentence end (not a decimal point like "2.5"), or a colon that opens a list.

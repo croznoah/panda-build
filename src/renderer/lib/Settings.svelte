@@ -39,8 +39,8 @@
         saving = true;
         error = "";
         try {
-            await window.panda.settings.set({ budget: s.budget, followAgent: s.followAgent, apiKey: key.trim(), apiBase: base.trim() });
-            onsaved(s.followAgent);
+            await window.panda.settings.set({ budget: s.budget, apiKey: key.trim(), apiBase: base.trim() });
+            onsaved();
             close(true);
         } catch {
             saving = false;
@@ -68,10 +68,6 @@
                             { id: "system", label: "System", icon: Monitor },
                         ]} />
                     </div>
-                    <label class="row">
-                        <span>Follow the agent<small>Start each run following the agent’s work.</small></span>
-                        <input type="checkbox" class="switch" role="switch" bind:checked={s.followAgent} />
-                    </label>
                 </section>
                 <section>
                     <h3><Cpu size={16} /> Model access</h3>

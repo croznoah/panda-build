@@ -1,6 +1,6 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, SlidersHorizontal, DraftingCompass, LoaderCircle, Layers, Globe, Shapes } from "@lucide/svelte";
+    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, SlidersHorizontal, DraftingCompass, LoaderCircle, Layers, Globe, Shapes, ListChecks } from "@lucide/svelte";
     import { designTitle } from "../../design-title.js";
     import Chat from "./Chat.svelte";
     import ThreadBar from "./ThreadBar.svelte";
@@ -17,7 +17,7 @@
 
     // running: the agent is working on this design; runningThread: in which chat.
     let {
-        meta, timeline, info, usage, runStarted = null, modelVersion, filesVersion, view, following, onfollow, notify, running, draft = $bindable(null),
+        meta, timeline, info, usage, runStarted = null, modelVersion, filesVersion, view, progress = null, notify, running, draft = $bindable(null),
         chatList = $bindable(false), threads = [], threadId = null, runningThread = null, threadUnread = {}, context = null, onthread, onnewthread, ondeletethread,
         onhome, onsend, onstop, onrename, oncopy, onrestored, oncanvas, ontheme,
     } = $props();
@@ -57,27 +57,25 @@
         side = "chat";
         draft = { prompt };
     }
-    const target = $derived(following && !preview ? view : null);
     const tool = $derived(liveHere ? timeline.at(-1) : null);
     const action = $derived(busyTitle ? `Working in “${busyTitle}”` : tool?.kind === "tool" && tool.status === "running"
         ? (tool.id === view?.id ? view.action : "Inspecting design") : tool?.kind === "thinking" ? "Thinking" : "Working");
-    let followTimer;
+    // The Model tab stays in front while Panda works. A simulation that finished
+    // during the turn opens once the turn is over; one run outside a turn opens at once.
+    let simulated = false;
     onMount(() => window.panda.on.simulation(({ projectId, completed }) => {
-        if (completed && projectId === meta.id && !preview) {
-            clearTimeout(followTimer);
-            tab = "simulation";
-        }
+        if (!completed || projectId !== meta.id || preview) return;
+        if (untrack(() => running)) simulated = true;
+        else tab = "simulation";
     }));
-    $effect(() => {
-        if (!target) return;
-        // Skip intermediate panels when several short calls arrive together.
-        followTimer = setTimeout(() => tab = target.panel, 150);
-        return () => clearTimeout(followTimer);
-    });
     // A finished turn saves a version.
     let wasRunning = untrack(() => running);
     $effect(() => {
-        if (wasRunning && !running) versionsTick++;
+        if (wasRunning && !running) {
+            versionsTick++;
+            if (simulated && !untrack(() => preview) && untrack(() => tab) === "model") tab = "simulation";
+            simulated = false;
+        }
         wasRunning = running;
     });
     // Leaving the History tab ends a preview.
@@ -149,6 +147,7 @@
         obj: { done: (n) => `Exported ${n} OBJ mesh${n === 1 ? "" : "es"}.` },
         ply: { done: (n) => `Exported ${n} PLY mesh${n === 1 ? "" : "es"}.` },
         drawings: { done: () => "Exported drawings (PDF) and 1:1 DXF views." },
+        bom: { done: () => "Exported the bill of materials (CSV)." },
     };
     async function runExport(kind) {
         if (exporting) return;
@@ -189,6 +188,7 @@
                 { label: "PLY", note: "Mesh with colours", icon: Shapes, onclick: () => runExport("ply") },
                 "-",
                 { label: "Drawings", note: "PDF sheets and 1:1 DXF", icon: DraftingCompass, onclick: () => runExport("drawings") },
+                { label: "Bill of materials", note: "Parts and hardware, CSV", icon: ListChecks, onclick: () => runExport("bom") },
             ],
         };
     }
@@ -303,7 +303,7 @@
                         />
                     </div>
                     <div class="pane" class:shown={side === "properties"}>
-                        <Properties bind:edges {meta} {oncanvas} {ontheme} />
+                        <Properties bind:edges {meta} {oncanvas} {ontheme} {modelVersion} />
                     </div>
                 </div>
                 </div>
@@ -340,10 +340,8 @@
                 {modelVersion}
                 {filesVersion}
                 {running}
-                {following}
-                {onfollow}
-                {view}
-                {target}
+                {progress}
+                live={liveHere}
                 {preview}
                 bind:compare
                 onrestore={restore}

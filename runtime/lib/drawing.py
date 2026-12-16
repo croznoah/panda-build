@@ -32,7 +32,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.font_manager import FontProperties, fontManager
 from matplotlib.textpath import TextToPath
 from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
-from build123d import GeomType, Vector, import_step  # noqa: E402
+from build123d import Edge, GeomType, Vector, import_step  # noqa: E402
 
 OUT = "out"
 SHEET_W, SHEET_H = 420.0, 297.0          # A3 landscape, mm
@@ -75,8 +75,82 @@ def polyline(edge, tol=0.15):
 def project(shape, view):
     d, up, _ = VIEWS[view]
     c = shape.bounding_box().center()
-    vis, hid = shape.drawing_view(c + Vector(*d) * 2000, up, c)
-    return [polyline(e) for e in vis], [polyline(e) for e in hid]
+    eye = c + Vector(*d) * 2000
+    inside = view_box(shape, eye, up, c)
+    try:
+        vis, hid = shape.drawing_view(eye, up, c)
+        vis, hid = [polyline(e) for e in vis], [polyline(e) for e in hid]
+    except Exception:
+        # build123d tidies the projected edges (splines back to arcs, duplicates dropped), and on
+        # some swept and morphed surfaces that tidy-up raises on a degenerate edge. Draw the view
+        # from the raw projection instead of losing the whole sheet.
+        vis, hid = hidden_lines(shape, eye, up, c)
+    # On the same surfaces an edge can come back with a wild curve: an arc turned into the
+    # wrong, nearly full circle, or a line running off the sheet. Every real edge lies inside
+    # the part's projected bounding box.
+    return [ln for ln in vis if inside(ln)], [ln for ln in hid if inside(ln)]
+
+
+def view_axes(eye, up, look_at):
+    from OCP.gp import gp_Ax1, gp_Ax2
+
+    axes = gp_Ax2()
+    axes.SetAxis(gp_Ax1(eye.to_pnt(), (eye - look_at).normalized().to_dir()))
+    axes.SetYDirection(Vector(up).normalized().to_dir())
+    return axes
+
+
+def view_box(shape, eye, up, look_at, slack=0.5):
+    """A test for whether a projected polyline stays inside the part's outline box in this view."""
+    from OCP.HLRAlgo import HLRAlgo_Projector
+
+    projector = HLRAlgo_Projector(view_axes(eye, up, look_at))
+    # Projected edges are centred on the look-at point; Project gives positions offset from it.
+    ox, oy = projector.Project(look_at.to_pnt())[:2]
+    box = shape.bounding_box()
+    corners = [projector.Project(Vector(x, y, z).to_pnt())[:2]
+               for x in (box.min.X, box.max.X) for y in (box.min.Y, box.max.Y) for z in (box.min.Z, box.max.Z)]
+    xs, ys = [x - ox for x, _ in corners], [y - oy for _, y in corners]
+    x0, x1, y0, y1 = min(xs) - slack, max(xs) + slack, min(ys) - slack, max(ys) + slack
+    return lambda line: all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in line)
+
+
+def hidden_lines(shape, eye, up, look_at):
+    """Visible and hidden polylines of a view, straight from OpenCascade's hidden-line removal."""
+    from OCP.BRepLib import BRepLib
+    from OCP.HLRAlgo import HLRAlgo_Projector
+    from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from build123d.topology.shape_core import downcast
+
+    algo = HLRBRep_Algo()
+    algo.Add(shape.wrapped)
+    algo.Projector(HLRAlgo_Projector(view_axes(eye, up, look_at)))
+    algo.Update()
+    algo.Hide()
+    out = HLRBRep_HLRToShape(algo)
+
+    def lines(*compounds):
+        found = []
+        for compound in compounds:
+            if compound.IsNull():
+                continue
+            explorer = TopExp_Explorer(compound, TopAbs_EDGE)
+            while explorer.More():
+                edge = downcast(explorer.Current())
+                explorer.Next()
+                try:
+                    BRepLib.BuildCurves3d_s(edge, 1e-6)
+                    edge = Edge(edge)
+                    if edge.length > 1e-6:
+                        found.append(polyline(edge))
+                except Exception:
+                    continue  # a degenerate sliver of the projection; nothing to draw
+        return found
+
+    return (lines(out.VCompound(), out.Rg1LineVCompound(), out.OutLineVCompound()),
+            lines(out.HCompound(), out.OutLineHCompound(), out.Rg1LineHCompound()))
 
 
 def extent(lines):

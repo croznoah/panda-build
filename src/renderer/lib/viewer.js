@@ -141,6 +141,68 @@ function bedGrid(box, { dark = true } = {}) {
 }
 
 /** The design's canvas: a w x d bed with a 10 mm grid and the build volume outline. */
+function disposeTree(root) {
+    root.traverse((o) => {
+        o.geometry?.dispose();
+        o.material?.map?.dispose();
+        o.material?.dispose();
+    });
+}
+
+// A rounded name tag that keeps its size on screen, for a planned part.
+function plannedLabel(text, dark) {
+    const scale = 2;
+    const font = `600 ${12 * scale}px Inter, system-ui, sans-serif`;
+    const c = document.createElement("canvas");
+    const ctx = c.getContext("2d");
+    ctx.font = font;
+    const pad = 9 * scale;
+    const h = 22 * scale;
+    c.width = Math.ceil(ctx.measureText(text).width + pad * 2);
+    c.height = h;
+    ctx.font = font;
+    ctx.fillStyle = dark ? "rgba(30,33,40,0.9)" : "rgba(255,255,255,0.94)";
+    ctx.beginPath();
+    ctx.roundRect(0.5, 0.5, c.width - 1, h - 1, h / 2);
+    ctx.fill();
+    ctx.strokeStyle = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.12)";
+    ctx.lineWidth = scale;
+    ctx.stroke();
+    ctx.fillStyle = dark ? "#e7e9ee" : "#2a2e36";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, pad, h / 2 + scale);
+    const texture = new THREE.CanvasTexture(c);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, sizeAttenuation: false, depthTest: false, transparent: true }));
+    // Without size attenuation a scale of 1 spans the view's height at distance 1 (fov 32°).
+    const px = 0.000818;
+    sprite.scale.set((c.width / scale) * px, (h / scale) * px, 1);
+    sprite.center.set(0.5, 0);
+    sprite.renderOrder = 10;
+    return sprite;
+}
+
+function plannedBoxes(items, dark) {
+    const group = new THREE.Group();
+    group.name = "planned";
+    for (const p of items) {
+        const [x, y, z] = p.size;
+        const color = new THREE.Color(p.reference ? (dark ? "#8a909c" : "#9aa0aa") : dark ? "#8fb0ec" : "#4f74c4");
+        const geo = new THREE.BoxGeometry(x, y, z);
+        const fill = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: p.reference ? 0.05 : 0.09, depthWrite: false }));
+        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineDashedMaterial({ color, dashSize: 3, gapSize: 2.2, transparent: true, opacity: 0.85 }));
+        edges.computeLineDistances();
+        const label = plannedLabel(p.label || p.name, dark);
+        label.position.set(0, 0, z / 2 + 2);
+        const part = new THREE.Group();
+        part.position.set(...p.center);
+        part.add(fill, edges, label);
+        group.add(part);
+    }
+    return group;
+}
+
 function canvasBed({ w, d, h }, { dark = true, center = new THREE.Vector3(), z = 0, volume = true } = {}) {
     const group = new THREE.Group();
     const minor = [],
@@ -287,6 +349,7 @@ export class Viewer {
             if (this.tween?.(performance.now())) this.tween = null;
             if (this.morph) this.stepMorph();
             if (this.highlightFades?.length) this.stepHighlightFades();
+            if (this.focusing) this.stepFocus();
             this.controls.update();
             this.renderer.render(this.scene, this.camera);
         };
@@ -321,8 +384,13 @@ export class Viewer {
         if (old) this.scene.remove(old);
         this.group = buildMeshes(parsed, { edges });
         this.setHidden(hidden);
+        // Each part's exported place, before any morph moves it: joints and explode pose from here.
+        for (const child of this.group.children) {
+            child.updateMatrix();
+            child.userData.base = child.matrix.clone();
+        }
         this.scene.add(this.group);
-        const box = new THREE.Box3().setFromObject(this.group);
+        const box = this.contentBox();
         const oldBed = this.grid?.position.clone();
         this.drawCanvas(box);
         if (from && old) this.startMorph(old, from, oldBed);
@@ -331,6 +399,73 @@ export class Viewer {
         this.hadParts = !box.isEmpty();
         if (first || this.autoFrame || (this.hadParts && !hadParts)) this.frameAll(box, DIRS.iso, { animate: !first });
         this.autoFrame = false;
+        if (this.poses) this.setPoses(this.poses);
+        if (this.focus) this.setFocus(this.focus, { instant: true });
+        if (this.highlights?.length) this.setHighlights(this.highlights);
+    }
+
+    /**
+     * Fade every part not in names (a Set) so the parts a parameter shapes stand
+     * out; null brings them all back.
+     */
+    setFocus(names, { instant = false } = {}) {
+        this.focus = names?.size ? names : null;
+        if (!this.group) return;
+        for (const child of this.group.children) {
+            const m = child.material;
+            if (!m) continue;
+            child.userData.opacity ??= m.opacity;
+            child.userData.transparent ??= m.transparent;
+            child.userData.depthWrite ??= m.depthWrite;
+            child.userData.renderOrder ??= child.renderOrder;
+            const dim = this.focus && !this.focus.has(child.name);
+            child.userData.targetOpacity = dim ? child.userData.opacity * (child.isLineSegments ? 0.15 : 0.12) : child.userData.opacity;
+            m.transparent = true;
+            if (instant) m.opacity = child.userData.targetOpacity;
+        }
+        this.focusing = true;
+        if (instant) this.stepFocus(1);
+    }
+
+    stepFocus(k = 0.22) {
+        let moving = false;
+        for (const child of this.group?.children || []) {
+            const m = child.material;
+            const target = child.userData.targetOpacity;
+            if (!m || target == null) continue;
+            const next = m.opacity + (target - m.opacity) * k;
+            m.opacity = Math.abs(next - target) < 0.005 ? target : next;
+            if (m.opacity !== target) moving = true;
+            const resting = m.opacity === child.userData.opacity;
+            // Faded parts stop hiding what is behind them; restored ones are solid again.
+            m.depthWrite = resting ? child.userData.depthWrite : false;
+            m.transparent = resting ? child.userData.transparent : true;
+            child.renderOrder = resting ? (child.userData.renderOrder ?? child.renderOrder) : 5;
+        }
+        this.focusing = moving;
+    }
+
+    /**
+     * Move parts away from where they were exported: poses is a Map of part
+     * name -> Matrix4 applied on top of its exported place (joints, exploded view);
+     * null puts everything back.
+     */
+    setPoses(poses) {
+        this.poses = poses?.size ? poses : null;
+        if (!this.group) return;
+        for (const child of this.group.children) {
+            const base = child.userData.base;
+            if (!base) continue;
+            const pose = this.poses?.get(child.name);
+            if (!this.poses) {
+                child.matrixAutoUpdate = true;
+                child.updateMatrix();
+                continue;
+            }
+            child.matrixAutoUpdate = false;
+            child.matrix.copy(pose ? new THREE.Matrix4().multiplyMatrices(pose, base) : base);
+            child.matrixWorldNeedsUpdate = true;
+        }
         if (this.highlights?.length) this.setHighlights(this.highlights);
     }
 
@@ -400,13 +535,51 @@ export class Viewer {
         for (const child of this.group.children) child.visible = !hidden.has(child.name);
     }
 
+    /** What is on the bed: the parts and the boxes of parts still to be built. */
+    contentBox() {
+        const box = this.group ? new THREE.Box3().setFromObject(this.group) : new THREE.Box3();
+        if (this.plannedBox) box.union(this.plannedBox);
+        return box;
+    }
+
+    /**
+     * Parts Panda has planned but not built yet: [{ name, label, size, center, reference }],
+     * drawn as dashed boxes with their names. The first plan on an empty canvas is framed.
+     */
+    setPlanned(items = []) {
+        const key = JSON.stringify(items);
+        if (key === this.plannedKey) return;
+        this.plannedKey = key;
+        this.plannedItems = items;
+        if (this.planned) {
+            this.scene.remove(this.planned);
+            disposeTree(this.planned);
+        }
+        this.planned = items.length ? plannedBoxes(items, this.dark) : null;
+        this.plannedBox = null;
+        if (this.planned) {
+            this.scene.add(this.planned);
+            this.plannedBox = new THREE.Box3();
+            for (const p of items) {
+                const half = new THREE.Vector3(...p.size).multiplyScalar(0.5);
+                const c = new THREE.Vector3(...p.center);
+                this.plannedBox.union(new THREE.Box3(c.clone().sub(half), c.clone().add(half)));
+            }
+        }
+        const box = this.contentBox();
+        this.drawCanvas(box);
+        const had = this.hadParts;
+        this.hadParts = !box.isEmpty();
+        if (this.hadParts && !had) this.frameAll(box, DIRS.iso, { animate: true });
+    }
+
     canvasBox() {
         const { w, d, h } = this.canvas;
         return new THREE.Box3(new THREE.Vector3(-w / 2, -d / 2, 0), new THREE.Vector3(w / 2, d / 2, h));
     }
 
     // The bed sits under the parts, centered on them.
-    drawCanvas(box = this.group && new THREE.Box3().setFromObject(this.group)) {
+    drawCanvas(box = this.contentBox()) {
         if (this.grid) this.scene.remove(this.grid);
         const empty = !box || box.isEmpty();
         const c = empty ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
@@ -423,9 +596,14 @@ export class Viewer {
         if (this.dark === dark) return;
         this.dark = dark;
         this.drawCanvas();
+        if (this.plannedItems?.length) {
+            const items = this.plannedItems;
+            this.plannedKey = null;
+            this.setPlanned(items);
+        }
     }
 
-    frameAll(box = this.group && new THREE.Box3().setFromObject(this.group), dir = DIRS.iso, { animate = false } = {}) {
+    frameAll(box = this.contentBox(), dir = DIRS.iso, { animate = false } = {}) {
         const empty = !box || box.isEmpty();
         if (empty) box = this.canvasBox();
         const bedView = empty && dir === DIRS.iso;
@@ -660,6 +838,7 @@ export class Viewer {
 
     dispose() {
         cancelAnimationFrame(this.frame);
+        if (this.planned) disposeTree(this.planned);
         this.resize.disconnect();
         this.controls.dispose();
         this.previewRenderer?.dispose();

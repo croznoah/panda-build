@@ -27,9 +27,8 @@
     let filesVersion = $state(0);
     let toast = $state(null);
     let draft = $state(null);
-    let autoFollow = $state(false);
     let views = $state({});
-    let overrides = $state({});
+    let progress = $state(null); // the open design's stage, plan, builds and latest image
     let toastTimer;
 
     // notify(text) or notify(text, [{ label, run }]): toasts with actions stay longer
@@ -83,6 +82,7 @@
         threadUnread = {};
         usage = null;
         runStarted = data.runStarted || null;
+        progress = data.progress || null;
         if (data.running) running = { ...running, [id]: data.running };
         modelVersion++;
         filesVersion++;
@@ -106,7 +106,7 @@
         }
         heroId = id;
         await load(id);
-        chatList = threads.some(t => t.messages);
+        chatList = false;
         await transition(async () => {
             currentId = id;
             await tick();
@@ -187,7 +187,6 @@
         const inView = here && e.threadId === threadId;
         if (e.kind === "running") {
             delete views[e.projectId];
-            delete overrides[e.projectId];
             if (here) {
                 usage = null;
                 runStarted = e.running ? e.started || Date.now() : null;
@@ -249,7 +248,6 @@
     }
 
     onMount(() => {
-        window.panda.settings.get().then(s => autoFollow = s.followAgent);
         window.panda.info().then((i) => {
             info = i;
             ui.efforts = i.efforts || [];
@@ -266,6 +264,9 @@
             }),
             window.panda.on.files((e) => {
                 if (e.projectId === currentId) filesVersion++;
+            }),
+            window.panda.on.progress((e) => {
+                if (e.projectId === currentId) progress = e.progress;
             }),
         ];
         const keys = (ev) => {
@@ -299,8 +300,7 @@
             {modelVersion}
             {filesVersion}
             view={views[currentId]}
-            following={!!running[currentId] && (overrides[currentId] ?? autoFollow)}
-            onfollow={(enabled) => overrides[currentId] = enabled}
+            {progress}
             {notify}
             running={!!running[currentId]}
             {threads}
@@ -369,11 +369,7 @@
     <Settings
         {info}
         onclose={() => (ui.settings = false)}
-        onsaved={(enabled) => {
-            if (enabled !== autoFollow) overrides = {};
-            autoFollow = enabled;
-            window.panda.info().then(i => info = i);
-        }}
+        onsaved={() => window.panda.info().then((i) => (info = i))}
     />
 {/if}
 {#if ui.lightbox}

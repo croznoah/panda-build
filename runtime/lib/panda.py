@@ -24,19 +24,52 @@ turns a mesh (STL, OBJ, PLY, 3MF, glTF, OFF) into a solid, one flat face per tri
 Smooth joints: sweep_morph(path, [(t, profile), ...]) makes one seamless solid
 whose cross-section changes along a path (a round rod flattening into a tab).
 blend(a, b, radius) unions two solids and rounds only the edges where they meet.
+
+Parts in their own files: part("arm") builds parts/arm.py (its build() function,
+or a module-level `part`) and caches the result in .cache/. It is rebuilt only when
+that file, a local module it imports, a file it reads or a params.py value it uses
+changes. parts("arm", "base", ...) builds several, the uncached ones in parallel.
+Exports, interference and clearance are cached by geometry too, so a run that
+changes one part only redoes the work for that part.
+
+Robust details: fillet(shape, edges, r) and chamfer(shape, edges, d) never crash
+the build: they try smaller sizes, then leave the edges sharp with a [warning].
+new_edges(result, *before) gives the edges an operation created (where a boss
+meets a plate, the rim of a new pocket), which survives changes to dimensions
+unlike sort_by()[-1]. edges_near(shape, point) and faces_facing(shape, dir) select
+by place and direction.
+
+Assemblies: joint("lid_hinge", "base", "lid", "revolute", origin, axis, (0, 110))
+records how parts move (the viewer gets a slider); motion_check("lid_hinge")
+sweeps it and reports clashes. hardware("M4 x 16 countersunk screw, ISO 10642", 2)
+adds bought parts to the bill of materials.
+
+Checks: min_wall("arm", 1.2) measures the thinnest wall of an exported part and
+records it as a requirement.
 """
+import hashlib
+import io
 import json
 import math
 import os
+import re
 import shutil
+import sys
+import time
 
 import trimesh
 from build123d import Location, Shape, export_step, export_stl
 
 OUT = "out"
+CACHE = ".cache"
 _started = False
 _manifest = []
 _requirements = []
+_warnings = []
+_shapes = {}  # exported name -> shape in its assembled place
+_sources = {}  # TShape of a part() result -> its part file name
+_built = []  # what part() did this run, for the app: cached or rebuilt, and the params each part uses
+_assembly = {"joints": [], "hardware": []}
 
 
 def _begin():
@@ -47,6 +80,329 @@ def _begin():
     shutil.rmtree(OUT, ignore_errors=True)
     for sub in ("", "print", "step"):
         os.makedirs(os.path.join(OUT, sub), exist_ok=True)
+    _prune_cache()
+
+
+# ---------------------------------------------------------------------------
+# Cache: geometry work keyed by what it was computed from
+# ---------------------------------------------------------------------------
+
+def _runtime_salt():
+    """Changes when the runtime does, so results made by older code are not reused."""
+    h = hashlib.sha1()
+    try:
+        import build123d
+        h.update(str(build123d.__version__).encode())
+    except Exception:
+        pass
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in sorted(os.listdir(here)):
+        if name.endswith(".py"):
+            with open(os.path.join(here, name), "rb") as f:
+                h.update(name.encode() + f.read())
+    return h.hexdigest()[:12]
+
+
+_SALT = None
+
+
+def _salt():
+    global _SALT
+    if _SALT is None:
+        _SALT = _runtime_salt()
+    return _SALT
+
+
+def _digest(*items):
+    h = hashlib.sha1(_salt().encode())
+    for item in items:
+        h.update(b"\0")
+        h.update(item if isinstance(item, bytes) else repr(item).encode())
+    return h.hexdigest()[:24]
+
+
+def shape_key(shape):
+    """A fingerprint of a shape's geometry and placement (moved copies differ)."""
+    from OCP.BRepTools import BRepTools
+    from OCP.TopTools import TopTools_FormatVersion
+
+    shape = getattr(shape, "part", shape)
+    BRepTools.Clean_s(shape.wrapped)
+    buf = io.BytesIO()
+    BRepTools.Write_s(shape.wrapped, buf, False, False, TopTools_FormatVersion.TopTools_FormatVersion_VERSION_1)
+    # Status flags (checked, modified) change as OCC works on a shape; the geometry does not.
+    return hashlib.sha1(re.sub(rb"(?m)^[01]{7}\r?\n", b"", buf.getvalue())).hexdigest()
+
+
+def _cache_path(*parts):
+    path = os.path.join(CACHE, *parts)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return path
+
+
+def _touch(path):
+    try:
+        os.utime(path)
+    except OSError:
+        pass
+
+
+def _prune_cache(days=21, limit_mb=1500):
+    """Drop cache entries unused for weeks, then the oldest past a size limit."""
+    if not os.path.isdir(CACHE):
+        return
+    entries = []
+    for root, _dirs, files in os.walk(CACHE):
+        for f in files:
+            p = os.path.join(root, f)
+            try:
+                st = os.stat(p)
+                entries.append((st.st_mtime, st.st_size, p))
+            except OSError:
+                pass
+    now = time.time()
+    total = sum(e[1] for e in entries)
+    for mtime, size, p in sorted(entries):
+        if now - mtime > days * 86400 or total > limit_mb * 1e6:
+            try:
+                os.remove(p)
+                total -= size
+            except OSError:
+                pass
+
+
+def _memo(kind, key, compute):
+    """A cached JSON-able result of compute(), keyed by key."""
+    path = _cache_path("checks", f"{kind}-{key}.json")
+    if os.path.exists(path):
+        try:
+            with open(path) as f:
+                value = json.load(f)["value"]
+            _touch(path)
+            return value
+        except Exception:
+            pass
+    value = compute()
+    try:
+        with open(path, "w") as f:
+            json.dump({"value": value}, f)
+    except (TypeError, OSError):
+        pass
+    return value
+
+
+def warn(message):
+    """Note something the build did instead of what was asked (a fillet left sharp)."""
+    message = str(message)
+    _warnings.append(message)
+    print(f"[warning] {message}")
+    if _started:
+        with open(os.path.join(OUT, "warnings.json"), "w") as f:
+            json.dump(_warnings, f, indent=1)
+
+
+# ---------------------------------------------------------------------------
+# Parts in their own files
+# ---------------------------------------------------------------------------
+
+_PARAM_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def _params():
+    """params.py's UPPER_CASE values, freshly imported."""
+    if not os.path.exists("params.py"):
+        return {}
+    import importlib
+
+    if "params" in sys.modules:
+        module = importlib.reload(sys.modules["params"])
+    else:
+        sys.path.insert(0, os.getcwd()) if os.getcwd() not in sys.path else None
+        module = importlib.import_module("params")
+    return {k: v for k, v in vars(module).items() if _PARAM_NAME.match(k)}
+
+
+def _local_module(name):
+    for candidate in (f"{name}.py", os.path.join("parts", f"{name}.py"), os.path.join(name, "__init__.py")):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _scan(path, seen):
+    """Names, local modules and data files a source file depends on, recursively."""
+    import ast
+
+    if path in seen:
+        return
+    with open(path, "rb") as f:
+        source = f.read()
+    seen[path] = {"source": source, "names": set(), "files": set()}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return
+    entry = seen[path]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            entry["names"].add(node.id)
+        elif isinstance(node, ast.Attribute):
+            entry["names"].add(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) < 300:
+            if "/" in node.value or "." in node.value:
+                if os.path.isfile(node.value):
+                    entry["files"].add(node.value)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            for mod in mods:
+                top = mod.split(".")[0]
+                if top and top != "params":
+                    local = _local_module(top)
+                    if local:
+                        _scan(local, seen)
+
+
+def _part_file(name):
+    path = os.path.join("parts", f"{name}.py")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"part('{name}'): {path} not found. Put each part in parts/<name>.py with a build() function.")
+    return path
+
+
+def _part_key(name, overrides):
+    path = _part_file(name)
+    seen = {}
+    _scan(path, seen)
+    values = _params()
+    names = set().union(*(e["names"] for e in seen.values()))
+    used = sorted(n for n in names if n in values)
+    files = sorted(set().union(*(e["files"] for e in seen.values())))
+    data = []
+    for f in files:
+        with open(f, "rb") as fh:
+            data.append((f, hashlib.sha1(fh.read()).hexdigest()))
+    key = _digest(
+        "part", name, sorted((p, e["source"]) for p, e in seen.items()),
+        [(n, repr(values[n])) for n in used], data, sorted(overrides.items()),
+    )
+    return key, used
+
+
+def _build_part(name, overrides):
+    import runpy
+
+    path = _part_file(name)
+    if os.getcwd() not in sys.path:
+        sys.path.insert(0, os.getcwd())
+    _params()  # a fresh params module for the part to import
+    ns = runpy.run_path(path, run_name=f"part_{name}")
+    if callable(ns.get("build")):
+        shape = ns["build"](**overrides)
+    elif overrides:
+        raise TypeError(f"part('{name}'): overrides need a build() function in {path}")
+    else:
+        shape = ns.get("part", ns.get("shape", ns.get("result")))
+    shape = getattr(shape, "part", shape)
+    if not isinstance(shape, Shape) or shape.volume <= 0:
+        raise ValueError(f"part('{name}'): build() in {path} must return a solid (got {type(shape).__name__})")
+    return shape
+
+
+def _record_part(name, key, used, seconds):
+    _built[:] = [b for b in _built if b["name"] != name] + [
+        {"name": name, "key": key, "params": used, "cached": seconds is None, "seconds": None if seconds is None else round(seconds, 2)}
+    ]
+    if _started:
+        with open(os.path.join(OUT, "parts.json"), "w") as f:
+            json.dump(_built, f, indent=1)
+
+
+def _remember(name, shape):
+    try:
+        _sources[shape.wrapped.TShape()] = name
+    except Exception:
+        pass
+    return shape
+
+
+def part(name, **overrides):
+    """Build parts/<name>.py, or reuse the cached result when nothing it depends on
+    changed. The file defines build(**overrides) returning a solid (or sets `part`).
+    Name part files after their panda.export name so the app links the two."""
+    from build123d import export_brep, import_brep
+
+    _begin()
+    key, used = _part_key(name, overrides)
+    path = _cache_path("parts", f"{name}-{key}.brep")
+    if os.path.exists(path):
+        try:
+            shape = import_brep(path)
+            _touch(path)
+            _record_part(name, key, used, None)
+            print(f"[part] {name}: cached")
+            return _remember(name, shape)
+        except Exception:
+            pass
+    start = time.time()
+    shape = _build_part(name, overrides)
+    export_brep(shape, path)
+    _record_part(name, key, used, time.time() - start)
+    print(f"[part] {name}: built in {time.time() - start:.1f} s")
+    return _remember(name, shape)
+
+
+def _build_worker(job):
+    name, overrides, path = job
+    from build123d import export_brep
+
+    start = time.time()
+    try:
+        export_brep(_build_part(name, overrides), path)
+        return name, time.time() - start, None
+    except Exception as error:
+        import traceback
+
+        return name, None, f"{type(error).__name__}: {error}\n{traceback.format_exc(limit=6)}"
+
+
+def parts(*names, **overrides_by_name):
+    """Several parts at once: {name: shape}. Uncached ones build in parallel.
+    parts("arm", "base", arm={"length": 90}) passes overrides to one part's build()."""
+    from build123d import import_brep
+
+    _begin()
+    jobs, out = [], {}
+    for name in names:
+        over = overrides_by_name.get(name, {})
+        key, used = _part_key(name, over)
+        path = _cache_path("parts", f"{name}-{key}.brep")
+        if os.path.exists(path):
+            out[name] = (path, key, used, None)
+        else:
+            jobs.append((name, over, path, key, used))
+    if len(jobs) > 1 and (os.cpu_count() or 1) > 1:
+        import multiprocessing
+
+        try:
+            with multiprocessing.get_context("fork").Pool(min(len(jobs), os.cpu_count())) as pool:
+                results = pool.map(_build_worker, [(n, o, p) for n, o, p, _k, _u in jobs])
+        except Exception as error:
+            print(f"[parts] parallel build unavailable ({error}); building one at a time")
+            results = [_build_worker((n, o, p)) for n, o, p, _k, _u in jobs]
+    else:
+        results = [_build_worker((n, o, p)) for n, o, p, _k, _u in jobs]
+    for (name, _o, path, key, used), (_n, seconds, error) in zip(jobs, results):
+        if error:
+            raise RuntimeError(f"part('{name}') failed:\n{error}")
+        out[name] = (path, key, used, seconds)
+    shapes = {}
+    for name in names:
+        path, key, used, seconds = out[name]
+        _touch(path)
+        _record_part(name, key, used, seconds)
+        print(f"[part] {name}: " + ("cached" if seconds is None else f"built in {seconds:.1f} s" if seconds >= 0.1 else "built in under 0.1 s"))
+        shapes[name] = _remember(name, import_brep(path))
+    return shapes
 
 
 def _seal(path):
@@ -104,34 +460,50 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
         shape = getattr(shape, "part", shape)
     if shape is None or shape.volume <= 0:
         raise ValueError(f"{name}: empty shape, nothing to export")
-    # Merge faces that unions left split on the same plane or cylinder, so no
-    # stray seam lines show where pieces were joined.
     try:
-        cleaned = shape.clean()
-        if cleaned.is_valid and abs(cleaned.volume - shape.volume) < 1e-3 * max(1.0, shape.volume):
-            shape = cleaned
+        source = _sources.get(shape.wrapped.TShape())
     except Exception:
-        pass
-    stl = os.path.join(OUT, f"{name}.stl")
-    export_stl(shape, stl, tolerance=0.02, angular_tolerance=0.1)
-    printed = shape if print_pose is None else (print_pose * shape if isinstance(print_pose, Location) else shape.moved(print_pose))
-    bb = printed.bounding_box()
-    printed = printed.moved(Location((-(bb.min.X + bb.max.X) / 2, -(bb.min.Y + bb.max.Y) / 2, -bb.min.Z)))
-    export_stl(printed, os.path.join(OUT, "print", f"{name}.stl"), tolerance=0.02, angular_tolerance=0.1)
-    _seal(os.path.join(OUT, "print", f"{name}.stl"))
-    print_matrix = _relative_matrix(shape, printed)
-    export_step(shape, os.path.join(OUT, "step", f"{name}.step"))
-    size = shape.bounding_box().size
-    pb = printed.bounding_box().size
-    mesh = _mesh_report(stl)
-    solids = len(shape.solids())
+        source = None
+    if source is None and any(b["name"] == name for b in _built):
+        source = name
+    pose = None
+    if print_pose is not None:
+        try:
+            pose = Location(print_pose).to_tuple()
+        except Exception:
+            pose = repr(print_pose)
+    key = _digest("export", shape_key(shape), pose)
+    cached = _cache_path("export", key)
+    files = {"stl": os.path.join(OUT, f"{name}.stl"), "print": os.path.join(OUT, "print", f"{name}.stl"), "step": os.path.join(OUT, "step", f"{name}.step")}
+    geom = None
+    if os.path.exists(os.path.join(cached, "geom.json")):
+        try:
+            with open(os.path.join(cached, "geom.json")) as f:
+                geom = json.load(f)
+            for kind, path in files.items():
+                shutil.copyfile(os.path.join(cached, kind), path)
+            _touch(os.path.join(cached, "geom.json"))
+        except Exception:
+            geom = None
+    if geom is None:
+        geom = _export_files(shape, print_pose, files)
+        try:
+            os.makedirs(cached, exist_ok=True)
+            for kind, path in files.items():
+                shutil.copyfile(path, os.path.join(cached, kind))
+            with open(os.path.join(cached, "geom.json"), "w") as f:
+                json.dump(geom, f)
+        except OSError:
+            pass
+    _shapes[name] = shape
+    size, pb, solids, mesh = geom["size"], geom["print_size"], geom["solids"], geom["mesh"]
     info = {
         "name": name,
-        "size": [round(size.X, 2), round(size.Y, 2), round(size.Z, 2)],
-        "print_size": [round(pb.X, 2), round(pb.Y, 2), round(pb.Z, 2)],
-        "volume_cm3": round(shape.volume / 1000, 3),
+        "size": size,
+        "print_size": pb,
+        "volume_cm3": geom["volume_cm3"],
         "solids": solids,
-        "valid": bool(shape.is_valid),
+        "valid": geom["valid"],
         **mesh,
         "color": color,
         "reference": bool(reference),
@@ -141,7 +513,9 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
         "process": str(process)[:40] if process else None,
         # Row-major 4x4 taking the assembled STL onto the print STL, so the
         # viewer can animate each part between the two layouts.
-        "print_matrix": print_matrix,
+        "print_matrix": geom["print_matrix"],
+        # The parts/<file>.py it was built from, so the app knows which parameters shape it.
+        "source": source,
     }
     if material:
         try:
@@ -163,21 +537,47 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
         flags.append(f"{solids} SOLIDS (expected 1 per part)")
     print(
         f"[export] {name}: {info['size'][0]} x {info['size'][1]} x {info['size'][2]} mm, "
-        f"{info['volume_cm3']} cm3, print {pb.X:.1f} x {pb.Y:.1f} x {pb.Z:.1f}"
+        f"{info['volume_cm3']} cm3, print {pb[0]:.1f} x {pb[1]:.1f} x {pb[2]:.1f}"
         + (" | " + ", ".join(flags) if flags else " | ok")
     )
     return info
 
 
+def _export_files(shape, print_pose, files):
+    """Write the assembled STL, print STL and STEP for one part; returns what they measure."""
+    # Merge faces that unions left split on the same plane or cylinder, so no
+    # stray seam lines show where pieces were joined.
+    try:
+        cleaned = shape.clean()
+        if cleaned.is_valid and abs(cleaned.volume - shape.volume) < 1e-3 * max(1.0, shape.volume):
+            shape = cleaned
+    except Exception:
+        pass
+    export_stl(shape, files["stl"], tolerance=0.02, angular_tolerance=0.1)
+    printed = shape if print_pose is None else (print_pose * shape if isinstance(print_pose, Location) else shape.moved(print_pose))
+    bb = printed.bounding_box()
+    printed = printed.moved(Location((-(bb.min.X + bb.max.X) / 2, -(bb.min.Y + bb.max.Y) / 2, -bb.min.Z)))
+    export_stl(printed, files["print"], tolerance=0.02, angular_tolerance=0.1)
+    _seal(files["print"])
+    export_step(shape, files["step"])
+    size = shape.bounding_box().size
+    pb = printed.bounding_box().size
+    return {
+        "size": [round(size.X, 2), round(size.Y, 2), round(size.Z, 2)],
+        "print_size": [round(pb.X, 2), round(pb.Y, 2), round(pb.Z, 2)],
+        "volume_cm3": round(shape.volume / 1000, 3),
+        "solids": len(shape.solids()),
+        "valid": bool(shape.is_valid),
+        "mesh": _mesh_report(files["stl"]),
+        "print_matrix": _relative_matrix(shape, printed),
+    }
+
+
 def interference(a, b, name_a="a", name_b="b", tolerance=0.01):
     """Volume (mm3) where two parts overlap in their assembled positions."""
-    a = getattr(a, "part", a)
-    b = getattr(b, "part", b)
-    try:
-        common = a & b
-        vol = sum(s.volume for s in common.solids()) if common is not None else 0.0
-    except Exception as error:
-        print(f"[interference] {name_a} / {name_b}: check failed ({error})")
+    vol = _overlap(a, b)
+    if vol is None:
+        print(f"[interference] {name_a} / {name_b}: check failed")
         return None
     status = "CLASH" if vol > tolerance else "clear"
     print(f"[interference] {name_a} / {name_b}: {vol:.3f} mm3 {status}")
@@ -377,11 +777,31 @@ def holes(shape, min_d=0.5, max_d=200):
     return merged
 
 
+def _overlap(a, b, quiet=True):
+    """Overlap volume in mm3 (cached by both shapes' geometry), None when OCC fails."""
+    a = getattr(a, "part", a)
+    b = getattr(b, "part", b)
+    # Boxes apart: nothing can overlap, and the boolean is the slow part.
+    ba, bb = a.bounding_box(), b.bounding_box()
+    if (ba.min.X > bb.max.X or bb.min.X > ba.max.X or ba.min.Y > bb.max.Y or bb.min.Y > ba.max.Y
+            or ba.min.Z > bb.max.Z or bb.min.Z > ba.max.Z):
+        return 0.0
+
+    def compute():
+        try:
+            common = a & b
+            return sum(s.volume for s in common.solids()) if common is not None else 0.0
+        except Exception:
+            return None
+
+    return _memo("overlap", _digest(*sorted([shape_key(a), shape_key(b)])), compute)
+
+
 def clearance(a, b, name_a="a", name_b="b"):
     """Minimum distance (mm) between two parts in their assembled positions."""
     a = getattr(a, "part", a)
     b = getattr(b, "part", b)
-    d = a.distance_to(b)
+    d = _memo("distance", _digest(*sorted([shape_key(a), shape_key(b)])), lambda: a.distance_to(b))
     print(f"[clearance] {name_a} / {name_b}: {d:.3f} mm")
     return d
 
@@ -560,3 +980,273 @@ def blend(a, b, radius=1.0, min_radius=0.3):
     print(f"[blend] rounded {len(kept)}/{len(seams)} joint edges, r={best_r:g}; the rest stay sharp. "
           "Usual causes: a part overhangs the other at the joint, or edges meet in a tight corner")
     return best.clean()
+
+
+# ---------------------------------------------------------------------------
+# Robust details: fillets and chamfers that never crash the build, and edge
+# selection by what an operation made rather than by position
+# ---------------------------------------------------------------------------
+
+def _edge_list(shape, edges):
+    from build123d import Edge
+
+    if edges is None:
+        return list(shape.edges())
+    if isinstance(edges, Edge):
+        return [edges]
+    return [e for e in edges if isinstance(e, Edge)]
+
+
+def _round(shape, edges, size, minimum, what, op):
+    shape = getattr(shape, "part", shape)
+    picked = _edge_list(shape, edges)
+    if not picked:
+        warn(f"{what}: no edges selected, left as is")
+        return shape
+    minimum = size / 4 if minimum is None else minimum
+    s = size
+    while s >= minimum - 1e-9:
+        try:
+            res = op(shape, s, picked)
+            if _sane(res, shape):
+                if s < size - 1e-9:
+                    warn(f"{what}: {size:g} mm did not fit, used {s:g} mm on {len(picked)} edge(s)")
+                return res
+        except Exception:
+            pass
+        s = round(s * 0.7, 3)
+    # Edge by edge, keeping every edge that still rounds at the smallest size.
+    kept, best = [], None
+    for e in sorted(picked, key=lambda e: -e.length)[:60]:
+        try:
+            res = op(shape, minimum, kept + [e])
+            if _sane(res, shape):
+                kept, best = kept + [e], res
+        except Exception:
+            pass
+    if best is not None:
+        warn(f"{what}: {size:g} mm did not fit; {len(kept)}/{len(picked)} edge(s) done at {minimum:g} mm, the rest left sharp")
+        return best
+    warn(f"{what}: could not apply {size:g} mm (down to {minimum:g} mm) to {len(picked)} edge(s); left sharp")
+    return shape
+
+
+def fillet(shape, edges, radius, min_radius=None, what="fillet"):
+    """Round edges without ever failing the build. Tries radius, then smaller (down
+    to min_radius, default radius/4), then edge by edge; anything it cannot round
+    stays sharp and is reported with [warning]. edges: an Edge, a list, or None for all."""
+    return _round(shape, edges, radius, min_radius, what, lambda s, r, es: s.fillet(r, es))
+
+
+def chamfer(shape, edges, length, min_length=None, what="chamfer"):
+    """Bevel edges without ever failing the build (same fallbacks as fillet)."""
+    return _round(shape, edges, length, min_length, what, lambda s, d, es: s.chamfer(d, None, es))
+
+
+def _edge_sig(e, digits=3):
+    c = e.center()
+    return (str(e.geom_type), round(c.X, digits), round(c.Y, digits), round(c.Z, digits), round(e.length, digits))
+
+
+def new_edges(result, *before):
+    """Edges of result that none of the shapes in before had: the edges an operation
+    made. After plate + boss they are where the boss meets the plate; after a cut,
+    the rim and floor of the pocket. Stays right when dimensions change.
+        merged = plate + boss
+        merged = fillet(merged, new_edges(merged, plate, boss), 2)"""
+    from build123d import ShapeList, Vertex
+
+    result = getattr(result, "part", result)
+    old, old_edges = set(), []
+    for shape in before:
+        shape = getattr(shape, "part", shape)
+        old |= {_edge_sig(e) for e in shape.edges()}
+        old_edges += list(shape.edges())
+    out = []
+    for e in result.edges():
+        if _edge_sig(e) in old:
+            continue
+        # A piece of an old edge that the operation trimmed is not a new edge.
+        c = e.center()
+        mid = Vertex(c.X, c.Y, c.Z)
+        box = e.bounding_box()
+        trimmed = False
+        for o in old_edges:
+            ob = o.bounding_box()
+            if (ob.min.X - 1e-3 > box.max.X or box.min.X > ob.max.X + 1e-3 or ob.min.Y - 1e-3 > box.max.Y
+                    or box.min.Y > ob.max.Y + 1e-3 or ob.min.Z - 1e-3 > box.max.Z or box.min.Z > ob.max.Z + 1e-3):
+                continue
+            if str(o.geom_type) == str(e.geom_type) and o.distance_to(mid) < 1e-4:
+                trimmed = True
+                break
+        if not trimmed:
+            out.append(e)
+    return ShapeList(out)
+
+
+def edges_near(shape, point, distance=0.5):
+    """Edges passing within distance (mm) of a point: pick an edge by where it is
+    in the design (from your parameters), not by its rank in a sort."""
+    from build123d import ShapeList, Vector, Vertex
+
+    shape = getattr(shape, "part", shape)
+    v = Vector(point)
+    p = Vertex(v.X, v.Y, v.Z)
+    return ShapeList(e for e in shape.edges() if e.distance_to(p) <= distance)
+
+
+def faces_facing(shape, direction, within=5.0):
+    """Faces whose outward normal points within `within` degrees of direction,
+    e.g. faces_facing(part, (0, 0, 1)) for every upward face."""
+    from build123d import ShapeList, Vector
+
+    shape = getattr(shape, "part", shape)
+    d = Vector(direction).normalized()
+    out = []
+    for f in shape.faces():
+        try:
+            n = f.normal_at(f.center())
+        except Exception:
+            continue
+        if n.get_angle(d) <= within:
+            out.append(f)
+    return ShapeList(out)
+
+
+# ---------------------------------------------------------------------------
+# Assemblies: joints, motion checks and the bill of materials
+# ---------------------------------------------------------------------------
+
+def _save_assembly():
+    _begin()
+    with open(os.path.join(OUT, "assembly.json"), "w") as f:
+        json.dump(_assembly, f, indent=1)
+
+
+def joint(name, parent, child, kind="revolute", origin=(0, 0, 0), axis=(0, 0, 1), range=(0, 90), rest=0.0, label=None):
+    """Record how an exported part moves relative to another, so the viewer can
+    move it and motion_check can sweep it. kind: "revolute" (range in degrees,
+    about axis through origin) or "slider" (range in mm along axis). rest is the
+    joint value the parts were exported at. Children of child move with it."""
+    if kind not in ("revolute", "slider"):
+        raise ValueError('kind must be "revolute" or "slider"')
+    lo, hi = float(range[0]), float(range[1])
+    if not lo <= float(rest) <= hi:
+        raise ValueError(f"joint {name}: rest {rest} is outside range {range}")
+    entry = {
+        "name": str(name), "label": str(label or name), "parent": str(parent), "child": str(child), "kind": kind,
+        "origin": [float(v) for v in origin], "axis": [float(v) for v in axis], "range": [lo, hi], "rest": float(rest),
+        "clashes": None,
+    }
+    _assembly["joints"] = [j for j in _assembly["joints"] if j["name"] != entry["name"]] + [entry]
+    _save_assembly()
+    print(f"[joint] {name}: {child} {kind} on {parent}, {lo:g} to {hi:g} {'deg' if kind == 'revolute' else 'mm'}")
+    return entry
+
+
+def _moving(child):
+    """The child and every part attached below it through joints."""
+    out, todo = [], [child]
+    while todo:
+        name = todo.pop()
+        if name in out:
+            continue
+        out.append(name)
+        todo += [j["child"] for j in _assembly["joints"] if j["parent"] == name]
+    return out
+
+
+def _posed(shape, j, value):
+    from build123d import Axis, Location, Vector
+
+    delta = value - j["rest"]
+    if abs(delta) < 1e-12:
+        return shape
+    if j["kind"] == "revolute":
+        return shape.rotate(Axis(tuple(j["origin"]), tuple(j["axis"])), delta)
+    return shape.moved(Location(Vector(*j["axis"]).normalized() * delta))
+
+
+def motion_check(name, steps=12, ignore=(), tolerance=0.5):
+    """Sweep a joint through its range and report where moving parts overlap the
+    rest of the assembly (overlap above tolerance mm3). Returns {"clear": bool,
+    "clashes": [{"from", "to", "part", "other", "worst_mm3"}]}, saves the clashes
+    for the viewer's slider, and prints a summary.
+        r = motion_check("lid_hinge")
+        requirement("Lid opens fully without hitting the base", r["clear"], "is", True)"""
+    j = next((j for j in _assembly["joints"] if j["name"] == name), None)
+    if j is None:
+        raise ValueError(f"motion_check: no joint named {name}; call joint() first")
+    moving = [n for n in _moving(j["child"]) if n in _shapes]
+    still = [n for n in _shapes if n not in moving and n not in ignore]
+    if not moving:
+        raise ValueError(f"motion_check: export {j['child']} before checking its motion")
+    lo, hi = j["range"]
+    values = [lo + (hi - lo) * i / max(1, steps) for i in range(steps + 1)]
+    hits = {}
+    for v in values:
+        for m in moving:
+            posed = _posed(_shapes[m], j, v)
+            for o in still:
+                vol = _overlap(posed, _shapes[o])
+                if vol is not None and vol > tolerance:
+                    hits.setdefault((m, o), []).append((v, vol))
+    clashes = []
+    step = (hi - lo) / max(1, steps)
+    for (m, o), found in hits.items():
+        # Merge neighbouring steps into ranges.
+        start = prev = found[0][0]
+        worst = found[0][1]
+        for v, vol in found[1:] + [(None, 0)]:
+            if v is not None and v - prev <= step * 1.01:
+                prev, worst = v, max(worst, vol)
+                continue
+            clashes.append({"from": round(start, 3), "to": round(prev, 3), "part": m, "other": o, "worst_mm3": round(worst, 2)})
+            if v is not None:
+                start = prev = v
+                worst = vol
+    j["clashes"] = clashes
+    _save_assembly()
+    unit = "deg" if j["kind"] == "revolute" else "mm"
+    if not clashes:
+        print(f"[motion] {name}: clear over {lo:g} to {hi:g} {unit} ({steps + 1} positions)")
+    for c in clashes:
+        print(f"[motion] {name}: CLASH {c['part']} / {c['other']} from {c['from']:g} to {c['to']:g} {unit}, up to {c['worst_mm3']} mm3")
+    return {"clear": not clashes, "clashes": clashes}
+
+
+def hardware(name, qty=1, spec=None, note=None):
+    """Add a bought part (screws, inserts, bearings, magnets) to the bill of materials,
+    e.g. hardware("Countersunk screw M4 x 16", 2, "ISO 10642")."""
+    entry = {"name": str(name)[:80], "qty": int(qty), "spec": str(spec)[:60] if spec else None, "note": str(note)[:120] if note else None}
+    _assembly["hardware"] = [h for h in _assembly["hardware"] if h["name"] != entry["name"]] + [entry]
+    _save_assembly()
+    return entry
+
+
+# ---------------------------------------------------------------------------
+# Measured checks
+# ---------------------------------------------------------------------------
+
+def min_wall(name, minimum, label=None, samples=1500):
+    """Measure the thinnest wall of an exported part (inward rays from its surface)
+    and record it as a requirement. Returns the thickness in mm."""
+    import numpy as np
+
+    import printing
+
+    if name not in _shapes:
+        raise ValueError(f"min_wall: export {name} first")
+    key = _digest("wall", shape_key(_shapes[name]), samples)
+
+    def compute():
+        thick = printing.thickness(name, samples)
+        finite = np.isfinite(thick)
+        return float(thick[finite].min()) if finite.any() else None
+
+    value = _memo("wall", key, compute)
+    if value is None:
+        warn(f"min_wall {name}: no opposing faces found to measure")
+        return None
+    requirement(label or f"Thinnest wall, {name}", value, ">=", minimum, "mm", "printing")
+    return value

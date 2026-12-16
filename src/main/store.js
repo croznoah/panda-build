@@ -11,7 +11,7 @@ export const DEFAULT_CANVAS = { w: 220, d: 220, h: 250 };
 
 // Working files that make up a design version. References are downloads that
 // never change, so they stay out of snapshots.
-const SKIP = new Set([".panda", "refs"]);
+const SKIP = new Set([".panda", "refs", ".cache"]);
 function walkFiles(dir, rel = "", out = []) {
     for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
         const p = rel ? `${rel}/${e.name}` : e.name;
@@ -72,7 +72,9 @@ export class Store {
 
     create(title = "New design") {
         const id = randomUUID();
-        const slug = `${new Date().toISOString().slice(0, 10)}-${id.slice(0, 6)}`;
+        const now = new Date();
+        const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+        const slug = `${day}-${id.slice(0, 6)}`;
         const dir = path.join(this.root, slug);
         fs.mkdirSync(path.join(dir, ".panda", "images"), { recursive: true });
         fs.mkdirSync(path.join(dir, "refs"), { recursive: true });
@@ -369,7 +371,7 @@ export class Store {
         fs.rmSync(path.join(created.dir, ".panda", "threads"), { recursive: true, force: true });
         fs.cpSync(from.dir, created.dir, {
             recursive: true,
-            filter: (src) => !src.startsWith(path.join(from.dir, ".panda", "versions")) && !src.endsWith(path.join(".panda", "project.json")) && !src.endsWith("thumb.png"),
+            filter: (src) => !src.startsWith(path.join(from.dir, ".cache")) && !["versions", "builds"].some((d) => src.startsWith(path.join(from.dir, ".panda", d))) && !["project.json", "progress.json"].some((f) => src.endsWith(path.join(".panda", f))) && !src.endsWith("thumb.png"),
         });
         if (vid) this.restore(id, vid, created.id);
         this.writeMeta(created.dir, { ...created, cost: from.cost || 0, updated: Date.now() });

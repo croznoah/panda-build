@@ -8,6 +8,7 @@ import { chat, DEFAULT_MODEL, designName } from "./llm.js";
 import { SYSTEM_PROMPT } from "./prompt.js";
 import { TOOLS, runTool, describe } from "./tools.js";
 import { contextParts, addParts, scaleParts, totalOf, calibrate } from "./context.js";
+import { readRequirements, readWarnings, readManifest, replyMismatches, correction, planDeviation } from "./checks.js";
 
 const MAX_STEPS = 150;
 
@@ -209,12 +210,18 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
 
     let boundary = history.length - 1;
     const announced = new Set();
+    // What Panda last said it was about to do: the caption of the next model it builds.
+    let intent = "";
     function announce(phase) {
         if (!phase || announced.has(phase)) return;
         announced.add(phase);
+        intent = phase;
         push({ id: uid(), kind: "assistant", progress: true, text: phase });
     }
     let pendingCalls = null;
+    // Whether the model was rebuilt this turn, and whether the reply was already sent back once for quoting numbers the checks contradict.
+    let builtThisTurn = false;
+    let corrected = false;
     try {
         for (let step = 0; step < MAX_STEPS; step++) {
             signal.throwIfAborted();
@@ -278,7 +285,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
             emit({ kind: "usage", totals: { ...totals }, seconds: (Date.now() - started) / 1000 });
             if (!message.content?.trim()) drop(reply);
             else if (reply) patch(reply, { text: message.content, streaming: false, progress: !!message.tool_calls?.length });
-            else push({ id: uid(), kind: "assistant", text: message.content, progress: !!message.tool_calls?.length });
+            else reply = push({ id: uid(), kind: "assistant", text: message.content, progress: !!message.tool_calls?.length });
             history.push(message);
             // A steering message that arrived during the final reply keeps the turn going.
             if (!message.tool_calls?.length) {
@@ -286,10 +293,22 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                     save();
                     continue;
                 }
+                // A reply that quotes numbers the model's own checks contradict goes back once to be corrected.
+                if (builtThisTurn && !corrected && message.content?.trim()) {
+                    const wrong = replyMismatches(message.content, readRequirements(dir));
+                    if (wrong.length) {
+                        corrected = true;
+                        if (reply && timeline.includes(reply)) patch(reply, { superseded: true });
+                        history.push({ role: "user", content: correction(wrong) });
+                        save();
+                        continue;
+                    }
+                }
                 break;
             }
 
             pendingCalls = message.tool_calls.map((c) => c.id);
+            if (message.content?.trim()) intent = message.content;
             const images = [];
             let failedEdit = false;
             let failedBuild = false;
@@ -317,6 +336,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                 else announce(phase);
                 const info = describe(name, args);
                 const item = push({ id: uid(), kind: "tool", name, label: info.label, detail: info.detail, status: "running", args: summarizeArgs(name, args) });
+                ctx.onTool?.(name, args);
                 let result;
                 try {
                     // Live simulation progress (polled about twice a second by the bash tool).
@@ -334,7 +354,19 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                     shown.push(rel);
                     images.push({ rel, caption: im.caption });
                 }
+                // A build whose parts came out far from the plan says so, so the drift is a decision, not an accident.
+                if (building && result.ok) {
+                    builtThisTurn = true;
+                    const drift = planDeviation(ctx.currentPlan?.(), readManifest(dir));
+                    if (drift.length) result = { ...result, text: result.text + `\n\nPlan check: ${drift.join("; ")}. If that is intended, call plan_parts again with the new sizes; otherwise fix the model.` };
+                }
                 patch(item, { status: result.ok ? "done" : "failed", output: result.text.slice(0, 6000), images: shown });
+                if (shown.length) ctx.onImage?.(name, shown.at(-1), [info.label, info.detail].filter(Boolean).join(" "));
+                if (building && result.ok) {
+                    ctx.onBuild?.(intent);
+                    // Each caption belongs to one build; a later rebuild without new words shows only what changed.
+                    intent = "";
+                }
                 history.push({ role: "tool", tool_call_id: call.id, content: result.text });
                 pendingCalls = pendingCalls.filter((id) => id !== call.id);
                 if (name === "browser_open" && store.meta(projectId).title.match(/^[\w.-]+\.\w+$/) && ctx.browser.lastDigest?.title) {
@@ -376,6 +408,12 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
         inbox.closed = true;
     }
     persistCost();
+    // The measured checks close every turn that rebuilt the model, whatever the reply says.
+    if (builtThisTurn && !signal.aborted) {
+        const checks = readRequirements(dir);
+        const warnings = readWarnings(dir);
+        if (checks.length || warnings.length) push({ id: uid(), kind: "checks", items: checks, warnings });
+    }
     push({
         id: uid(), kind: "turn", time: Date.now(), effort,
         model, builder: model,

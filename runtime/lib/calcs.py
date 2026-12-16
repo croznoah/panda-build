@@ -4,7 +4,8 @@
 
     sec = rect(b=20, h=4)                                  # mm
     r = cantilever(F=50, L=60, section=sec, material="PETG")   # N, mm
-    r["stress"], r["deflection"], r["sf"]                  # MPa, mm, safety factor
+    r["stress_MPa"], r["deflection_mm"], r["sf"]           # MPa, mm, safety factor
+    # r["stress"] and r["deflection"] are the same values without the unit in the key.
 
 Beam formulas are Euler-Bernoulli (slender, linear elastic, small deflection).
 They miss stress concentrations at holes and sharp corners (often x2 to x3), and
@@ -54,6 +55,8 @@ def _report(kind, F, L, section, m, M, deflection, layers):
         "sf": safety_factor(stress, m, layers),
         "layers": layers,
     }
+    # The other keys name their unit (load_N, span_mm), so these do too; the plain names stay for older scripts.
+    out.update(stress_MPa=out["stress"], deflection_mm=out["deflection"], safety_factor=out["sf"])
     print(
         f"[calc] {kind}: {F} N over {L} mm, {section['shape']} {m.name}: "
         f"stress {out['stress']} MPa, deflection {out['deflection']} mm, safety factor {out['sf']}"

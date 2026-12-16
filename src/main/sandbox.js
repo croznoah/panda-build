@@ -83,6 +83,8 @@ export class Sandbox {
             ...ro("/etc/alternatives"),
             ...ro("/etc/fonts"),
             ...ro("/etc/ld.so.cache"),
+            // The host's time zone, so dates written in the sandbox (drawing title blocks) are local.
+            ...ro("/etc/localtime"),
             ...(network ? [...ro("/etc/resolv.conf"), ...ro("/etc/ssl"), ...ro("/etc/pki"), ...ro("/etc/hosts")] : []),
             ...ro(path.join(this.runtimeDir, "py"), "/opt/py"),
             ...ro(this.hostLib, "/opt/lib"),
@@ -108,6 +110,7 @@ export class Sandbox {
             "--setenv", "PANDA_BLE", "/opt/ble",
             "--setenv", "PANDA_TMP", "/tmp",
             "--setenv", "PANDA_BASH", "/usr/bin/bash",
+            ...(process.env.TZ ? ["--setenv", "TZ", process.env.TZ] : []),
         ];
     }
 

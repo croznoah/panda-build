@@ -1,5 +1,5 @@
 <script>
-    import { History as HistoryIcon, Copy, MessageSquare, Eye, GitCompareArrows, RotateCcw, Archive, Flag, Activity } from "@lucide/svelte";
+    import { History as HistoryIcon, Copy, MessageSquare, Eye, GitCompareArrows, RotateCcw, Archive, Flag, Activity, SlidersHorizontal } from "@lucide/svelte";
     import Menu from "./Menu.svelte";
     import { makeVersionThumb } from "./render-service.js";
     import { SvelteSet } from "svelte/reactivity";
@@ -82,6 +82,7 @@
         restore: { icon: RotateCcw, text: (v) => (byId.get(v.from) ? `Restored the version from ${clock.format(byId.get(v.from).createdAt)}` : v.label) },
         copy: { icon: Copy, text: (v) => v.label },
         initial: { icon: Flag, text: () => "Starting point" },
+        params: { icon: SlidersHorizontal, text: (v) => v.label },
     };
 
     // "9:47 PM · 12 minutes ago" for the last day; the day heading covers older ones.

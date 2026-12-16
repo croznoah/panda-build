@@ -10,6 +10,10 @@ import { createAdblock } from "./adblock.js";
 import { simulationSuggestions } from "./simulation-suggestions.js";
 import { summarize, turnsOf } from "./versions.js";
 import { runTurn, estimateContext, saveRef } from "./agent.js";
+import { Progress, intentOf } from "./progress.js";
+import { watchTree } from "./watch-tree.js";
+import { readParams, applyEdits, parseBuild } from "./params.js";
+import { bomOf, bomCsv } from "./bom.js";
 import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -49,7 +53,7 @@ function loadSettings() {
     try {
         s = JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
     } catch {}
-    return { effort: "medium", budget: 8, apiKey: "", apiBase: "", followAgent: true, theme: "system", adblock: true, ...s, model: validModel(s.model) };
+    return { effort: "medium", budget: 8, apiKey: "", apiBase: "", theme: "system", adblock: true, ...s, model: validModel(s.model) };
 }
 function saveSettings(s) {
     fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
@@ -59,7 +63,7 @@ const apiKey = () => loadSettings().apiKey || process.env.PANDA_API_KEY || proce
 // A gateway URL from Settings, else PANDA_API_BASE (set when packaging a build for a class or club).
 const applyApiBase = () => setApiBase(loadSettings().apiBase || process.env.PANDA_API_BASE || DEFAULT_API_BASE);
 
-let win, view, browser, store, sandbox, adblock;
+let win, view, browser, store, sandbox, adblock, progress;
 let adsBlocked = 0; // requests blocked on the current page
 const runs = new Map(); // projectId -> { controller, threadId, inbox, next, abort }
 const pickers = new Map(); // projectId -> sandboxed face/edge picker (runtime/lib/pick.py)
@@ -213,6 +217,15 @@ function startRun({ projectId, threadId, text, images, selections, files }, key)
     const run = { controller, threadId, started: Date.now(), inbox: { queue: [], deliver: null, closed: false }, next: null, abort: () => controller.abort() };
     runs.set(projectId, run);
     const emit = (event) => send("agent:event", { projectId, threadId, ...event });
+    // The Model tab follows the work: its stage, planned parts, each build and the latest image.
+    const track = (what) => {
+        try {
+            return what();
+        } catch (error) {
+            console.error("Progress:", error.message);
+        }
+    };
+    track(() => progress.start(projectId));
     emit({ kind: "running", running: true, started: run.started });
     const dir = store.dir(projectId);
     const ctx = {
@@ -222,8 +235,14 @@ function startRun({ projectId, threadId, text, images, selections, files }, key)
         onOutput: (data) => send("terminal:data", { projectId, data }),
         signal: controller.signal,
         render: (options) => requestRender(projectId, options),
+        plan: (parts) => progress.plan(projectId, parts),
+        currentPlan: () => progress.get(projectId).plan,
+        onTool: (name, args) => track(() => progress.stage(projectId, name, args)),
+        // The pictures Panda checks its model with, not browser screenshots or downloads.
+        onImage: (name, rel, caption) => (name === "render" || name === "compare") && track(() => progress.look(projectId, rel, caption)),
+        onBuild: (intent) => track(() => progress.build(projectId, intentOf(intent))),
     };
-    const context = turnContext(projectId, selections);
+    const context = [takeParamEdits(projectId), turnContext(projectId, selections)].filter(Boolean).join("\n");
     const attachments = (Array.isArray(files) ? files : [])
         .filter((f) => f && typeof f.name === "string" && /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off|dxf|svg|pdf)$/i.test(f.name) && f.bytes instanceof ArrayBuffer && f.bytes.byteLength <= 50 * 1024 * 1024)
         .slice(0, 6)
@@ -284,8 +303,10 @@ function watchProject(id) {
     };
     const filesTimer = { t: null };
     let simulationTimer, summaryChanged = false;
-    const w = fs.watch(dir, { recursive: true }, (_e, file) => {
-        if (!file || file.startsWith(".panda") || /^simulation[\\/]\./.test(file)) return;
+    // Panda's own state and Python's caches are not the design's files.
+    const skip = (rel) => /^\.(panda|cache)(\/|$)/.test(rel) || rel.split("/").includes("__pycache__");
+    const w = watchTree(dir, (file) => {
+        if (!file || /^simulation[\\/]\./.test(file)) return;
         if (file.startsWith("out")) notify();
         if (/^simulation[\\/](summary|study)\.json$/.test(file)) {
             clearTimeout(simulationTimer);
@@ -298,7 +319,7 @@ function watchProject(id) {
         }
         clearTimeout(filesTimer.t);
         filesTimer.t = setTimeout(() => send("files:changed", { projectId: id }), 300);
-    });
+    }, skip);
     watchers.set(id, w);
 }
 
@@ -363,7 +384,105 @@ function closeTerminal() {
     terminal = null;
 }
 
+// Parameter edits from the panel: rebuilt one at a time per design, told to Panda
+// at its next turn, and saved to History once the user pauses.
+const rebuilds = new Map(); // projectId -> { running: Promise, pending: edits[] | null }
+const paramEdits = new Map(); // projectId -> [{ name, label, unit, from, to }] since Panda's last turn
+const paramVersionTimers = new Map();
+
+async function rebuildModel(id) {
+    const dir = store.dir(id);
+    const started = Date.now();
+    const r = await sandbox.run(dir, "python -W ignore model.py", { timeoutMs: 600000, onOutput: (data) => send("terminal:data", { projectId: id, data }) });
+    return { ...parseBuild(r.output, r.code), seconds: (Date.now() - started) / 1000 };
+}
+
+function noteParamEdits(id, changes) {
+    const list = paramEdits.get(id) || [];
+    for (const c of changes) {
+        const known = list.find((e) => e.name === c.name);
+        if (known) known.to = c.to;
+        else list.push({ ...c });
+    }
+    paramEdits.set(id, list.filter((e) => e.from !== e.to));
+    clearTimeout(paramVersionTimers.get(id));
+    paramVersionTimers.set(id, setTimeout(() => saveParamVersion(id), 20000));
+}
+
+function describeEdits(list) {
+    const fmt = (v) => String(+Number(v).toFixed(3));
+    return list.map((e) => `${e.label || e.name} ${fmt(e.from)} → ${fmt(e.to)}${e.unit ? " " + e.unit : ""}`).join(", ");
+}
+
+function saveParamVersion(id) {
+    clearTimeout(paramVersionTimers.get(id));
+    paramVersionTimers.delete(id);
+    const list = (paramEdits.get(id) || []).filter((e) => !e.saved);
+    if (!list.length) return;
+    try {
+        store.snapshot(id, "Changed " + describeEdits(list), { kind: "params" });
+        for (const e of list) e.saved = true;
+    } catch (error) {
+        console.error("Parameter version failed:", error.message);
+    }
+}
+
+/** Edits since Panda's last turn, for its next one, then forgotten. */
+function takeParamEdits(id) {
+    saveParamVersion(id);
+    const list = paramEdits.get(id) || [];
+    paramEdits.delete(id);
+    return list.length ? `The user changed these parameters in the parameters panel since your last turn (already written to the source and rebuilt): ${describeEdits(list)}. Keep these values unless asked otherwise.` : "";
+}
+
+async function setParams(id, edits) {
+    if (runs.has(id)) return { error: "Panda is working on this design. Parameters unlock when it finishes." };
+    const dir = store.dir(id);
+    const info = await readParams(sandbox, dir);
+    if (info.error || !info.file) return { error: info.error || "This design has no parameters." };
+    const file = path.join(dir, info.file);
+    let result;
+    try {
+        result = applyEdits(fs.readFileSync(file, "utf8"), { ...info, params: info.params.map((p) => ({ ...p, file: info.file })) }, edits);
+    } catch (error) {
+        return { error: error.message };
+    }
+    if (!result.changes.length) return { ok: true, changes: [], skipped: true };
+    fs.writeFileSync(file, result.text);
+    const build = await rebuildModel(id);
+    if (build.ok) noteParamEdits(id, result.changes);
+    return { ...build, changes: result.changes };
+}
+
 function registerIpc() {
+    ipcMain.handle("model:bom", (_e, id) => bomOf(store.dir(id)));
+    ipcMain.handle("params:read", async (_e, id) => {
+        try {
+            return await readParams(sandbox, store.dir(id));
+        } catch (error) {
+            return { error: error.message };
+        }
+    });
+    // Edits arriving while a rebuild runs are merged and applied once it finishes.
+    ipcMain.handle("params:set", async (_e, id, edits) => {
+        const state = rebuilds.get(id);
+        if (state) {
+            state.pending = [...(state.pending || []).filter((e) => !edits.some((x) => x.name === e.name)), ...edits];
+            return state.running.then(() => ({ queued: true }));
+        }
+        const entry = { pending: null, running: null };
+        rebuilds.set(id, entry);
+        entry.running = (async () => {
+            let result = await setParams(id, edits);
+            while (entry.pending) {
+                const next = entry.pending;
+                entry.pending = null;
+                result = await setParams(id, next);
+            }
+            return result;
+        })().finally(() => rebuilds.delete(id));
+        return entry.running;
+    });
     ipcMain.handle("app:info", () => ({
         efforts: EFFORTS,
         effort: loadSettings().effort,
@@ -485,7 +604,8 @@ function registerIpc() {
         return { ...meta, parts: result.parts.length, skipped };
     });
     ipcMain.handle("projects:open", (_e, id) => {
-        const { meta, thread, timeline } = store.load(id);
+        // Open on the chat Panda is working in, else the one used last.
+        const { meta, thread, timeline } = store.load(id, runs.get(id)?.threadId);
         // Designs made before version history start with their current state.
         if (!store.versions(id).length && !runs.has(id)) store.snapshot(id, "Current design", { kind: "initial" });
         watchProject(id);
@@ -498,6 +618,7 @@ function registerIpc() {
             running: runs.get(id)?.threadId || false,
             runStarted: runs.get(id)?.started || null,
             model: modelInfo(meta.dir),
+            progress: progress.get(id),
         };
     });
 
@@ -587,7 +708,7 @@ function registerIpc() {
     const exported = new Set();
     ipcMain.handle("files:exportDir", async (_e, id, kind) => {
         if (!modelInfo(store.dir(id)).parts.some((p) => !p.reference)) return { error: "Build the model first: there are no parts to export." };
-        const label = kind === "drawings" ? "drawings" : `${kind === "glb" ? "glTF" : String(kind).toUpperCase()} files`;
+        const label = kind === "drawings" ? "drawings" : kind === "bom" ? "bill of materials" : `${kind === "glb" ? "glTF" : String(kind).toUpperCase()} files`;
         const { canceled, filePaths } = await dialog.showOpenDialog(win, {
             title: `Export ${label}`,
             buttonLabel: "Export here",
@@ -619,6 +740,10 @@ function registerIpc() {
                 const folder = path.join(dir, "out", "drawings");
                 copy(path.join(folder, "drawings.pdf"), `${base}-drawings.pdf`);
                 for (const p of parts) copy(path.join(folder, `${p.name}.dxf`), `${base}-${p.name}.dxf`);
+            } else if (kind === "bom") {
+                const out = path.join(target, `${base}-bom.csv`);
+                fs.writeFileSync(out, bomCsv(bomOf(dir)));
+                written.push(out);
             } else if (kind === "step" || kind === "stl") {
                 const ext = kind === "step" ? "step" : "stl";
                 for (const p of parts) copy(path.join(dir, kind === "step" ? `out/step/${p.name}.step` : `out/print/${p.name}.stl`), `${base}-${p.name}.${ext}`);
@@ -826,6 +951,7 @@ app.whenReady().then(() => {
     }
     nativeTheme.themeSource = loadSettings().theme;
     store = new Store(process.env.PANDA_PROJECTS || path.join(app.getPath("documents"), "Panda Build"));
+    progress = new Progress(store, send);
     sandbox = new Sandbox({ runtimeDir: path.join(ROOT, "runtime") });
     applyApiBase();
     loadContextWindows();

@@ -11,10 +11,11 @@
     import FilesPanel from "./FilesPanel.svelte";
     import Tabs from "./Tabs.svelte";
     import Segmented from "./Segmented.svelte";
+    import StageBar from "./StageBar.svelte";
     import { ghostColor } from "./theme-color.js";
     import { ui } from "./ui.svelte.js";
 
-    let { askPanda, projectId, canvas, theme, edges, tab = $bindable(), modelVersion, filesVersion, running, preview, compare = $bindable("version"), onrestore } = $props();
+    let { askPanda, projectId, canvas, theme, edges, tab = $bindable(), modelVersion, filesVersion, running, preview, compare = $bindable("version"), onrestore, progress = null, live = false } = $props();
     let width = $state(900);
     let previews = $state.raw(new Map());
     let simulationOpened = $state(false);
@@ -25,9 +26,26 @@
         }
     });
     let activity = $state({});
-    onMount(() => window.panda.on.simulation((event) => {
-        if (event.projectId === projectId && tab !== "simulation") activity.simulation = true;
-    }));
+    // The panel stays where the user put it; a tab Panda is using shows a dot instead.
+    onMount(() => {
+        const offs = [
+            window.panda.on.simulation((event) => {
+                if (event.projectId === projectId && tab !== "simulation") activity.simulation = true;
+            }),
+            window.panda.on.terminal((event) => {
+                if (event.projectId === projectId && tab !== "terminal") activity.terminal = true;
+            }),
+            window.panda.on.browser(() => {
+                if (running && tab !== "browser") activity.browser = true;
+            }),
+        ];
+        return () => offs.forEach((off) => off());
+    });
+    let lastFiles = untrack(() => filesVersion);
+    $effect(() => {
+        if (filesVersion !== lastFiles && running && tab !== "files") activity.files = true;
+        lastFiles = filesVersion;
+    });
 
     // Selecting on the model needs the model in view; leaving it stops selecting.
     $effect(() => {
@@ -50,10 +68,11 @@
     const tabs = $derived([
         { id: "model", label: "Model", icon: Box, badge: activity.model && tab !== "model" },
         ...(!preview ? [{ id: "simulation", label: "Simulation", icon: Activity, badge: activity.simulation && tab !== "simulation" }] : []),
-        { id: "browser", label: "Browser", icon: Globe },
-        { id: "terminal", label: "Terminal", icon: SquareTerminal },
-        { id: "files", label: "Files", icon: Folder },
+        { id: "browser", label: "Browser", icon: Globe, badge: activity.browser && tab !== "browser" },
+        { id: "terminal", label: "Terminal", icon: SquareTerminal, badge: activity.terminal && tab !== "terminal" },
+        { id: "files", label: "Files", icon: Folder, badge: activity.files && tab !== "files" },
     ]);
+    const showStages = $derived(live && !preview && !!progress?.stage);
     const clock = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
     const versionRoot = $derived(preview ? `.panda/versions/${preview.id}/files/` : "");
     // The preview bar opens and closes by its height, so the model below eases down and back up
@@ -61,7 +80,7 @@
     function reveal(node) {
         if (prefersReducedMotion.current) return { duration: 0 };
         const base = slide(node, { duration: 300, easing: cubicOut });
-        return { ...base, css: (t, u) => `${base.css(t, u)}opacity:${Math.min(1, t * 1.6)};` };
+        return { ...base, css: (t, u) => `${base.css(t, u)};opacity:${Math.min(1, t * 1.6)};` };
     }
     // A/B: the saved version, the current design, or both with the current one as a ghost.
     const modelRoot = $derived(preview && compare !== "current" ? versionRoot : "");
@@ -87,8 +106,8 @@
 
 <section class="panel">
     <div class="bar" bind:clientWidth={width}>
-        <Tabs compact={width < tabs.length * 122 + (running ? 150 : 0)} options={tabs} bind:value={tab} />
-        {#if running}<span class="follow">Following the agent</span>{/if}
+        <Tabs compact={width < tabs.length * 122 + (showStages ? 250 : 0)} options={tabs} bind:value={tab} />
+        {#if showStages}<StageBar {progress} {projectId} {modelVersion} compact={width < tabs.length * 56 + 620} />{/if}
     </div>
     {#if preview}
         <div class="preview" transition:reveal>
@@ -101,7 +120,7 @@
     {/if}
     <div class="body">
         <div class="pane" class:shown={tab === "model"}>
-            <ModelView bind:previews {edges} {projectId} {canvas} {theme} version={modelVersion} active={tab === "model"} root={modelRoot} {ghostRoot} previewing={!!preview} />
+            <ModelView bind:previews {edges} {projectId} {canvas} {theme} {progress} {live} {askPanda} {filesVersion} locked={!!running} version={modelVersion} active={tab === "model"} root={modelRoot} {ghostRoot} previewing={!!preview} />
         </div>
         {#if simulationOpened && !preview}
             <div class="pane" class:shown={tab === "simulation"}>
@@ -131,12 +150,6 @@
         gap: 12px;
         padding: 0 12px;
         border-bottom: 1px solid var(--line);
-    }
-    .follow {
-        margin-left: auto;
-        font-size: 12px;
-        color: var(--muted);
-        animation: fade 0.3s;
     }
     .preview {
         display: flex;
