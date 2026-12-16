@@ -1,6 +1,6 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Check, Box, History, ScanEye, SlidersHorizontal, Move3d, Ruler, Scissors, FlipVertical2, Grab, ChevronRight } from "@lucide/svelte";
+    import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Check, Box, History, ScanEye, SlidersHorizontal, Move3d, Ruler, Scissors, FlipVertical2, Grab, ChevronRight, GitCompareArrows } from "@lucide/svelte";
     import { faceLinks, facePlane, planeKey, usableLinks, dragTarget as resolveDrag } from "./push-pull.js";
     import { measureBetween, mm } from "./measure.js";
     import ParamsPanel from "./ParamsPanel.svelte";
@@ -75,8 +75,30 @@
     const canPick = $derived(!source && !previewing);
     const myPicks = $derived(ui.picks.projectId === projectId ? ui.picks.items : []);
     $effect(() => {
-        const show = layout === "assembled" && canPick ? [...myPicks, ...(hoverFeature ? [hoverFeature] : [])] : [];
+        const changed = showChanges && changeInfo ? changeInfo.parts.filter((c) => c.highlight).map((c) => ({ part: c.part, description: "change:" + c.part, highlight: c.highlight, color: CHANGE_COLOR })) : [];
+        const show = layout === "assembled" && canPick ? [...changed, ...myPicks, ...(hoverFeature ? [hoverFeature] : [])] : [];
         viewer?.setHighlights(show);
+    });
+
+    // What the latest build changed (runtime/lib/pick.py reads out/changes.json):
+    // the Changes tool lights up those faces and lists them by feature, so the
+    // user can see a turn touched only what they asked for.
+    const CHANGE_COLOR = "#f59e0b";
+    let showChanges = $state(false);
+    let changeInfo = $state(null);
+    const changedParts = $derived(changeInfo?.parts?.filter((c) => c.status !== "unchanged") || []);
+    $effect(() => {
+        version;
+        const id = projectId;
+        changeInfo = null;
+        if (!id || !canPick) return;
+        window.panda
+            .pick(id, { changes: true })
+            .then((r) => id === projectId && r && !r.error && (changeInfo = r))
+            .catch(() => {});
+    });
+    $effect(() => {
+        if (!changedParts.length) showChanges = false;
     });
 
     // Each part's features (parts built as a panda.chain): unfold a part to list
@@ -712,6 +734,11 @@
                         {#if canPush}
                             <button class="tool" class:on={pushing} onclick={() => (pushing = !pushing)} aria-pressed={pushing} title="Push/pull faces to change dimensions (D)"><Grab size={15} /></button>
                         {/if}
+                        {#if changedParts.length && canPick}
+                            <button class="tool" class:on={showChanges} onclick={() => (showChanges = !showChanges)} aria-pressed={showChanges} title={`What the last build changed ${changeInfo.label}`}>
+                                <GitCompareArrows size={15} /><span class="tool-count">{changedParts.length}</span>
+                            </button>
+                        {/if}
                         <button class="tool" class:on={!!section} onclick={openSection} aria-pressed={!!section} title={section ? "Remove section" : "Section view"}><Scissors size={15} /></button>
                         {#if canMove || canParams}<span class="divider" aria-hidden="true"></span>{/if}
                         {#if canMove}
@@ -737,6 +764,25 @@
                     <span class="section-at">{mm(section.at)} mm</span>
                     <button class="tool" onclick={() => (section = { ...section, flip: !section.flip })} aria-pressed={section.flip} title="Keep the other side" aria-label="Flip section"><FlipVertical2 size={14} /></button>
                     <button class="tool" onclick={() => (section = null)} title="Remove section" aria-label="Remove section"><X size={14} /></button>
+                </div>
+            {/if}
+
+            {#if showChanges && changedParts.length && !measuring && !pushing && !selecting}
+                <div class="measure-wrap" transition:slide={{ duration: ms(200), easing: cubicOut }}>
+                    <div class="changes-card" role="status" aria-live="polite">
+                        <div class="changes-head">
+                            <GitCompareArrows size={14} />
+                            <span><b>Changed</b> <span class="muted">{changeInfo.label}</span></span>
+                            <button class="done" onclick={() => (showChanges = false)} title="Hide changes">Done</button>
+                        </div>
+                        {#each changeInfo.parts as c (c.part)}
+                            <div class="change-row" class:same={c.status === "unchanged"}>
+                                <span class="change-dot" style:background={c.status === "unchanged" ? "var(--line-2)" : CHANGE_COLOR}></span>
+                                <b>{partLabel(parts.find((p) => p.name === c.part) || { name: c.part, info: {} })}</b>
+                                <span class="muted">{c.summary.replace(/_/g, " ")}</span>
+                            </div>
+                        {/each}
+                    </div>
                 </div>
             {/if}
 
@@ -1412,6 +1458,59 @@
     }
     .prow {
         position: relative;
+    }
+    .tool-count {
+        position: absolute;
+        top: 1px;
+        right: 1px;
+        min-width: 13px;
+        height: 13px;
+        padding: 0 3px;
+        border-radius: 999px;
+        font: 600 9px/13px var(--mono);
+        text-align: center;
+        color: #fff;
+        background: #f59e0b;
+    }
+    .changes-card {
+        animation: fade 160ms var(--ease);
+        pointer-events: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        max-width: 680px;
+        padding: 6px 6px 10px 14px;
+        border-radius: 14px;
+        background: var(--raised);
+        backdrop-filter: blur(14px);
+        border: 1px solid var(--line);
+        box-shadow: var(--shadow);
+        font-size: 12.5px;
+    }
+    .changes-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 28px;
+    }
+    .changes-head > span {
+        flex: 1;
+    }
+    .change-row {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        padding-right: 8px;
+    }
+    .change-row.same {
+        opacity: 0.6;
+    }
+    .change-dot {
+        flex: none;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        translate: 0 -1px;
     }
     /* Parts with features get a chevron in its own column; every row keeps room
        for it so the eyes line up. */

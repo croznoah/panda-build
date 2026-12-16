@@ -79,6 +79,7 @@ _sources = {}  # TShape of a part() result -> its part file name
 _part_shapes = {}  # part file name -> the shape part() returned
 _traces = {}  # part file name -> its features and which feature made each face (provenance.chain)
 _run_state = {}  # exported name -> faces, features, volume and size, for the change report
+_run_where = []  # the folder of the first export: the change report is written there
 _failed = False
 _built = []  # what part() did this run, for the app: cached or rebuilt, and the params each part uses
 _assembly = {"joints": [], "hardware": []}
@@ -120,6 +121,12 @@ def _report_changes():
 
     if _failed or not _run_state:
         return
+    # A script may have changed folder since its exports: report where they went,
+    # and not at all if that folder is gone (a temporary project).
+    if _run_where and os.getcwd() != _run_where[0]:
+        if not os.path.isdir(_run_where[0]):
+            return
+        os.chdir(_run_where[0])
     try:
         _write_design_map()
     except Exception as error:
@@ -145,17 +152,20 @@ def _report_changes():
             checks_changed = provenance.diff_checks(old["checks"], checks)
             lines = provenance.format_changes(report) + provenance.format_checks(checks_changed)
             out.update(since_last_run=report, checks_since_last_run=checks_changed)
-            if base is not None and base != old:
-                # Later runs in a turn: the whole change since the user's request too.
+            if base is not None:
+                # The whole change since the user's request (the app shows it); printed
+                # from the second run of a turn, when it differs from the line above.
                 total = provenance.diff_runs(base["parts"], _run_state)
                 total_checks = provenance.diff_checks(base["checks"], checks)
-                label = "[since your request]"
-                lines += provenance.format_changes(total, label, quiet=True) + provenance.format_checks(total_checks, label)
-                if not any(e["status"] == "changed" or e["status"] in ("added", "removed") for e in total.values()):
-                    lines.append(f"{label} no geometry change")
+                if base != old:
+                    label = "[since your request]"
+                    lines += provenance.format_changes(total, label, quiet=True) + provenance.format_checks(total_checks, label)
+                    if not any(e["status"] == "changed" or e["status"] in ("added", "removed") for e in total.values()):
+                        lines.append(f"{label} no geometry change")
                 out.update(since_request=total, checks_since_request=total_checks)
             if lines:
                 print("\n".join(lines))
+            os.makedirs(OUT, exist_ok=True)
             with open(os.path.join(OUT, "changes.json"), "w") as f:
                 json.dump(out, f, indent=1)
         os.makedirs(CACHE, exist_ok=True)
@@ -247,6 +257,7 @@ def _write_design_map():
                 lines.append(f"- {path}: " + ", ".join(f"{n} {r}" for r, n in rules.items()))
     except Exception:
         pass
+    os.makedirs(OUT, exist_ok=True)
     with open(os.path.join(OUT, "design_map.md"), "w") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -948,6 +959,7 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
             import provenance
 
             built = any(b["name"] == source and not b["cached"] for b in _built) if source else False
+            _run_where[:] = _run_where or [os.getcwd()]
             _run_state[name] = provenance.part_state(shape, _face_owners(shape, source) if source else None, info, built)
         except Exception as error:
             print(f"[changes] {name}: not tracked ({type(error).__name__}: {error})")

@@ -211,6 +211,48 @@ def feature_note(part, faces):
     return f" — where feature {a} meets feature {b}{tag}{copy}", owners
 
 
+def changes():
+    """What the latest build changed, for the model view's Changes tool: each part
+    with a one-line summary and its new or moved faces highlighted."""
+    import provenance
+
+    try:
+        with open(os.path.join("out", "changes.json")) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {"label": "", "parts": []}
+    if data.get("since_request") is not None:
+        report, label = data["since_request"], "since your request"
+    else:
+        report, label = data.get("since_last_run") or {}, "since the previous build"
+    parts = []
+    for name, entry in report.items():
+        status = entry.get("status", "unchanged")
+        changed = status in ("changed", "added")
+        summary = "unchanged" if status.startswith("rebuilt") else status
+        if status == "changed":
+            line = provenance.format_changes({name: entry})[0]
+            summary = line.split(f"{name}: ", 1)[1]
+        item = {"part": name, "status": "changed" if changed else "unchanged", "summary": summary}
+        if changed:
+            try:
+                shape = _shape(name)
+                wanted = set(entry.get("faces") or [])
+                faces = shape.faces() if status == "added" else [f for f in shape.faces() if provenance.nearest(provenance.fingerprint(f), wanted)]
+                size = shape.bounding_box().size.length
+                flat = []
+                for face in faces:
+                    verts, tris = face.tessellate(max(0.02, size / 600), 0.2)
+                    flat += [[verts[i].X, verts[i].Y, verts[i].Z] for tri in tris for i in tri]
+                if flat:
+                    item["highlight"] = {"triangles": flat}
+            except Exception:
+                pass
+        parts.append(item)
+    parts.sort(key=lambda p: (p["status"] != "changed", p["part"]))
+    return {"label": label, "parts": parts}
+
+
 def feature_faces(part, name):
     """Every face one feature made on an exported part, highlighted, for the parts
     list: hover a feature to see it, click to point Panda at it."""
@@ -304,6 +346,8 @@ def main():
                     except Exception:
                         pass
                 out = {"ok": True}
+            elif req.get("changes"):
+                out = changes()
             elif req.get("feature"):
                 out = feature_faces(req["part"], str(req["feature"]))
             else:

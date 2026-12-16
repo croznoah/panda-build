@@ -3,6 +3,8 @@
 Each feature must build a valid single solid with the expected size, and the
 mating pairs must actually fit (a rod inside its cutter, meshing gears)."""
 import math
+import os
+import tempfile
 from pathlib import Path
 import sys
 import time
@@ -11,6 +13,9 @@ import unittest
 from build123d import Box, Pos, Rot
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime/lib"))
+# panda caches checks under ./.cache; keep them out of the repository.
+_cache = tempfile.TemporaryDirectory()
+os.environ["PANDA_CACHE"] = _cache.name
 import features as f  # noqa: E402
 import panda  # noqa: E402
 

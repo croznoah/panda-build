@@ -1,4 +1,4 @@
-"""Neutral-format export and import round trips (python -m unittest scripts/test_convert.py)."""
+"""Neutral-format export and import round trips. Run with runtime/py/bin/python scripts/test_convert.py."""
 
 import os
 import tempfile
@@ -6,9 +6,12 @@ import unittest
 import zipfile
 from pathlib import Path
 
+import sys
+
 from build123d import Axis, Box, BuildPart, Cylinder, Hole, Locations, Pos, export_brep, export_step, fillet
 
-import convert
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime/lib"))
+import convert  # noqa: E402
 
 
 class ConvertTests(unittest.TestCase):

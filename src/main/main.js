@@ -407,6 +407,9 @@ const paramVersionTimers = new Map();
 async function rebuildModel(id) {
     const dir = store.dir(id);
     const started = Date.now();
+    // The user's own edit: the change report compares with the build before it,
+    // not with the start of Panda's last turn (src/main/agent.js saves that).
+    fs.rmSync(path.join(dir, ".panda", "turn_base.json"), { force: true });
     const r = await sandbox.run(dir, "python -W ignore model.py", { timeoutMs: 600000, onOutput: (data) => send("terminal:data", { projectId: id, data }) });
     return { ...parseBuild(r.output, r.code), seconds: (Date.now() - started) / 1000 };
 }

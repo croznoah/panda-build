@@ -161,11 +161,14 @@ def tag(piece, name):
             shape -= panda.tag(Pos(x, y, 0) * Cylinder(r, 50), f"hole_{i + 1}")
     The faces the piece leaves on the part carry the tag: a click names it
     ("feature holes, hole_3") and faces_of(shape, "holes", tag="hole_3") selects them.
-    Returns the piece unchanged."""
+    A tag belongs to a surface: when two pieces leave faces on the same plane or
+    cylinder (a left and right rib side by side), those faces get no tag rather
+    than the wrong one. Returns the piece unchanged."""
     shape = getattr(piece, "part", piece)
     if _owners is not None:
         for f in shape.faces():
-            _pending_tags[fingerprint(f)] = str(name)
+            fp = fingerprint(f)
+            _pending_tags[fp] = str(name) if _pending_tags.get(fp, str(name)) == str(name) else None
     return piece
 
 
@@ -479,7 +482,7 @@ def _claim(name, before, shape, owners, tags, copies):
         if fp not in owners:
             owners[fp] = name
             new.append(face)
-        if fp in _pending_tags and owners.get(fp) == name:
+        if _pending_tags.get(fp) and owners.get(fp) == name:
             tags[fp] = _pending_tags[fp]
     if before is None or not new:
         return
@@ -727,6 +730,8 @@ def diff_runs(old, new):
                 "moved": moved, "added": added - moved, "removed": removed - moved,
                 "new_feature": not fa, "gone": not fb,
             }
+        # The faces that are new or moved, for the app to light up (pick.py changes()).
+        entry["faces"] = sorted(set(b["faces"]) - set(a["faces"]))[:4000]
         if abs(dv) > 1e-3:
             entry["volume_cm3"] = round(dv, 3)
         if any(abs(v) > 1e-3 for v in size):

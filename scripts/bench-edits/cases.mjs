@@ -42,6 +42,28 @@ s = import_step("out/step/${part}.step")
 xs = sorted({round(f.center().X, 2) for f in s.faces() if f.geom_type == GeomType.PLANE and abs(f.normal_at().X) > 0.99 and ${lo} < f.center().X < ${hi}})
 print(json.dumps(xs))`);
 
+// Cylindrical faces of an exported part: radius and the point on the axis level
+// with the face's centre (a hole split into halves gives the same point twice).
+const cylinders = (dir, part) => py(dir, `
+import json
+from build123d import import_step, GeomType
+s = import_step("out/step/${part}.step")
+out = []
+for f in s.faces():
+    if f.geom_type == GeomType.CYLINDER:
+        cyl = f.geom_adaptor().Cylinder()
+        ax = cyl.Axis()
+        p, d = ax.Location(), ax.Direction()
+        c = f.center()
+        t = (c.X - p.X()) * d.X() + (c.Y - p.Y()) * d.Y() + (c.Z - p.Z()) * d.Z()
+        out.append({"r": round(cyl.Radius(), 2), "x": round(p.X() + t * d.X(), 1), "y": round(p.Y() + t * d.Y(), 1), "z": round(p.Z() + t * d.Z(), 1)})
+print(json.dumps(out))`);
+
+// Tags on an exported part's faces (panda.tag), from its feature map.
+const tags = (dir, part) => Object.values(JSON.parse(fs.readFileSync(path.join(dir, `out/features/${part}.json`), "utf8")).tags || {});
+const featuresChanged = (dir, part) => Object.keys(changes(dir)[part]?.features || {}).sort();
+const near = (a, b, tol = 0.15) => Math.abs(a - b) <= tol;
+
 // Checks that passed before the request and fail now.
 const broken = (dir) => (JSON.parse(fs.readFileSync(path.join(dir, "out/changes.json"), "utf8")).checks_since_request || [])
     .filter((c) => c.passed_before === true && c.passed === false)
@@ -117,6 +139,111 @@ export const CASES = [
             }
             const bad = broken(dir);
             if (bad.length) return `checks now failing: ${bad.join(", ")}`;
+            return true;
+        },
+    },
+    // ---- Gearbox: a 15-feature housing and a 6-feature cover sharing a bolt pattern.
+    {
+        name: "gb-centre-distance",
+        fixture: "gearbox",
+        prompt: "Increase the shaft centre distance to 70 mm.",
+        check({ dir, changedParts }) {
+            if (changedParts.join() !== "housing") return `parts changed: ${changedParts.join(", ") || "none"}`;
+            const bores = [...new Set(cylinders(dir, "housing").filter((c) => near(c.r, 17.5)).map((c) => c.x))].sort((a, b) => a - b);
+            if (bores.join() !== "-35,35") return `bores at x = ${bores.join(", ")}`;
+            const bad = broken(dir);
+            return bad.length ? `checks now failing: ${bad.join(", ")}` : true;
+        },
+    },
+    {
+        name: "gb-short-side-bolts",
+        fixture: "gearbox",
+        // The pattern is shared: both parts must change together and stay aligned.
+        prompt: "Add a cover bolt in the middle of each short side of the flange.",
+        check({ dir, changedParts }) {
+            if (changedParts.sort().join() !== "cover,housing") return `parts changed: ${changedParts.join(", ") || "none"}`;
+            const xy = (part, r) => [...new Set(cylinders(dir, part).filter((c) => near(c.r, r, 0.02)).map((c) => `${Math.round(c.x)},${Math.round(c.y)}`))].sort();
+            const tapped = xy("housing", 1.65), clear = xy("cover", 2.25);
+            if (tapped.length !== 10) return `${tapped.length} tapped holes in the housing, not 10`;
+            if (tapped.join(" ") !== clear.join(" ")) return `cover holes ${clear.join(" ")} do not match housing ${tapped.join(" ")}`;
+            if (!tapped.includes("75,0") || !tapped.includes("-75,0")) return `no holes at the short-side middles: ${tapped.join(" ")}`;
+            const bad = broken(dir);
+            return bad.length ? `checks now failing: ${bad.join(", ")}` : true;
+        },
+    },
+    {
+        name: "gb-boss-fillet",
+        fixture: "gearbox",
+        prompt: "Make this fillet 3 mm.",
+        // On the fillet where the input shaft's boss meets the front wall.
+        picks: [{ part: "housing", point: [-53.586, -45.586, 45], tol: 0.05 }],
+        check({ dir, changedParts }) {
+            if (changedParts.join() !== "housing") return `parts changed: ${changedParts.join(", ") || "none"}`;
+            const feats = featuresChanged(dir, "housing");
+            if (feats.join() !== "boss_fillets") return `features changed: ${feats.join(", ") || "none"}`;
+            if (!radii(dir, "housing").includes(3)) return "no 3 mm round on the housing";
+            return true;
+        },
+    },
+    {
+        name: "gb-one-foot-hole",
+        fixture: "gearbox",
+        // A tagged hole inside a pattern: only this one may change.
+        prompt: "Make just this hole 11 mm. Leave the other foot holes as they are.",
+        picks: [{ part: "housing", point: [35.5, -55, 4], tol: 0.05 }],
+        check({ dir, changedParts }) {
+            if (changedParts.join() !== "housing") return `parts changed: ${changedParts.join(", ") || "none"}`;
+            const feet = cylinders(dir, "housing").filter((c) => c.z < 8 && Math.abs(c.y) > 50);
+            const big = feet.filter((c) => near(c.r, 5.5, 0.02)), small = feet.filter((c) => near(c.r, 4.5, 0.02));
+            if (big.length !== 1 || !near(big[0].x, 40, 1) || !near(big[0].y, -55, 1)) return `11 mm holes: ${JSON.stringify(big)}`;
+            if (small.length !== 3) return `${small.length} foot holes left at 9 mm, not 3`;
+            const feats = featuresChanged(dir, "housing");
+            if (feats.join() !== "foot_holes") return `features changed: ${feats.join(", ") || "none"}`;
+            return true;
+        },
+    },
+    {
+        name: "gb-thicker-walls",
+        fixture: "gearbox",
+        // Spans parts through an interface: the cover lip has to follow the cavity.
+        prompt: "Make the walls 5 mm thick.",
+        check({ dir, changedParts }) {
+            if (changedParts.sort().join() !== "cover,housing") return `parts changed: ${changedParts.join(", ") || "none"}`;
+            const lip = xWalls(dir, "cover", 60, 70);
+            if (lip.join() !== "64.7") return `cover lip side at x = ${lip.join(", ")}, not 64.7`;
+            const bad = broken(dir);
+            return bad.length ? `checks now failing: ${bad.join(", ")}` : true;
+        },
+    },
+    {
+        name: "gb-drain-to-back",
+        fixture: "gearbox",
+        prompt: "Move the drain plug to the back wall.",
+        check({ dir, changedParts }) {
+            if (changedParts.join() !== "housing") return `parts changed: ${changedParts.join(", ") || "none"}`;
+            const drain = cylinders(dir, "housing").filter((c) => near(c.r, 5, 0.02) || near(c.r, 8, 0.02));
+            if (!drain.length || drain.some((c) => c.y < 0)) return `drain faces at y = ${drain.map((c) => c.y).join(", ")}`;
+            const feats = featuresChanged(dir, "housing");
+            if (!only(feats, ["drain_boss", "drain_hole"])) return `features changed: ${feats.join(", ")}`;
+            const bad = broken(dir);
+            return bad.length ? `checks now failing: ${bad.join(", ")}` : true;
+        },
+    },
+    {
+        name: "gb-four-ribs",
+        fixture: "gearbox",
+        prompt: "Put four ribs on each end wall instead of three.",
+        check({ dir, changedParts }) {
+            if (changedParts.join() !== "housing") return `parts changed: ${changedParts.join(", ") || "none"}`;
+            // Each rib shows two side faces facing ±Y beyond the end walls.
+            const sides = py(dir, `
+import json
+from build123d import import_step, GeomType
+s = import_step("out/step/housing.step")
+print(json.dumps(sum(1 for f in s.faces() if f.geom_type == GeomType.PLANE and abs(f.normal_at().Y) > 0.99 and abs(f.center().X) > 71 and 10 < f.center().Z < 70)))`);
+            if (sides !== 16) return `${sides / 2} ribs, not 8`;
+            const feats = featuresChanged(dir, "housing");
+            if (feats.join() !== "end_ribs") return `features changed: ${feats.join(", ") || "none"}`;
             return true;
         },
     },

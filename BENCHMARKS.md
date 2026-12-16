@@ -35,6 +35,40 @@ Each trial used the same notes for that part and a fresh offline CAD sandbox. Th
 
 This single-script task omits research, tool-driven iteration and review. Neon medium succeeded on the full mount with tools. The results do not establish model equivalence.
 
+## Small edits to existing designs · December 16, 2026
+
+Real agent turns on saved designs built from named features (`node scripts/bench-edits.mjs`). Each case asks for one change, sometimes with a click on the model, and checks the geometry afterwards: the right size or position, only the expected parts and features changed (from the face-level change report), and no check that passed before now fails. Sol medium.
+
+| Case | Design | Result | Cost | Time |
+| --- | --- | --- | ---: | ---: |
+| Lid lip 1 mm deeper | Hinged box | pass | $0.112 | 50 s |
+| Seam fillet to 2.5 mm (clicked) | Bracket | pass | $0.058 | 19 s |
+| Tiny lid top fillet to 1 mm (clicked; lid had no features) | Hinged box | pass | $0.272 | 105 s |
+| Slot 5 mm closer to the boss (no parameter for it) | Bracket | pass | $0.083 | 58 s |
+| Box 10 mm wider, lid follows | Hinged box | pass | $0.087 | 38 s |
+| Shaft centre distance to 70 mm | Gearbox | pass ×2 | $0.192, $0.111 | 86 s, 54 s |
+| Bolt in the middle of each short flange side (shared pattern) | Gearbox | pass ×2 | $0.233, $0.248 | 120 s, 135 s |
+| Boss fillet to 3 mm (clicked) | Gearbox | pass ×2 | $0.065, $0.064 | 32 s, 28 s |
+| Only this foot hole to 11 mm (clicked, one of four) | Gearbox | pass ×2 | $0.117, $0.091 | 40 s, 36 s |
+| Walls 5 mm thick, cover lip follows | Gearbox | pass ×2 | $0.084, $0.067 | 38 s, 44 s |
+| Drain plug to the back wall | Gearbox | pass ×2 | $0.107, $0.101 | 36 s, 48 s |
+| Four ribs per end wall instead of three | Gearbox | pass ×2 | $0.060, $0.057 | 40 s, 27 s |
+
+The gearbox is a 15-feature housing and a 6-feature cover sharing a bolt pattern. Its 14 runs averaged $0.114. Splitting the 100-line lid into features first cut the top-fillet case from $0.53 to $0.27. In the centre-distance case Panda noticed the boss fillet no longer fit and explained why; in the bolt case it changed the shared pattern so both parts moved together and noticed the new holes land on a rib.
+
+## New designs with and without features · December 16, 2026
+
+The same prompts from an empty project, on the commit before feature-level parts (86f512f) and after (`node scripts/bench-new.mjs`). One run each.
+
+| Prompt | Version | Checks | Features | Lint | Cost | Time |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| Broom handle holder | before | 9/9 | none (287-line model.py) | — | $0.807 | 221 s |
+| Broom handle holder | after | 9/9 | 6 | 0 | $0.912 | 382 s |
+| PCB enclosure | before | 17/17 | none | 30 | $0.605 | 335 s |
+| PCB enclosure | after | 16/16 | 15 (box 8, lid 4, board 3) | 0 | $0.819 | 415 s |
+
+First builds cost about 20% more and take 1–2 minutes longer. Most of the broom holder's extra time went to `python -m sweep`, which found five parameter ranges that broke the design; Panda fixed them. The before version ships with five broken ranges of its own (swept afterwards with the old runtime). The rest is the longer structure skill and splitting parts into features, which later edits recover.
+
 ## Repeating tests
 
 Run the offline tests with `node --test scripts/*.test.mjs`. The following commands spend OpenRouter credits. The first sends the selected design notes plus any retry context. The second runs the built desktop app with a fresh profile and project under test-output. Its $1.50 budget is checked between steps and can be exceeded by an in-flight request.
@@ -43,4 +77,12 @@ Run the offline tests with `node --test scripts/*.test.mjs`. The following comma
 node --env-file=.env scripts/bench-cad.mjs "/path/to/project" low medium
 npm run build
 node scripts/e2e.mjs bench "I want you to build a gopro mount lego technic piece" 12
+```
+
+The edit and new-design benchmarks read the key from `.env`. `--dry` builds the fixtures and prints each case's message without calling the model. `scripts/import-bench.mjs` copies a finished case into the app's projects folder so it opens like any design.
+
+```sh
+node scripts/bench-edits.mjs [case ...]
+node scripts/bench-new.mjs [broom-holder|pcb-enclosure]
+node scripts/import-bench.mjs "Title" test-output/<run>/<case>
 ```

@@ -454,6 +454,59 @@ class State(unittest.TestCase):
             self.assertIn("no feature 'nope'", out)
 
 
+class ChangesView(unittest.TestCase):
+    """pick.changes(): what the model view's Changes tool shows."""
+
+    def test_changes_reply(self):
+        import shutil
+        from contextlib import chdir
+
+        with TemporaryDirectory() as d:
+            write(d, PROJECT)
+            run(d)
+            Path(d, ".panda").mkdir()
+            shutil.copyfile(Path(d, ".cache/last_run.json"), Path(d, ".panda/turn_base.json"))
+            p = Path(d, "params.py")
+            p.write_text(p.read_text().replace("SEAM_R = 1.5", "SEAM_R = 2.5"))
+            run(d)
+            with chdir(d):
+                import importlib
+                import pick
+                importlib.reload(pick)
+                reply = pick.changes()
+            self.assertEqual(reply["label"], "since your request")
+            by = {c["part"]: c for c in reply["parts"]}
+            self.assertEqual(by["bracket"]["status"], "changed")
+            self.assertIn("seam: 1 face moved", by["bracket"]["summary"])
+            self.assertGreater(len(by["bracket"]["highlight"]["triangles"]), 6)
+            # The panel's own rebuild drops the request baseline (src/main/main.js).
+            Path(d, ".panda/turn_base.json").unlink()
+            p.write_text(p.read_text().replace("SEAM_R = 2.5", "SEAM_R = 2.0"))
+            run(d)
+            with chdir(d):
+                reply = pick.changes()
+            self.assertEqual(reply["label"], "since the previous build")
+
+    def test_shared_surface_gets_no_tag(self):
+        import provenance
+        from build123d import Align, Box, Pos
+
+        provenance._owners, provenance._pending_tags = {}, {}
+        try:
+            # Two ribs whose side faces lie on the same planes, one rib alone.
+            a = provenance.tag(Pos(-20, 0, 0) * Box(4, 4, 4), "left")
+            provenance.tag(Pos(20, 0, 0) * Box(4, 4, 4), "right")
+            provenance.tag(Pos(0, 30, 0) * Box(4, 4, 4, align=(Align.CENTER, Align.CENTER, Align.CENTER)), "alone")
+            tags = provenance._pending_tags
+            x_end = provenance.fingerprint(max(a.faces(), key=lambda f: f.center().X))
+            y_side = provenance.fingerprint(max(a.faces(), key=lambda f: f.center().Y))
+            self.assertEqual(tags[x_end], "left")  # its own plane
+            self.assertIsNone(tags[y_side])  # shared with the right rib
+            self.assertEqual(sum(v == "alone" for v in tags.values()), 4)  # its sides; its top and bottom share planes with the ribs
+        finally:
+            provenance._owners, provenance._pending_tags = None, {}
+
+
 class Nearest(unittest.TestCase):
     def test_ambiguous_click_is_unnamed(self):
         import provenance as p
