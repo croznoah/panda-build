@@ -251,7 +251,7 @@
             />
         </div>
         {#if running}
-            <span class="status live"><WorkingDots size={10} /><span class="action">{action}</span>
+            <span class="status live"><WorkingDots size={10} />{#if liveHere && action !== "Working"}<span class="step">Working</span>{/if}<span class="action">{action}</span>
                 {#if elapsed != null}<span class="metrics">{formatDuration(elapsed)}{#if usage} · ${usage.cost.toFixed(2)}{/if}</span>{/if}</span>
         {/if}
         <div class="actions">
@@ -445,6 +445,11 @@
         color: var(--text);
         font-weight: 540;
         animation: pop 0.3s var(--spring);
+    }
+    .step {
+        padding-right: 9px;
+        border-right: 1px solid var(--line-2);
+        font-weight: 600;
     }
     .action {
         max-width: 16vw;

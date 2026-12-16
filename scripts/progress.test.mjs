@@ -66,7 +66,7 @@ test("Progress keeps one build per changed model and starts over each turn", () 
     assert.equal(progress.build("p", "Nothing changed"), null);
     write([85, 20, 30]);
     const second = progress.build("p", "Longer arm");
-    assert.deepEqual(second.checks, { passed: 2, total: 2 });
+    assert.deepEqual(second.checks, { passed: 2, total: 2, failing: [] });
     assert.ok(fs.existsSync(path.join(dir, ".panda/builds/1/out/arm.stl")));
     assert.equal(fs.readFileSync(path.join(dir, ".panda/builds/1/out/arm.stl"), "utf8"), "solid 70,20,30");
     progress.plan("p", [{ name: "arm", size: [80, 20, 30], center: [0, 0, 15] }]);

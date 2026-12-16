@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { checkSummary } from "../check-summary.js";
 
 export const STAGES = ["research", "measure", "plan", "model", "verify"];
 const MAX_BUILDS = 40;
@@ -177,7 +178,7 @@ export class Progress {
             caption: String(caption || "").slice(0, 160),
             change: changeOf(last?.parts || state.base, manifest),
             parts: partsOf(manifest),
-            checks: Array.isArray(checks) && checks.length ? { passed: checks.filter((c) => c.passed).length, total: checks.length } : null,
+            checks: checkSummary(checks),
         };
         state.builds.push(build);
         while (state.builds.length > MAX_BUILDS) {

@@ -1,6 +1,6 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Box, History, ScanEye, SlidersHorizontal, Move3d, Ruler, Scissors, FlipVertical2, Grab, ChevronRight } from "@lucide/svelte";
+    import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Check, Box, History, ScanEye, SlidersHorizontal, Move3d, Ruler, Scissors, FlipVertical2, Grab, ChevronRight } from "@lucide/svelte";
     import { faceLinks, facePlane, planeKey, usableLinks, dragTarget as resolveDrag } from "./push-pull.js";
     import { measureBetween, mm } from "./measure.js";
     import ParamsPanel from "./ParamsPanel.svelte";
@@ -17,6 +17,7 @@
     import Segmented from "./Segmented.svelte";
     import ProjectImage from "./ProjectImage.svelte";
     import { ui, addPick, clearPicks } from "./ui.svelte.js";
+    import { checkSummary, checkTip } from "../../check-summary.js";
 
     // root: where the parts come from ("" = the working files). ghostRoot: another set
     // drawn as a translucent ghost over them, for comparing versions. previewing: a
@@ -33,6 +34,21 @@
     const latest = $derived(builds.at(-1));
     const shownBuild = $derived(builds.find((b) => b.n === viewing) || latest);
     const source = $derived(viewing != null ? `.panda/builds/${viewing}/` : root);
+    // The latest build's checks are read again after every rebuild (a parameter edit
+    // rebuilds without saving a build); an earlier build shows what it had when saved.
+    let liveChecks = $state(null);
+    $effect(() => {
+        version;
+        const id = projectId;
+        if (!builds.length) return void (liveChecks = null);
+        window.panda.files
+            .read(id, "out/requirements.json")
+            .then((f) => {
+                if (id === projectId) liveChecks = checkSummary(f.kind === "text" ? JSON.parse(f.text || "[]") : []);
+            })
+            .catch(() => (liveChecks = null));
+    });
+    const shownChecks = $derived(viewing == null && liveChecks ? liveChecks : shownBuild?.checks);
     let stripEl = $state();
     $effect(() => {
         builds.length;
@@ -742,7 +758,7 @@
         {/if}
 
         {#if builds.length && shownBuild && !selecting}
-            {@const change = workspaceWidth >= 540 || !shownBuild.checks ? shownBuild.change : ""}
+            {@const change = workspaceWidth >= 540 || !shownChecks ? shownBuild.change : ""}
             <div class="builds" class:stack={partsOpen && workspaceWidth < 720} transition:fly={{ y: 12, duration: ms(260), easing: cubicOut }}>
                 {#if viewing != null}
                     <button class="earlier" transition:slide={{ duration: ms(180), easing: cubicOut }} onclick={() => (viewing = null)}><History size={13} /> Back to latest</button>
@@ -751,8 +767,8 @@
                     <div class="build-text" title={[shownBuild.caption, shownBuild.change].filter(Boolean).join(" · ")}>
                         <span class="build-title"><strong>Build {shownBuild.n}</strong>{shownBuild.caption ? ` · ${shownBuild.caption}` : ""}</span>
                         <span class="build-change">
-                            {change}{change && shownBuild.checks ? " · " : ""}
-                            {#if shownBuild.checks}<span class:warning={shownBuild.checks.passed < shownBuild.checks.total}>{shownBuild.checks.passed}/{shownBuild.checks.total} checks</span>{/if}
+                            {change}{change && shownChecks ? " · " : ""}
+                            {#if shownChecks}{@const bad = shownChecks.passed < shownChecks.total}<span class="check-count" class:warning={bad} class:ok={!bad} title={checkTip(shownChecks)}>{#if bad}<CircleAlert size={11} strokeWidth={2.4} />{:else}<Check size={11} strokeWidth={2.6} />{/if}{shownChecks.passed}/{shownChecks.total} checks</span>{/if}
                         </span>
                     </div>
                 {/key}
@@ -1463,8 +1479,19 @@
         font-size: 11.5px;
         color: var(--muted);
     }
+    .check-count {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        vertical-align: -1px;
+        font-variant-numeric: tabular-nums;
+        cursor: default;
+    }
     .build-change .warning {
         color: var(--warn);
+    }
+    .build-change .ok {
+        color: var(--ok);
     }
     .steps {
         display: flex;

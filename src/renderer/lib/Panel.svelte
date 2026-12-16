@@ -11,7 +11,6 @@
     import FilesPanel from "./FilesPanel.svelte";
     import Tabs from "./Tabs.svelte";
     import Segmented from "./Segmented.svelte";
-    import StageBar from "./StageBar.svelte";
     import { ghostColor } from "./theme-color.js";
     import { ui } from "./ui.svelte.js";
 
@@ -72,7 +71,6 @@
         { id: "terminal", label: "Terminal", icon: SquareTerminal, badge: activity.terminal && tab !== "terminal" },
         { id: "files", label: "Files", icon: Folder, badge: activity.files && tab !== "files" },
     ]);
-    const showStages = $derived(live && !preview && !!progress?.stage);
     const clock = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
     const versionRoot = $derived(preview ? `.panda/versions/${preview.id}/files/` : "");
     // The preview bar opens and closes by its height, so the model below eases down and back up
@@ -106,8 +104,7 @@
 
 <section class="panel">
     <div class="bar" bind:clientWidth={width}>
-        <Tabs compact={width < tabs.length * 122 + (showStages ? 250 : 0)} options={tabs} bind:value={tab} />
-        {#if showStages}<StageBar {progress} {projectId} {modelVersion} compact={width < tabs.length * 110 + 570} />{/if}
+        <Tabs compact={width < tabs.length * 122} options={tabs} bind:value={tab} />
     </div>
     {#if preview}
         <div class="preview" transition:reveal>
