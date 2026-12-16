@@ -18,6 +18,7 @@
     import planter from "../assets/templates/planter.png";
     import stand from "../assets/templates/stand.png";
     import gear from "../assets/templates/gear.png";
+    import tray from "../assets/templates/tray.png";
 
     let { projects, running, info, heroId, onopen, oncreate, onimport, onnew, onchanged, notify } = $props();
     let query = $state("");
@@ -42,6 +43,8 @@
           prompt: "Design a phone stand, 68 mm wide, with a reclined back about 90 mm tall, a front lip and a 15 mm slot that holds a phone in a case. Round all edges." },
         { id: "gear", name: "Spur gear", img: gear, tint: "#e4f1e9", hue: 128, theme: "#33a36b",
           prompt: "Design a spur gear with 20 teeth, about 84 mm across, 12 mm thick, with a raised hub, a 12 mm bore and six lightening holes." },
+        { id: "tray", name: "Desk organizer", img: tray, tint: "#eee7fa", hue: 240, theme: "#8b62d9",
+          prompt: "Design a desk organizer tray, 140 × 86 × 30 mm with rounded corners: one long compartment on the left and two smaller compartments stacked on the right." },
     ];
 
     const views = [
@@ -316,12 +319,17 @@
         {#if !query.trim()}
             <h2>Start a design</h2>
             <div class="gallery">
-                <button class="blank" disabled={!!creating} onclick={onnew}>
-                    <span class="plus"><Plus size={30} /></span>New design
-                </button>
-                <button class="blank" disabled={!!creating} title="Open a {IMPORT_TYPES} file as a new design" onclick={() => importInput.click()}>
-                    <span class="plus import"><Upload size={26} /></span>{creating === "import" ? "Importing…" : "Import file"}
-                </button>
+                <!-- Two half-height cards share the first slot: start blank, or from a file. -->
+                <div class="split">
+                    <button class="blank" disabled={!!creating} onclick={onnew}>
+                        <span class="words"><b>New design</b><small>Start from scratch</small></span>
+                        <span class="plus"><Plus size={24} /></span>
+                    </button>
+                    <button class="blank" disabled={!!creating} title="Open a {IMPORT_TYPES} file as a new design" onclick={() => importInput.click()}>
+                        <span class="words"><b>{creating === "import" ? "Importing…" : "Import file"}</b><small>STEP, STL, 3MF and more</small></span>
+                        <span class="plus import"><Upload size={21} /></span>
+                    </button>
+                </div>
                 <input bind:this={importInput} type="file" multiple accept={IMPORT_ACCEPT} hidden onchange={(e) => importFiles(e.currentTarget.files)} />
                 {#each templates as t}
                     <button class="tpl" style:--tint={t.tint} disabled={!!creating} onclick={() => useTemplate(t)}>
@@ -569,6 +577,43 @@
     .plus.import {
         background: var(--h-ink);
         color: var(--h-soft);
+    }
+    /* New design and Import share the first slot as two half-height cards: words left, icon right. */
+    .split {
+        display: grid;
+        grid-template-rows: 1fr 1fr;
+        gap: 12px;
+        min-width: 0;
+    }
+    .gallery .split .blank {
+        aspect-ratio: auto;
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px !important;
+        min-height: 0;
+        padding: 0 14px 0 18px;
+        text-align: left;
+    }
+    .words {
+        display: grid;
+        gap: 2px;
+        min-width: 0;
+    }
+    .words b {
+        font-size: 15px;
+        font-weight: 650;
+    }
+    .words small {
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1.3;
+        color: var(--h-muted);
+    }
+    .split .plus {
+        flex: none;
+        width: 42px;
+        height: 42px;
     }
     .tpl {
         background: color-mix(in srgb, var(--tint) 86%, white);
@@ -839,6 +884,21 @@
             flex: none;
             width: 172px;
             font-size: 14px;
+        }
+        .split {
+            flex: none;
+            width: 172px;
+            gap: 10px;
+        }
+        .gallery .split .blank {
+            padding: 0 10px 0 14px;
+        }
+        .words b {
+            font-size: 14px;
+        }
+        .split .plus {
+            width: 36px;
+            height: 36px;
         }
     }
 </style>
