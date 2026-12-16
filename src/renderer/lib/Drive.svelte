@@ -573,6 +573,11 @@
         background: var(--accent);
         color: var(--on-accent);
         box-shadow: var(--shadow-sm);
+        transition: transform 0.22s var(--ease);
+    }
+    /* The icon zooms on hover like the template and design thumbnails; a small icon needs a little more to show it. */
+    .blank:hover:not(:disabled) .plus {
+        transform: scale(1.1);
     }
     .plus.import {
         background: var(--h-ink);
