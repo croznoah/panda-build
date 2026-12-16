@@ -64,8 +64,33 @@ export function intentOf(text) {
 const nameOf = (p) => p.label || p.name.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 const dims = (size) => size.map((v) => (v >= 100 ? Math.round(v) : +v.toFixed(1))).join(" × ");
 
+/**
+ * The runtime's feature-level report for a build (out/changes.json, written by
+ * runtime/lib/panda.py): each part, and the features whose faces changed since
+ * the previous model.py run. Small enough to keep with every build.
+ */
+export function detailsOf(changes, manifest) {
+    const report = changes?.since_last_run;
+    if (!report || typeof report !== "object") return null;
+    const label = new Map((manifest || []).map((p) => [p.name, nameOf(p)]));
+    const ref = new Set((manifest || []).filter((p) => p.reference).map((p) => p.name));
+    return Object.entries(report)
+        .filter(([part]) => !ref.has(part))
+        .slice(0, 12)
+        .map(([part, e]) => ({
+            part,
+            label: label.get(part) || nameOf({ name: part }),
+            status: e.status === "changed" || e.status === "added" || e.status === "removed" ? e.status : "unchanged",
+            features: Object.entries(e.features || {})
+                .slice(0, 8)
+                .map(([name, f]) => ({ name: name.replace(/_/g, " "), moved: f.moved || 0, added: f.added || 0, removed: f.removed || 0, created: !!f.new_feature, gone: !!f.gone })),
+            volume: typeof e.volume_cm3 === "number" ? e.volume_cm3 : null,
+            size: Array.isArray(e.size_mm) ? e.size_mm : null,
+        }));
+}
+
 /** What changed between two builds' manifests, in a few words. */
-export function changeOf(before, after) {
+export function changeOf(before, after, details = null) {
     const printed = (list) => (list || []).filter((p) => !p.reference && Array.isArray(p.size));
     const now = printed(after);
     if (!before) return now.length === 1 ? `First build: ${nameOf(now[0])}` : `First build: ${now.length} parts`;
@@ -77,6 +102,15 @@ export function changeOf(before, after) {
     if (added.length) said.push(`Added ${added.map(nameOf).join(", ")}`);
     if (removed.length) said.push(`Removed ${removed.map(nameOf).join(", ")}`);
     if (resized.length) said.push(`${nameOf(resized[0])} now ${dims(resized[0].size)} mm` + (resized.length > 1 ? ` (+${resized.length - 1} more resized)` : ""));
+    if (!said.length && details) {
+        // Same sizes: name the features that changed instead.
+        const changed = details.filter((d) => d.status === "changed" && d.features.length);
+        if (!changed.length) return details.some((d) => d.status !== "unchanged") ? "Details changed" : "No geometry change";
+        const first = changed[0];
+        const names = first.features.map((f) => f.name);
+        const what = names.length > 2 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(" and ");
+        return `Changed ${what} on ${first.label}` + (changed.length > 1 ? ` and ${changed.length - 1} other part${changed.length > 2 ? "s" : ""}` : "");
+    }
     return said.join(" · ") || "Same sizes, details changed";
 }
 
@@ -171,12 +205,14 @@ export class Progress {
             fs.copyFileSync(path.join(dir, f), path.join(dest, f));
         }
         const checks = readJson(path.join(dir, "out", "requirements.json"), []);
+        const details = detailsOf(readJson(path.join(dir, "out", "changes.json"), null), manifest);
         const build = {
             n,
             at: Date.now(),
             hash: digest,
             caption: String(caption || "").slice(0, 160),
-            change: changeOf(last?.parts || state.base, manifest),
+            change: changeOf(last?.parts || state.base, manifest, details),
+            details,
             parts: partsOf(manifest),
             checks: checkSummary(checks),
         };

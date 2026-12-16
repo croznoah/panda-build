@@ -329,6 +329,34 @@ function segmentTubes(segments, radius, material) {
 // part's own coordinates, coloured to contrast with the part. A face gets a
 // strong fill plus a solid outline; an edge gets a tube with a dark or light
 // rim. Returns a group with matrixAutoUpdate off, or null.
+/** A canvas's picture cut to what is drawn on it, with a small margin. */
+function trimmed(canvas) {
+    const { width: w, height: h } = canvas;
+    const flat = document.createElement("canvas");
+    flat.width = w;
+    flat.height = h;
+    const ctx = flat.getContext("2d");
+    ctx.drawImage(canvas, 0, 0);
+    const alpha = ctx.getImageData(0, 0, w, h).data;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++)
+            if (alpha[(y * w + x) * 4 + 3] > 8) {
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+            }
+    if (x1 < 0) return canvas.toDataURL("image/png");
+    const pad = Math.round(Math.max(x1 - x0, y1 - y0) * 0.06);
+    x0 = Math.max(0, x0 - pad), y0 = Math.max(0, y0 - pad), x1 = Math.min(w - 1, x1 + pad), y1 = Math.min(h - 1, y1 + pad);
+    const out = document.createElement("canvas");
+    out.width = x1 - x0 + 1;
+    out.height = y1 - y0 + 1;
+    out.getContext("2d").drawImage(flat, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+    return out.toDataURL("image/png");
+}
+
 function highlightMesh(highlight, tube, { color = "#1f6bff", opacity = 0.72 } = {}) {
     const rim = pickInk(color);
     const group = new THREE.Group();
@@ -1171,18 +1199,83 @@ export class Viewer {
             center = fc.clone().lerp(partCenter, Math.min(1, radius / partRadius) ** 2);
         }
         const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+        // item.facing: turn toward the lit faces, so a change on the underside or
+        // the back still shows (keeping some of the current view's angle).
+        if (item.facing && item.highlight?.triangles?.length) {
+            dir.copy(this.clearestView(host, item.highlight, dir));
+            r.setClearColor(0x000000, 0);
+        }
         const cam = new THREE.OrthographicCamera(-radius * 1.08, radius * 1.08, radius * 1.08, -radius * 1.08, 0.1, partRadius * 40 + radius * 10);
         cam.up.copy(this.camera.up);
+        if (Math.abs(cam.up.dot(dir)) > 0.97) cam.up.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
         cam.position.copy(center).addScaledVector(dir, partRadius * 10 + radius * 4);
         cam.lookAt(center);
         cam.updateProjectionMatrix();
+        if (item.facing) {
+            // The view may come from below, where the scene's lights don't reach.
+            const fill = new THREE.DirectionalLight(0xffffff, 2);
+            fill.position.copy(cam.position);
+            fill.target.position.copy(center);
+            scene.add(fill, fill.target);
+        }
         r.render(scene, cam);
-        const url = r.domElement.toDataURL("image/png");
+        const url = item.facing ? trimmed(r.domElement) : r.domElement.toDataURL("image/png");
         mesh.material.dispose();
         edges.geometry.dispose();
         edges.material.dispose();
         glow?.traverse((o) => (o.geometry?.dispose(), o.material?.dispose()));
         return url;
+    }
+
+    /**
+     * The direction from which the most of a highlight shows on its part: the
+     * current view or one of the eight corner views, each drawn small with the
+     * part hiding what it covers, the lit pixels counted. The current view wins ties.
+     */
+    clearestView(host, highlight, current) {
+        const r = this.previewRenderer, size = 72;
+        const target = new THREE.WebGLRenderTarget(size, size);
+        const scene = new THREE.Scene();
+        const body = new THREE.Mesh(host.geometry, new THREE.MeshBasicMaterial({ color: 0x000000, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.Float32BufferAttribute(highlight.triangles.flat(), 3));
+        const lit = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xff0000, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+        for (const o of [body, lit]) {
+            o.matrixAutoUpdate = false;
+            o.matrix.copy(host.matrixWorld);
+            scene.add(o);
+        }
+        scene.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(body);
+        const center = box.getCenter(new THREE.Vector3());
+        const radius = Math.max(1, box.getSize(new THREE.Vector3()).length() / 2);
+        const cam = new THREE.OrthographicCamera(-radius, radius, radius, -radius, 0.1, radius * 40);
+        const pixels = new Uint8Array(size * size * 4);
+        const dirs = [current.clone()];
+        for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) dirs.push(new THREE.Vector3(x, y, z).normalize());
+        let best = dirs[0], most = -1;
+        r.setClearColor(0xffffff, 1);
+        for (const [i, d] of dirs.entries()) {
+            cam.up.copy(this.camera.up);
+            if (Math.abs(cam.up.dot(d)) > 0.97) cam.up.set(0, 1, 0);
+            cam.position.copy(center).addScaledVector(d, radius * 10);
+            cam.lookAt(center);
+            cam.updateProjectionMatrix();
+            r.setRenderTarget(target);
+            r.clear();
+            r.render(scene, cam);
+            r.readRenderTargetPixels(target, 0, 0, size, size, pixels);
+            let n = 0;
+            for (let k = 0; k < pixels.length; k += 4) if (pixels[k] > 180 && pixels[k + 1] < 80) n++;
+            if (i === 0) n *= 1.3;
+            if (n > most) (most = n), (best = d);
+        }
+        r.setRenderTarget(null);
+        target.dispose();
+        g.dispose();
+        body.material.dispose();
+        lit.material.dispose();
+        return best;
     }
 
     snapshot() {

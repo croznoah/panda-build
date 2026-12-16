@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Progress, stageOf, planParts, intentOf, changeOf } from "../src/main/progress.js";
+import { Progress, stageOf, planParts, intentOf, changeOf, detailsOf } from "../src/main/progress.js";
 
 test("stageOf maps tool calls to the method's stages", () => {
     assert.equal(stageOf("web_search", { query: "x" }), "research");
@@ -44,6 +44,13 @@ test("changeOf says what a rebuild changed", () => {
     assert.equal(changeOf(a, [{ name: "arm", size: [85, 20, 30] }]), "Arm now 85 × 20 × 30 mm");
     assert.equal(changeOf(a, [...a, { name: "plate", label: "Back plate", size: [60, 4, 90] }]), "Added Back plate");
     assert.equal(changeOf(a, a), "Same sizes, details changed");
+    // With the runtime's report, a same-size build names the features it changed.
+    const details = detailsOf({ since_last_run: { arm: { status: "changed", features: { boss_fillets: { moved: 2 } }, volume_cm3: 0.64 }, plate: { status: "unchanged" } } }, a);
+    assert.equal(details[0].features[0].name, "boss fillets");
+    assert.equal(details[1].status, "unchanged");
+    assert.equal(changeOf(a, a, details), "Changed boss fillets on Arm");
+    assert.equal(changeOf(a, a, detailsOf({ since_last_run: { arm: { status: "rebuilt, no geometry change" } } }, a)), "No geometry change");
+    assert.equal(detailsOf(null, a), null);
 });
 
 test("Progress keeps one build per changed model and starts over each turn", () => {

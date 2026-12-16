@@ -6,7 +6,7 @@
     import ParamsPanel from "./ParamsPanel.svelte";
     import AssemblyControls from "./AssemblyControls.svelte";
     import { jointPoses, explodePoses, combinePoses } from "./assembly.js";
-    import { fly, scale, slide } from "svelte/transition";
+    import { fade, fly, scale, slide } from "svelte/transition";
     import { cubicOut } from "svelte/easing";
     import { prefersReducedMotion, Tween } from "svelte/motion";
     import { Viewer, printMove, placement } from "./viewer.js";
@@ -49,6 +49,50 @@
             .catch(() => (liveChecks = null));
     });
     const shownChecks = $derived(viewing == null && liveChecks ? liveChecks : shownBuild?.checks);
+    // The build card opens to show the whole build: its full caption, a picture of
+    // each part it changed with those faces lit, the features it touched (from the
+    // runtime's change report, src/main/progress.js detailsOf) and its checks.
+    let buildOpen = $state(false);
+    const buildRows = $derived.by(() => {
+        const details = shownBuild?.details;
+        if (!details?.length) return [];
+        const previews = new Map(parts.map((p) => [p.name, p.preview]));
+        return details.map((r) => ({ ...r, preview: previews.get(r.part) }));
+    });
+    const changedRows = $derived(buildRows.filter((r) => r.status !== "unchanged"));
+    const sameRows = $derived(buildRows.filter((r) => r.status === "unchanged"));
+    const featureText = (features) => {
+        const said = features.map((f) => (f.created ? `new ${f.name}` : f.gone ? `removed ${f.name}` : f.name));
+        const text = listText(said.slice(0, 4)) + (said.length > 4 ? ` and ${said.length - 4} more` : "");
+        return text.charAt(0).toUpperCase() + text.slice(1);
+    };
+    // The changed parts' row scrolls sideways; let the mouse wheel do it too.
+    const sideScroll = (e) => {
+        const el = e.currentTarget;
+        if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+    };
+    const listText = (names) => (names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+    // Pictures of the changed parts, drawn from the build in view: on the latest
+    // build the changed faces are lit and the picture turns to show them. Drawn
+    // once per build in view (a few ms a part), sharp on high-density screens.
+    let thumbs = $state({});
+    let thumbsFor = null;
+    $effect(() => {
+        const key = [parts, viewing, changeInfo];
+        if (thumbsFor && key.some((k, i) => k !== thumbsFor[i])) (thumbs = {}), (thumbsFor = null);
+        if (!buildOpen || !viewer || thumbsFor || !changedRows.length || !parts.length) return;
+        const lit = new Map(viewing == null ? (changeInfo?.parts || []).map((c) => [c.part, c.highlight]) : []);
+        const size = Math.min(768, Math.max(320, Math.round(280 * (window.devicePixelRatio || 1))));
+        const made = {};
+        for (const r of changedRows) {
+            const url = viewer.pickThumb({ part: r.part, highlight: lit.get(r.part), color: CHANGE_COLOR, facing: true }, size);
+            if (url) made[r.part] = url;
+        }
+        thumbs = made;
+        thumbsFor = key;
+    });
     let stripEl = $state();
     $effect(() => {
         builds.length;
@@ -859,13 +903,16 @@
                     <button class="earlier" transition:slide={{ duration: ms(180), easing: cubicOut }} onclick={() => (viewing = null)}><History size={13} /> Back to latest</button>
                 {/if}
                 {#key shownBuild.n}
-                    <div class="build-text" title={[shownBuild.caption, shownBuild.change].filter(Boolean).join(" · ")}>
+                    <button class="build-text" onclick={() => (buildOpen = !buildOpen)} aria-expanded={buildOpen} title={buildOpen ? "Show less" : "Show the whole build"}>
                         <span class="build-title"><strong>Build {shownBuild.n}</strong>{shownBuild.caption ? ` · ${shownBuild.caption}` : ""}</span>
-                        <span class="build-change">
-                            {change}{change && shownChecks ? " · " : ""}
-                            {#if shownChecks}{@const bad = shownChecks.passed < shownChecks.total}<span class="check-count" class:warning={bad} class:ok={!bad} title={checkTip(shownChecks)}>{#if bad}<CircleAlert size={11} strokeWidth={2.4} />{:else}<Check size={11} strokeWidth={2.6} />{/if}{shownChecks.passed}/{shownChecks.total} checks</span>{/if}
-                        </span>
-                    </div>
+                        {#if !buildOpen}
+                            <span class="build-change" transition:slide={{ duration: ms(200), easing: cubicOut }}>
+                                {change}{change && shownChecks ? " · " : ""}
+                                {#if shownChecks}{@const bad = shownChecks.passed < shownChecks.total}<span class="check-count" class:warning={bad} class:ok={!bad} title={checkTip(shownChecks)}>{#if bad}<CircleAlert size={11} strokeWidth={2.4} />{:else}<Check size={11} strokeWidth={2.6} />{/if}{shownChecks.passed}/{shownChecks.total} checks</span>{/if}
+                            </span>
+                        {/if}
+                        <span class="build-chev" aria-hidden="true"><ChevronRight size={13} strokeWidth={2.4} /></span>
+                    </button>
                 {/key}
                 <div class="steps" role="group" aria-label="Build history" bind:this={stripEl}>
                     {#each builds as b (b.n)}
@@ -881,6 +928,49 @@
                     {/each}
                     {#if live}<span class="step next" title="Panda is working on the next build"></span>{/if}
                 </div>
+                {#if buildOpen}
+                    <div class="build-detail" transition:slide={{ duration: ms(320), easing: cubicOut }}>
+                        {#key shownBuild.n}
+                            <div class="bd-inner" in:fade={{ duration: ms(160) }}>
+                                {#if changedRows.length}
+                                    <div class="bd-parts" class:more={changedRows.length > 2} onwheel={sideScroll}>
+                                        {#each changedRows as r, i (r.part)}
+                                            <div class="bd-part" in:fly={{ y: 12, delay: ms(60 + i * 80), duration: ms(320), easing: cubicOut }}>
+                                                <div class="bd-pic">
+                                                    {#if thumbs[r.part] || r.preview}<img src={thumbs[r.part] || r.preview} alt="" draggable="false" />{/if}
+                                                </div>
+                                                <span class="bd-name">{r.label}{#if r.status === "added"}<span class="bd-tag">new part</span>{:else if r.status === "removed"}<span class="bd-tag gone">removed</span>{/if}</span>
+                                                {#if r.features.length}<span class="bd-what">{featureText(r.features)}</span>{/if}
+                                            </div>
+                                        {/each}
+                                    </div>
+                                {/if}
+                                {#if sameRows.length}
+                                    <p class="bd-same" in:fade={{ delay: ms(120 + changedRows.length * 70), duration: ms(240) }}>{listText(sameRows.map((r) => r.label))} unchanged</p>
+                                {/if}
+                                {#if shownChecks || (viewing == null && changedParts.length && canPick)}
+                                    <div class="bd-foot" in:fade={{ delay: ms(160), duration: ms(240) }}>
+                                        {#if shownChecks}
+                                            {@const bad = shownChecks.total - shownChecks.passed}
+                                            {@const C = 2 * Math.PI * 11}
+                                            <svg class="ring" class:warning={bad} viewBox="0 0 30 30" aria-hidden="true">
+                                                <circle class="track" cx="15" cy="15" r="11" />
+                                                <circle class="arc" cx="15" cy="15" r="11" style:--len={(C * shownChecks.passed) / shownChecks.total} style:--c={C} />
+                                            </svg>
+                                            <span class="bd-checks">
+                                                <span>{bad ? `${shownChecks.passed} of ${shownChecks.total} checks pass` : `All ${shownChecks.total} checks pass`}</span>
+                                                {#if shownChecks.failing?.length}<span class="bd-fail">{listText(shownChecks.failing.slice(0, 3).map((c) => c.name))}</span>{/if}
+                                            </span>
+                                        {/if}
+                                        {#if viewing == null && changedParts.length && canPick}
+                                            <button class="bd-show" class:on={showChanges} onclick={() => (showChanges = !showChanges)} aria-pressed={showChanges}><GitCompareArrows size={13} />{showChanges ? "Hide on model" : "Show on model"}</button>
+                                        {/if}
+                                    </div>
+                                {/if}
+                            </div>
+                        {/key}
+                    </div>
+                {/if}
             </div>
         {/if}
 
@@ -1717,7 +1807,10 @@
         right: 14px;
         bottom: 14px;
         width: min(380px, calc(100% - 300px));
-        transition: bottom 240ms var(--ease);
+        transition:
+            bottom 240ms var(--ease),
+            width 280ms var(--ease),
+            box-shadow 280ms var(--ease);
         border-radius: 16px;
         padding: 9px 12px;
         display: grid;
@@ -1728,13 +1821,205 @@
     .builds.stack {
         bottom: calc(50% + 24px);
     }
+    .builds:has(.build-detail) {
+        width: min(460px, calc(100% - 300px));
+        box-shadow: var(--shadow-lg);
+    }
     .build-text {
         animation: state-in 180ms var(--ease);
+        position: relative;
         display: flex;
         flex-direction: column;
         gap: 2px;
         min-width: 0;
-        padding-right: 4px;
+        padding: 2px 18px 2px 4px;
+        margin: -2px 0 -2px -4px;
+        border-radius: 9px;
+        text-align: left;
+        transition: background 0.15s;
+    }
+    .build-text:hover {
+        background: var(--accent-bg);
+    }
+    .build-chev {
+        position: absolute;
+        right: 3px;
+        top: 50%;
+        translate: 0 -50%;
+        display: grid;
+        color: var(--muted);
+        transition: transform 260ms var(--ease), color 0.15s;
+    }
+    .build-text:hover .build-chev {
+        color: var(--text);
+    }
+    .build-text[aria-expanded="true"] .build-chev {
+        transform: rotate(-90deg);
+    }
+    .builds:has(.build-detail) .build-title {
+        white-space: normal;
+        line-height: 1.4;
+    }
+    .build-detail {
+        grid-column: 1 / -1;
+        min-width: 0;
+    }
+    .bd-inner {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px 0 4px;
+        border-top: 1px solid var(--line);
+    }
+    .builds:has(.build-detail) {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+        padding: 12px 14px;
+    }
+    .bd-parts {
+        display: flex;
+        gap: 10px;
+        overflow-x: auto;
+        scroll-snap-type: x mandatory;
+        scrollbar-width: none;
+    }
+    .bd-parts.more {
+        mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+    }
+    .bd-part {
+        flex: 0 0 140px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        scroll-snap-align: start;
+    }
+    .bd-pic {
+        height: 100px;
+        margin-bottom: 6px;
+        border-radius: 12px;
+        background: var(--viewer-bg);
+        border: 1px solid var(--line);
+        overflow: hidden;
+    }
+    .bd-pic img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        padding: 8px;
+        box-sizing: border-box;
+        animation: pic-in 500ms var(--ease) both;
+    }
+    @keyframes pic-in {
+        from {
+            opacity: 0;
+            transform: scale(1.12);
+        }
+    }
+    .bd-name {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+        font-weight: 650;
+        color: var(--text);
+    }
+    .bd-tag {
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 600;
+        color: #fff;
+        background: var(--ok);
+    }
+    .bd-tag.gone {
+        background: var(--bad);
+    }
+    .bd-what {
+        font-size: 12px;
+        color: var(--text-2);
+    }
+    .bd-same {
+        margin: 0;
+        font-size: 12px;
+        color: var(--muted);
+    }
+    .bd-foot {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding-top: 10px;
+        border-top: 1px solid var(--line);
+    }
+    .ring {
+        flex: none;
+        width: 26px;
+        height: 26px;
+        transform: rotate(-90deg);
+    }
+    .ring circle {
+        fill: none;
+        stroke-width: 4;
+    }
+    .ring .track {
+        stroke: var(--bg-3);
+    }
+    .ring .arc {
+        stroke: var(--ok);
+        stroke-linecap: round;
+        stroke-dasharray: var(--len) var(--c);
+        animation: ring-in 700ms var(--ease) 200ms both;
+    }
+    .ring.warning .arc {
+        stroke: var(--warn);
+    }
+    @keyframes ring-in {
+        from {
+            stroke-dasharray: 0 var(--c);
+        }
+    }
+    .bd-checks {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--text);
+    }
+    .bd-fail {
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--warn);
+    }
+    .bd-show {
+        flex: none;
+        margin-left: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 11px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text);
+        border: 1px solid var(--line-2);
+        transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+    .bd-show:hover {
+        background: var(--accent-bg);
+    }
+    .bd-show.on {
+        color: var(--on-accent);
+        background: var(--accent);
+        border-color: var(--accent);
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .bd-pic img,
+        .ring .arc {
+            animation: none;
+        }
     }
     .build-title, .build-change {
         white-space: nowrap;
