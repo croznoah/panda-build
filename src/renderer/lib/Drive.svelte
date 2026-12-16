@@ -1,4 +1,8 @@
 <script>
+    import { onMount } from "svelte";
+    import { flip } from "svelte/animate";
+    import { cubicOut } from "svelte/easing";
+    import { prefersReducedMotion } from "svelte/motion";
     import WorkingDots from "./WorkingDots.svelte";
     import {
         Settings, Plus, Search, Star, LayoutGrid, List, MoreHorizontal, Pencil, Copy, FolderOpen, Trash2,
@@ -19,7 +23,6 @@
     let query = $state("");
     let view = $state(localStorage.getItem("driveView") || "grid");
     let sort = $state(localStorage.getItem("driveSort") || "recent");
-    let starredOnly = $state(false);
     let menu = $state(null);
     let renaming = $state(null); // the design being renamed in the dialog
     let creating = $state("");
@@ -52,13 +55,64 @@
     ];
     const sortLabel = $derived(sorts.find((s) => s.id === sort)?.label ?? "Last modified");
 
+    const searching = $derived(!!query.trim());
     const shown = $derived.by(() => {
         const q = query.trim().toLowerCase();
-        const list = projects.filter((p) => (!starredOnly || p.starred) && (!q || p.title.toLowerCase().includes(q)));
+        const list = projects.filter((p) => !q || p.title.toLowerCase().includes(q));
         if (sort === "name") return [...list].sort((a, b) => a.title.localeCompare(b.title));
         if (sort === "created") return [...list].sort((a, b) => (b.created || 0) - (a.created || 0));
         return [...list].sort((a, b) => b.updated - a.updated);
     });
+    // Starred designs get their own section above My designs; a search shows one list of everything.
+    const starred = $derived(searching ? [] : shown.filter((p) => p.starred));
+    const others = $derived(searching ? shown : shown.filter((p) => !p.starred));
+
+    // Starring moves a card between the sections: it flies from its old spot to its new
+    // one while the cards it leaves and joins slide into place (flip). Motion runs only
+    // right after a star is toggled, so loading, searching and leaving the page stay instant.
+    let moving = $state(false);
+    let moveTimer;
+    let settled = $state(false); // the cards' entrance animation has finished
+    onMount(() => {
+        const t = setTimeout(() => (settled = true), 900);
+        return () => (clearTimeout(t), clearTimeout(moveTimer));
+    });
+    const MOVE_MS = 520;
+    const motion = () => moving && !prefersReducedMotion.current;
+    const departed = new Map(); // design id -> where its card was
+    const flipIf = (node, rects, params) => flip(node, rects, { ...params, duration: motion() ? MOVE_MS : 0, easing: cubicOut });
+    // The card leaving a section hides at once: the arriving copy is the one that moves.
+    function sendIf(node, { key }) {
+        if (!motion()) return { duration: 0 };
+        departed.set(key, node.getBoundingClientRect());
+        return { duration: 1, css: () => "opacity: 0" };
+    }
+    function receiveIf(node, { key }) {
+        if (!motion()) return { duration: 0 };
+        // Deferred, so the leaving card has been measured and the new layout is in place.
+        return () => {
+            const from = departed.get(key);
+            departed.delete(key);
+            if (!from) return { duration: 0 };
+            const to = node.getBoundingClientRect();
+            const dx = from.left - to.left, dy = from.top - to.top;
+            const sx = from.width / to.width, sy = from.height / to.height;
+            return {
+                duration: MOVE_MS,
+                easing: cubicOut,
+                css: (t, u) => `position: relative; z-index: 5; transform-origin: 0 0; transform: translate(${u * dx}px, ${u * dy}px) scale(${t + u * sx}, ${t + u * sy});`,
+            };
+        };
+    }
+
+    // The Starred section opens and closes by its height, without clipping the card flying in or out.
+    function grow(node) {
+        if (!motion()) return { duration: 0 };
+        const h = node.offsetHeight;
+        const mb = parseFloat(getComputedStyle(node).marginBottom) || 0;
+        // --open fades the heading, so it never sits on top of My designs while the height changes.
+        return { duration: MOVE_MS, easing: cubicOut, css: (t) => `height:${t * h}px;margin-bottom:${t * mb}px;--open:${(t * t).toFixed(3)};` };
+    }
 
     $effect(() => localStorage.setItem("driveView", view));
     $effect(() => localStorage.setItem("driveSort", sort));
@@ -103,6 +157,9 @@
     }
 
     async function star(p) {
+        moving = true;
+        clearTimeout(moveTimer);
+        moveTimer = setTimeout(() => (moving = false), MOVE_MS + 150);
         p.starred = !p.starred;
         await window.panda.projects.star(p.id, p.starred);
     }
@@ -125,8 +182,6 @@
             y: r.bottom + 8,
             items: [
                 ...sorts.map((s) => ({ label: s.label, icon: s.icon, role: "menuitemradio", checked: sort === s.id, onclick: () => (sort = s.id) })),
-                "-",
-                { label: "Starred only", icon: Star, role: "menuitemcheckbox", checked: starredOnly, onclick: () => (starredOnly = !starredOnly) },
             ],
         };
     }
@@ -168,6 +223,74 @@
     }
 </script>
 
+{#snippet designs(list)}
+    {#if view === "grid"}
+        <div class="grid">
+            {#each list as p, i (p.id)}
+                <div class="cell" animate:flipIf in:receiveIf|global={{ key: p.id }} out:sendIf|global={{ key: p.id }}>
+                    <div
+                        class="card"
+                        class:rise={!settled}
+                        role="button"
+                        tabindex="0"
+                        style="animation-delay:{Math.min(i, 12) * 35}ms"
+                        style:--theme={themeOf(p)}
+                        onclick={() => onopen(p.id)}
+                        onkeydown={(e) => e.key === "Enter" && onopen(p.id)}
+                        oncontextmenu={(e) => (e.preventDefault(), openMenu(e, p))}
+                    >
+                        <div class="thumb" style={heroId === p.id ? "view-transition-name: design-hero" : ""}>
+                            {#if p.thumb}<img src={p.thumb} alt="" />{:else}<ObjectGlyph size={150} />{/if}
+                            {#if running[p.id]}<span class="working"><WorkingDots size={10} /> Working</span>{/if}
+                            <button class="star" class:on={p.starred} title={p.starred ? "Remove star" : "Add star"} onclick={(e) => (e.stopPropagation(), star(p))}>
+                                <Star size={16} fill={p.starred ? "currentColor" : "none"} />
+                            </button>
+                        </div>
+                        <div class="info">
+                            <div class="text">
+                                <strong title={p.title}>{p.title}</strong>
+                                <small>Edited {ago(p.updated)}</small>
+                            </div>
+                            <button class="ghost more" title="More" onclick={(e) => openMenu(e, p)}><MoreHorizontal size={17} /></button>
+                        </div>
+                    </div>
+                </div>
+            {/each}
+        </div>
+    {:else}
+        <div class="list">
+            {#each list as p, i (p.id)}
+                <div
+                    class="row"
+                    class:rise={!settled}
+                    role="button"
+                    tabindex="0"
+                    style="animation-delay:{Math.min(i, 16) * 20}ms"
+                    onclick={() => onopen(p.id)}
+                    onkeydown={(e) => e.key === "Enter" && onopen(p.id)}
+                    oncontextmenu={(e) => (e.preventDefault(), openMenu(e, p))}
+                    animate:flipIf
+                    in:receiveIf|global={{ key: p.id }}
+                    out:sendIf|global={{ key: p.id }}
+                >
+                    <span class="mini" style:--theme={themeOf(p)} style={heroId === p.id ? "view-transition-name: design-hero" : ""}>
+                        {#if p.thumb}<img src={p.thumb} alt="" />{:else}<ObjectGlyph size={30} />{/if}
+                    </span>
+                    <span class="text">
+                        <strong>{p.title}</strong>
+                        <small>Edited {ago(p.updated)}</small>
+                    </span>
+                    {#if running[p.id]}<span class="working inline"><WorkingDots size={10} /> Working</span>{/if}
+                    <button class="ghost star-inline" class:on={p.starred} title={p.starred ? "Remove star" : "Add star"} onclick={(e) => (e.stopPropagation(), star(p))}>
+                        <Star size={16} fill={p.starred ? "currentColor" : "none"} />
+                    </button>
+                    <button class="ghost" title="More" onclick={(e) => openMenu(e, p)}><MoreHorizontal size={17} /></button>
+                </div>
+            {/each}
+        </div>
+    {/if}
+{/snippet}
+
 <div class="drive">
     <header>
         <div class="brand"><Logo size={36} radius={56} /> Panda Build</div>
@@ -208,82 +331,37 @@
             </div>
         {/if}
 
+        {#if starred.length}
+            <section class="starred" transition:grow|global>
+                <div class="toolbar"><h1>Starred</h1></div>
+                {@render designs(starred)}
+            </section>
+        {/if}
+
         <div class="toolbar">
-            <h1>{query.trim() ? "Search results" : "My designs"}</h1>
+            <h1>{searching ? "Search results" : "My designs"}</h1>
             <button class="btn sort" aria-haspopup="menu" aria-expanded={!!menu?.anchor} onclick={openSort}>
-                {sortLabel}{starredOnly ? " · Starred" : ""}<ChevronDown size={15} />
+                {sortLabel}<ChevronDown size={15} />
             </button>
             <Segmented size="sm" options={views} bind:value={view} />
         </div>
 
-        {#if !shown.length}
+        {#if !others.length}
             <div class="empty">
                 <Box size={35} strokeWidth={1.4} />
-                {#if query.trim() || starredOnly}
+                {#if searching}
                     <b>No matching projects</b>
-                    <button class="link" onclick={() => ((query = ""), (starredOnly = false))}>Clear filters</button>
+                    <button class="link" onclick={() => (query = "")}>Clear search</button>
+                {:else if starred.length}
+                    <b>Everything is starred</b>
+                    <span>Unstarred designs show up here.</span>
                 {:else}
                     <b>No projects yet</b>
                     <span>Start from scratch, import a file or pick a template above.</span>
                 {/if}
             </div>
-        {:else if view === "grid"}
-            <div class="grid">
-                {#each shown as p, i (p.id)}
-                    <div
-                        class="card"
-                        role="button"
-                        tabindex="0"
-                        style="animation-delay:{Math.min(i, 12) * 35}ms"
-                        style:--theme={themeOf(p)}
-                        onclick={() => onopen(p.id)}
-                        onkeydown={(e) => e.key === "Enter" && onopen(p.id)}
-                        oncontextmenu={(e) => (e.preventDefault(), openMenu(e, p))}
-                    >
-                        <div class="thumb" style={heroId === p.id ? "view-transition-name: design-hero" : ""}>
-                            {#if p.thumb}<img src={p.thumb} alt="" />{:else}<ObjectGlyph size={150} />{/if}
-                            {#if running[p.id]}<span class="working"><WorkingDots size={10} /> Working</span>{/if}
-                            <button class="star" class:on={p.starred} title={p.starred ? "Remove star" : "Add star"} onclick={(e) => (e.stopPropagation(), star(p))}>
-                                <Star size={16} fill={p.starred ? "currentColor" : "none"} />
-                            </button>
-                        </div>
-                        <div class="info">
-                            <div class="text">
-                                <strong title={p.title}>{p.title}</strong>
-                                <small>Edited {ago(p.updated)}</small>
-                            </div>
-                            <button class="ghost more" title="More" onclick={(e) => openMenu(e, p)}><MoreHorizontal size={17} /></button>
-                        </div>
-                    </div>
-                {/each}
-            </div>
         {:else}
-            <div class="list">
-                {#each shown as p, i (p.id)}
-                    <div
-                        class="row"
-                        role="button"
-                        tabindex="0"
-                        style="animation-delay:{Math.min(i, 16) * 20}ms"
-                        onclick={() => onopen(p.id)}
-                        onkeydown={(e) => e.key === "Enter" && onopen(p.id)}
-                        oncontextmenu={(e) => (e.preventDefault(), openMenu(e, p))}
-                    >
-                        <span class="mini" style:--theme={themeOf(p)} style={heroId === p.id ? "view-transition-name: design-hero" : ""}>
-                            {#if p.thumb}<img src={p.thumb} alt="" />{:else}<ObjectGlyph size={30} />{/if}
-                        </span>
-                        <span class="text">
-                            <strong>{p.title}</strong>
-                            <small>Edited {ago(p.updated)}</small>
-                        </span>
-                        {#if running[p.id]}<span class="working inline"><WorkingDots size={10} /> Working</span>{/if}
-                        <button class="ghost star-inline" class:on={p.starred} title={p.starred ? "Remove star" : "Add star"} onclick={(e) => (e.stopPropagation(), star(p))}>
-                            <Star size={16} fill={p.starred ? "currentColor" : "none"} />
-                        </button>
-                        <button class="ghost" title="More" onclick={(e) => openMenu(e, p)}><MoreHorizontal size={17} /></button>
-                    </div>
-                {/each}
-            </div>
+            {@render designs(others)}
         {/if}
     </main>
 </div>
@@ -515,6 +593,18 @@
         padding: 0 2px;
     }
 
+    /* Starred: its own section above My designs */
+    .starred {
+        /* Above My designs, so a card flying up passes over the cards below. */
+        position: relative;
+        z-index: 1;
+        margin-bottom: 44px;
+    }
+    .starred .toolbar {
+        min-height: 34px;
+        opacity: var(--open, 1);
+    }
+
     /* Toolbar */
     .toolbar {
         display: flex;
@@ -577,10 +667,15 @@
         border-radius: 17px;
         background: var(--tint);
         color: #24252a;
+        height: 100%;
         cursor: pointer;
         outline: none;
-        animation: rise 0.45s var(--ease) both;
         transition: box-shadow 0.2s var(--ease);
+    }
+    /* The entrance animation plays once; cards moving between sections animate on their own. */
+    .card.rise,
+    .row.rise {
+        animation: rise 0.45s var(--ease) both;
     }
     .card:hover {
         box-shadow: var(--h-shadow);
@@ -702,7 +797,6 @@
         border-radius: 16px;
         cursor: pointer;
         outline: none;
-        animation: rise 0.4s var(--ease) both;
         transition: box-shadow 0.2s var(--ease), border-color 0.2s var(--ease);
     }
     .row:hover {
