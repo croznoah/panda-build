@@ -1,8 +1,10 @@
 // Drives the built app with Playwright. Usage:
 //   node scripts/e2e.mjs smoke
 //   node scripts/e2e.mjs tabs
+//   node scripts/e2e.mjs hardware
 //   node scripts/e2e.mjs run "<prompt>" [maxMinutes]
 import { _electron as electron } from "playwright-core";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { appWindow } from "./app-window.mjs";
@@ -11,7 +13,7 @@ const [mode = "smoke", prompt = "", minutes = "25"] = process.argv.slice(2);
 const out = path.resolve("test-output", new Date().toISOString().replace(/[:.]/g, "-"));
 fs.mkdirSync(out, { recursive: true });
 const bench = mode === "bench";
-const isolated = bench || mode === "tabs";
+const isolated = bench || mode === "hardware" || mode === "tabs";
 const profile = isolated ? path.join(out, "profile") : path.resolve("test-output/userdata");
 const projects = isolated ? path.join(out, "projects") : process.env.PANDA_PROJECTS || path.resolve("test-output/projects");
 if (bench) {
@@ -64,7 +66,68 @@ async function rename(name) {
     await win.locator(".design-tab.active .select", { hasText: name }).waitFor();
 }
 
-if (mode === "tabs") {
+if (mode === "hardware") {
+    win.setDefaultTimeout(10000);
+    await win.getByRole("button", { name: /^New design/ }).click();
+    await rename("Hardware test");
+    if (await tabBtn("Hardware").count()) throw Error("Unexpected hardware tab");
+    const dir = path.join(projects, fs.readdirSync(projects).find(d => fs.existsSync(path.join(projects, d, ".panda"))));
+    execFileSync(path.resolve("runtime/py/bin/python"), ["-B", "-c", `
+from build123d import Box, Pos
+import catalog, panda
+points = [(x, y, 5) for x in (-15, 15) for y in (-10, 10)]
+plate = Pos(0,0,2.5) * Box(40,30,5)
+for x,y,z in points:
+    plate -= Pos(x,y,z) * catalog.cutter("screw.socket_head.M3x12", 5, allowance=0.2)
+panda.export(plate, "base_plate")
+panda.hardware("screw.socket_head.M3x12", 4, parts=["base_plate"], points=points, fit=dict(depth=5, head=True, max_gap=0.15))
+panda.hardware("insert.heat_set.M3x4.6x5.7x4", 4)
+panda.hardware("Ball bearing", 2, "608-2RS")
+panda.hardware("electric.stepper.SY42STH47-1206A", 1)
+panda.hardware("frame.hinge.GN136-ST-40-40-B", 1)
+panda.hardware("electric.servo.HD-1900A", 1)
+`], { cwd: dir, env: { ...process.env, PYTHONPATH: path.resolve("runtime/lib") } });
+    const measured = JSON.parse(fs.readFileSync(path.join(dir, "out/requirements.json")));
+    if (!measured.some(r => r.name.includes("radial gap")) || measured.some(r => !r.passed)) throw Error("Hardware fit regression");
+    const dot = tabBtn("Hardware").locator(".badge");
+    await dot.waitFor();
+    if ((await tabBtn("Hardware").innerText()).trim() !== "Hardware") throw Error("Unexpected tab count");
+    // Reloading the design's details (a rename, the end of a turn) keeps the dot.
+    await rename("Hardware test 2");
+    await win.waitForTimeout(700);
+    if (!(await dot.count())) throw Error("Reloading the design cleared the hardware dot");
+    await tabBtn("Hardware").click();
+    await dot.waitFor({ state: "detached" });
+    const first = win.locator("article").filter({ hasText:"Socket head cap screw" }).first();
+    await first.locator("canvas").press("ArrowRight");
+    if (await win.locator("article :is(a,input,button:not(.locate))").count()) throw Error("Unexpected hardware action");
+    await first.getByText("M3 × 12 mm · ISO 4762").waitFor();
+    await win.waitForTimeout(500);
+    await shot("hardware");
+    if (!(await first.getByText("Used in base plate").count())) throw Error("Hardware card does not name its part");
+    await first.getByRole("button", { name: "Show on model" }).click();
+    await win.locator(".mount").nth(3).waitFor();
+    await win.waitForTimeout(650);
+    await shot("locations");
+    const file = path.join(dir, "out/assembly.json");
+    const data = JSON.parse(fs.readFileSync(file));
+    data.hardware[0].qty = 8;
+    fs.writeFileSync(file, JSON.stringify(data));
+    await dot.waitFor();
+    await tabBtn("Hardware").click();
+    await dot.waitFor({ state: "detached" });
+    await first.getByText("× 8").waitFor();
+    await tabBtn("Model").click();
+    fs.writeFileSync(file, JSON.stringify({ ...data, joints: [] }));
+    await tabBtn("Model").locator(".badge").waitFor({ state: "detached" });
+    await win.waitForTimeout(700);
+    if (await dot.count()) throw Error("Unchanged hardware triggered a dot");
+    await tabBtn("Hardware").click();
+    fs.unlinkSync(file);
+    await tabBtn("Hardware").waitFor({ state:"detached" });
+    await win.locator('.panel [aria-label="Model"][aria-selected=true]').waitFor();
+    if (errors.length) throw Error(errors.join("\n"));
+} else if (mode === "tabs") {
     win.setDefaultTimeout(6000);
     const plus = win.getByRole("button", { name: "Open another design" });
     const blank = win.getByRole("button", { name: /^New design/ });
@@ -245,12 +308,12 @@ if (bench || mode === "run" || mode === "followup") {
         await win.locator(".card").first().click();
         await win.waitForSelector(".editor", { timeout: 20000 });
         await win.waitForTimeout(800);
-        await win.locator(".chat textarea").fill(prompt);
+        await win.locator(".composer.floating textarea").fill(prompt);
     } else {
         await win.getByRole("button", { name: /^New design/ }).click();
         await win.waitForSelector(".editor", { timeout: 20000 });
         await win.waitForTimeout(800);
-        await win.locator(".chat textarea").fill(prompt);
+        await win.locator(".composer.floating textarea").fill(prompt);
     }
     await win.keyboard.press("Enter");
     await win.waitForSelector(".editor", { timeout: 20000 });
@@ -258,7 +321,7 @@ if (bench || mode === "run" || mode === "followup") {
     let last = 0;
     for (;;) {
         await win.waitForTimeout(5000);
-        const live = await win.locator(".status.live").count();
+        const live = await win.locator(".composer.floating button.send.stop").count();
         if (Date.now() - last > 60000) {
             last = Date.now();
             await shot("progress");
@@ -273,12 +336,21 @@ if (bench || mode === "run" || mode === "followup") {
     }
     if (bench) {
         await shot("complete");
-        const project = fs.readdirSync(projects).find(d => fs.existsSync(path.join(projects, d, ".panda/timeline.json")));
-        const timeline = JSON.parse(fs.readFileSync(path.join(projects, project, ".panda/timeline.json")));
+        const project = fs.readdirSync(projects).find(d => fs.existsSync(path.join(projects, d, ".panda/threads/index.json")));
+        const threads = path.join(projects, project, ".panda/threads");
+        const [thread] = JSON.parse(fs.readFileSync(path.join(threads, "index.json")));
+        const timeline = JSON.parse(fs.readFileSync(path.join(threads, thread.id, "timeline.json")));
+        const hardwareTab = await tabBtn("Hardware").count();
+        if (hardwareTab) {
+            await tabBtn("Hardware").click();
+            await win.locator("article").first().waitFor();
+            await win.waitForTimeout(700);
+            await shot("hardware");
+        }
         const turn = timeline.findLast(x => x.kind === "turn");
         const compares = timeline.filter(x => x.name === "compare").length;
         const skills = timeline.filter(x => x.name === "skill").map(x => x.detail);
-        console.log(JSON.stringify({ turn, skills, compares, errors }));
+        console.log(JSON.stringify({ turn, skills, compares, errors, hardwareTab }));
         if (!turn || errors.length || timeline.some(x => x.kind === "error")) process.exitCode = 1;
         await app.close();
         process.exit(process.exitCode || 0);

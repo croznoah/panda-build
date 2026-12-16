@@ -1,5 +1,6 @@
-// Bill of materials: the printed parts from out/manifest.json and the bought
+// Bill of materials: the printed parts from out/manifest.json and the required
 // hardware panda.hardware() listed in out/assembly.json.
+import { hardwareRows } from "../hardware.js";
 import fs from "node:fs";
 import path from "node:path";
 import { identities } from "./revisions.js";
@@ -38,14 +39,7 @@ export function bomOf(dir) {
             mass_g: p.mass_g ?? null,
             material: p.material || null,
         }));
-    // The same hardware listed twice is one row with both counts.
-    const hardware = [];
-    for (const h of Array.isArray(assembly.hardware) ? assembly.hardware : []) {
-        if (!h?.name) continue;
-        const same = hardware.find((x) => x.name === h.name && (x.spec || null) === (h.spec || null));
-        if (same) same.qty += Number(h.qty) || 1;
-        else hardware.push({ name: String(h.name), qty: Number(h.qty) || 1, spec: h.spec || null, note: h.note || null });
-    }
+    const hardware = hardwareRows(assembly?.hardware);
     // Parts of one group stay together, in the order the groups first appear.
     const order = [...new Set(printed.map((p) => p.group))];
     printed.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));

@@ -13,7 +13,7 @@
         if (titleDraft !== meta.title) onrename(titleDraft);
     }
 
-    // What it takes to make this design: the printed parts and the hardware to buy.
+    // What it takes to make this design: the printed parts and the required hardware.
     let bom = $state(null);
     $effect(() => {
         modelVersion;

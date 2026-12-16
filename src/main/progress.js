@@ -191,7 +191,7 @@ export class Progress {
         const dir = this.store.dir(id);
         const manifest = readJson(path.join(dir, "out", "manifest.json"), []);
         if (!Array.isArray(manifest) || !manifest.length) return null;
-        const files = ["out/manifest.json", "out/requirements.json", ...manifest.flatMap((p) => [`out/${p.name}.stl`, `out/print/${p.name}.stl`])].filter((f) => fs.existsSync(path.join(dir, f)));
+        const files = ["out/manifest.json", "out/assembly.json", "out/requirements.json", ...manifest.flatMap((p) => [`out/${p.name}.stl`, `out/print/${p.name}.stl`])].filter((f) => fs.existsSync(path.join(dir, f)));
         const hash = crypto.createHash("sha1");
         for (const f of files) hash.update(f).update(fs.readFileSync(path.join(dir, f)));
         const digest = hash.digest("hex");

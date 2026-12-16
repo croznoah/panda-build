@@ -155,7 +155,154 @@ class DetailTests(unittest.TestCase):
             self.assertIn("[warning] fillet: no edges selected", out)
 
 
+class CatalogTests(unittest.TestCase):
+    def test_standard_tables_and_named_mounts(self):
+        import catalog
+        for family, (_, fields, _, _) in catalog.FAMILIES.items():
+            for size in catalog.sizes(family):
+                with self.subTest(family=family,size=size):
+                    code = family + "." + size + ("x20" if fields == "thread length" else "")
+                    row = catalog.get(code)
+                    self.assertTrue(all(v>0 for v in row["dimensions"].values()))
+        self.assertEqual(catalog.get("nut.nyloc.M4")["dimensions"]["width"], 5)
+        self.assertEqual(catalog.get("washer.large.M5")["dimensions"]["diameter"],15)
+        self.assertEqual(catalog.get("bolt.hex.M6x30")["dimensions"]["flats"],10)
+        self.assertAlmostEqual(catalog.get("screw.socket_head.#6-32x1/2in")["dimensions"]["head"],0.226*25.4)
+        self.assertEqual(catalog.mounting_points("electric.stepper.SY42STH47-1206A")[0], (-15.5,-15.5))
+        self.assertEqual(catalog.mounting_points("electric.servo.HD-1900A"),[(-14,0),(14,0)])
+        self.assertEqual(len(catalog.cutter("frame.hinge.GN136-ST-40-40-B",3).solids()),4)
+        self.assertEqual(len(catalog.cutter("electric.stepper.SY42STH47-1206A",3).solids()),5)
+        self.assertEqual(catalog.get("electric.fan.NF-A4x10-FLX")["dimensions"]["hole"],4.3)
+        for invalid in ("motion.rail.50x12x8x25x3.5x4", "frame.square_tube.10x10x80x5",
+                        "electric.board.65x30x1.6x64x23x3","screw.low_head.M3x10x5x2x6"):
+            with self.assertRaises(ValueError):
+                catalog.get(invalid)
+
+    def test_fit_on_exported_solid_and_replacement(self):
+        with TemporaryDirectory() as d:
+            write(d, {"model.py": """
+                from build123d import Box, Pos, Cylinder
+                import panda, catalog
+                code = "screw.socket_head.M3x10"
+                plate = Pos(0,0,-2)*Box(40,40,4) - catalog.cutter(code,4,allowance=0.2)
+                plate -= Pos(10,0,-2)*Cylinder(1.1,5)   # smaller than the M3 tap drill
+                plate -= Pos(-10,0,-2)*Cylinder(1.3,5)  # an M3 pilot hole for a screw driven into the part
+                panda.export(plate,"lid")
+                panda.hardware(code, parts=["lid"], points=[(0,0,0)],
+                               fit=dict(depth=4,grip=4,thread_depth=8,engagement=5,mate="nut.hex.M3",head=True))
+                panda.hardware("screw.socket_head.M3x12", parts="lid", points=[(10,0,0)],
+                               fit=dict(depth=4,grip=4,thread_depth=8,mate="nut.hex.M4"))
+                panda.hardware("screw.pan_head.M3x8", parts="lid", points=[(10,0,0)])
+                panda.hardware("screw.button_head.M3x8", parts="lid", points=[(55,0,0)],fit=dict(depth=4))
+                panda.hardware("screw.low_head.M3x10x5x2x2",parts="lid",points=[(0,0,0)],fit=dict(depth=4,grip=12))
+                panda.hardware("screw.low_head.M3x10x5x2x2",parts="lid",points=[(0,0,0)])
+                panda.hardware("screw.pan_head.M3x10", parts="lid", points=[(-10,0,0)])
+                """})
+            run(d)
+            reqs = json.loads(Path(d, "out/requirements.json").read_text())
+            failed = {(r["name"].split(" · ")[0],r["name"].split(" · ")[-1]) for r in reqs if not r["passed"]}
+            self.assertEqual(failed, {("Hardware 2","thread match"),("Hardware 2","bottoming margin"),
+                ("Hardware 2","cut clear"),("Hardware 3","screw entrance"),("Hardware 4","seat proximity")})
+            self.assertEqual(sum(r["name"].startswith("Hardware 1 ·") for r in reqs), 7)
+            self.assertIn("Hardware 6 · Pan head screw · screw entrance", {r["name"] for r in reqs if r["passed"]})
+
+    def test_patterns_rotations_recess_and_mates(self):
+        from build123d import Box, Pos, Plane
+        import catalog, hardware_fit
+        def overlap(a,b):
+            common = a & b
+            return sum(s.volume for s in common.solids()) if common else 0
+        item="electric.stepper.SY42STH47-1206A"
+        plane=Plane(origin=(0,0,0),z_dir=(1,0,0))
+        plate=plane.location*(Pos(0,0,-2)*Box(55,55,4)-catalog.cutter(item,4,allowance=0.1))
+        row=dict(catalog.get(item), points=[(0,0,0)])
+        self.assertTrue(all(hardware_fit.checks(row,plate,overlap,depth=4,axis=(1,0,0)).values()))
+        row["points"]=[(0,1,0)]
+        self.assertFalse(hardware_fit.checks(row,plate,overlap,depth=4,axis=(1,0,0))["cut clear"])
+        item="bearing.radial.608"
+        row=dict(catalog.get(item),points=[(0,0,0)])
+        seat=Pos(0,0,-4)*Box(35,35,8)-catalog.cutter(item,5)
+        self.assertFalse(hardware_fit.checks(row,seat,overlap,depth=5)["seat depth"])
+        self.assertFalse(hardware_fit.checks(row,seat,overlap,depth=7)["cut clear"])
+        oversized=Pos(0,0,-4)*Box(35,35,8)-catalog.cutter(item,7,allowance=2)
+        self.assertFalse(hardware_fit.checks(row,oversized,overlap,depth=7,max_gap=0.15)["radial gap"])
+        self.assertTrue(hardware_fit.checks(row,oversized,overlap,depth=7,max_gap=1)["radial gap"])
+        row=dict(catalog.get("motion.shaft.9x25"),points=[])
+        self.assertFalse(hardware_fit.checks(row,None,overlap,mate=item)["bore clearance"])
+        row=dict(catalog.get("motion.belt.100x2x6x1.4"),points=[])
+        self.assertTrue(hardware_fit.checks(row,None,overlap,mate="motion.pulley.20x2x5x6")["belt pitch and width"])
+        self.assertFalse(hardware_fit.checks(row,None,overlap,mate="motion.pulley.20x3x5x6")["belt pitch and width"])
+
+    def test_all_mating_profiles(self):
+        import catalog
+        for family, (_, _, size, _) in catalog.FAMILIES.items():
+            with self.subTest(family=family):
+                code = family + "." + size
+                tool = catalog.cutter(code, 6, groove=(6, 8))
+                self.assertTrue(tool.is_valid)
+                self.assertGreater(tool.volume, 0)
+                self.assertAlmostEqual(tool.bounding_box().max.Z, 0, places=5)
+                self.assertAlmostEqual(tool.bounding_box().min.Z, -6, places=5)
+
+    def test_sizes(self):
+        import catalog
+        m = catalog.get("screw.socket_head.M3x12.0")
+        self.assertEqual(m["catalog_id"], "screw.socket_head.M3x12")
+        self.assertEqual(m["dimensions"]["head"], 5.5)
+        self.assertEqual(m["spec"], "M3 × 12 mm · ISO 4762")
+        self.assertAlmostEqual(catalog.cutter(m["catalog_id"], 5, allowance=0.2).bounding_box().size.X, 3.6)
+        u = catalog.get("screw.socket_head.#6-32x1/2in")
+        self.assertEqual(u["dimensions"]["length"], 12.7)
+        self.assertNotIn("ISO", u["spec"])
+        self.assertEqual(catalog.get("pin.dowel.1/8inx1in")["dimensions"]["diameter"], 3.175)
+        for invalid in ("magnet.ring.5x3x1", "bearing.radial.LM8UU", "spring.compression.3x2x4x3",
+                        "insert.heat_set.M3x4x5x7", "pin.dowel.5x0", "nut.fake.M4", "screw.socket_head.M3"):
+            with self.assertRaises(ValueError):
+                catalog.get(invalid)
+
+    def test_only_declared_hardware_and_rebuild_removal(self):
+        with TemporaryDirectory() as d:
+            base = """
+                import panda, catalog
+                from build123d import Box
+                catalog.get("bearing.radial.608")
+                panda.export(Box(20,20,4), "lid")
+                """
+            write(d, {"model.py": base + """
+                panda.hardware("screw.socket_head.M3x12", 2, parts=["lid"], points=[(0,0,2)])
+                panda.hardware("screw.socket_head.M3x16", 4)
+                """})
+            run(d)
+            path = Path(d, "out/assembly.json")
+            a, b = json.loads(path.read_text())["hardware"]
+            self.assertEqual(a["points"], [[0,0,2]])
+            self.assertEqual(b["catalog_id"], "screw.socket_head.M3x16")
+            write(d, {"model.py": base})
+            run(d)
+            self.assertFalse(path.exists())
+
+
 class AssemblyTests(unittest.TestCase):
+    def test_hardware_specs_and_locations(self):
+        with TemporaryDirectory() as d:
+            write(d, {"model.py": """
+                import panda
+                panda.hardware("Socket screw", 1, "M3 x 12 ISO 4762")
+                panda.hardware("Socket screw", 2, "M3 x 12 ISO 4762", parts="lid",
+                               points=[(5, 0, 2), (-5, 0, 2)], dimensions={"length": 12})
+                panda.hardware("Socket screw", 4, "M4 x 8 ISO 4762")
+                panda.hardware("Bearing", 2, "608-2RS")
+                """})
+            run(d)
+            small, large, bearing = json.loads(Path(d, "out/assembly.json").read_text())["hardware"]
+            self.assertEqual(small["qty"], 2)
+            self.assertEqual(small["parts"], ["lid"])
+            self.assertEqual(small["points"][1], [-5, 0, 2])
+            self.assertEqual(small["dimensions"]["length"], 12)
+            self.assertEqual(small["dimensions"]["pitch"], 0.5)
+            self.assertEqual(large["dimensions"]["thread"], 4)
+            self.assertEqual(bearing["dimensions"], {"bore": 8, "diameter": 22, "width": 7})
+
     def test_motion_check_finds_the_clash_range(self):
         with TemporaryDirectory() as d:
             write(d, {"model.py": """

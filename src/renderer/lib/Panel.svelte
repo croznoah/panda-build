@@ -1,4 +1,6 @@
 <script>
+    import { hardwareRows } from "../../hardware.js";
+    import ScrewIcon from "./ScrewIcon.svelte";
     import { Box, Globe, SquareTerminal, Folder, Eye, RotateCcw, Activity } from "@lucide/svelte";
     import { onMount, untrack } from "svelte";
     import { slide } from "svelte/transition";
@@ -64,8 +66,41 @@
         activity[tab] = false;
     });
 
+    let model;
+    let rows = $state.raw([]);
+    let lastHardware;
+    // Reset only when another design opens. The projectId getter also fires when
+    // the design's details are reloaded, as at the end of every turn, and resetting
+    // then would drop the change dot and briefly hide the tab.
+    let hardwareFor;
+    $effect(() => {
+        if (projectId === hardwareFor) return;
+        hardwareFor = projectId;
+        rows = [];
+        lastHardware = undefined;
+        activity.hardware = false;
+    });
+    function onhardware(entries, current) {
+        rows = hardwareRows(entries);
+        // Opening a design establishes a baseline. Browsing history and
+        // rebuilding unchanged hardware should never trigger a notification.
+        if (!current) return;
+        const signature = JSON.stringify([...rows].sort((a, b) => a.key.localeCompare(b.key)));
+        if (!rows.length) activity.hardware = false;
+        else if (lastHardware !== undefined && lastHardware !== signature && tab !== "hardware") activity.hardware = true;
+        lastHardware = signature;
+    }
+    $effect(() => {
+        if (tab === "hardware" && !rows.length) tab = "model";
+    });
+    function locate(row) {
+        tab = "model";
+        model.locateHardware(row);
+    }
+
     const tabs = $derived([
         { id: "model", label: "Model", icon: Box, badge: activity.model && tab !== "model" },
+        ...(rows.length ? [{ id: "hardware", label: "Hardware", icon: ScrewIcon, badge: activity.hardware && tab !== "hardware" }] : []),
         ...(!preview ? [{ id: "simulation", label: "Simulation", icon: Activity, badge: activity.simulation && tab !== "simulation" }] : []),
         { id: "browser", label: "Browser", icon: Globe, badge: activity.browser && tab !== "browser" },
         { id: "terminal", label: "Terminal", icon: SquareTerminal, badge: activity.terminal && tab !== "terminal" },
@@ -117,8 +152,17 @@
     {/if}
     <div class="body">
         <div class="pane" class:shown={tab === "model"}>
-            <ModelView bind:previews {edges} {projectId} {canvas} {theme} {progress} {live} {askPanda} {filesVersion} locked={!!running} version={modelVersion} active={tab === "model"} root={modelRoot} {ghostRoot} previewing={!!preview} />
+            <ModelView bind:this={model} {onhardware} bind:previews {edges} {projectId} {canvas} {theme} {progress} {live} {askPanda} {filesVersion} locked={!!running} version={modelVersion} active={tab === "model"} root={modelRoot} {ghostRoot} previewing={!!preview} />
         </div>
+        {#if tab === "hardware" && rows.length}
+            <div class="pane shown">
+                {#key projectId}
+                    {#await import("./Hardware.svelte") then module}
+                        <module.default {rows} {locate} {notify}/>
+                    {/await}
+                {/key}
+            </div>
+        {/if}
         {#if simulationOpened && !preview}
             <div class="pane" class:shown={tab === "simulation"}>
                 {#key projectId}

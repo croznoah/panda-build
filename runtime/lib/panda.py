@@ -41,8 +41,8 @@ by place and direction.
 
 Assemblies: joint("lid_hinge", "base", "lid", "revolute", origin, axis, (0, 110))
 records how parts move (the viewer gets a slider); motion_check("lid_hinge")
-sweeps it and reports clashes. hardware("M4 x 16 countersunk screw, ISO 10642", 2)
-adds bought parts to the bill of materials.
+sweeps it and reports clashes. hardware("screw.countersunk.M4x16", 2) adds required
+hardware to the bill of materials by catalog ID (see skill hardware).
 
 Checks: min_wall("arm", 1.2) measures the thinnest wall of an exported part and
 records it as a requirement.
@@ -131,6 +131,10 @@ def _report_changes():
         _write_design_map()
     except Exception as error:
         print(f"[map] skipped ({type(error).__name__}: {error})")
+    for item in _assembly["hardware"]:
+        missing = set(item["parts"]) - {p["name"] for p in _manifest}
+        if missing:
+            print(f"[warning] {item['name']} links to unknown exports: {sorted(missing)}")
     last = os.path.join(CACHE, "last_run.json")
     checks = {r["name"]: {"value": r["value"], "passed": r["passed"], "unit": r.get("unit") or ""} for r in _requirements}
     state = {"version": 2, "parts": _run_state, "checks": checks}
@@ -2108,11 +2112,90 @@ def motion_check(name, steps=12, ignore=(), tolerance=0.5, refine=3):
     return {"clear": not clashes, "clashes": clashes, "min_gap": j["min_gap"]["mm"] if j["min_gap"] else None}
 
 
-def hardware(name, qty=1, spec=None, note=None):
-    """Add a bought part (screws, inserts, bearings, magnets) to the bill of materials,
-    e.g. hardware("Countersunk screw M4 x 16", 2, "ISO 10642")."""
-    entry = {"name": str(name)[:80], "qty": int(qty), "spec": str(spec)[:60] if spec else None, "note": str(note)[:120] if note else None}
-    _assembly["hardware"] = [h for h in _assembly["hardware"] if h["name"] != entry["name"]] + [entry]
+def _hardware_dimensions(description):
+    """Nominal dimensions for previews. Never use a screw length as a pitch."""
+    import standards
+    sizes = {}
+    if re.search(r"bearing", description, re.I):
+        for code in re.findall(r"\b(?:LM)?\d{3,5}(?:-?2RS|ZZ|RS|Z|UU)?\b", description, re.I):
+            try:
+                b = standards.bearing(code)
+                return dict(bore=b.bore, diameter=b.od, width=b.width)
+            except ValueError:
+                continue
+    thread = re.search(r"\bM(\d+(?:\.\d+)?)", description, re.I)
+    if thread:
+        try:
+            t = standards.metric("M" + thread[1])
+        except ValueError:
+            return sizes
+        sizes.update(thread=t.d, pitch=t.pitch)
+        if re.search(r"washer", description, re.I) and t.washer:
+            sizes.update(bore=t.washer["inner"], diameter=t.washer["outer"], width=t.washer["thickness"])
+        elif re.search(r"\bnut", description, re.I) and t.nut:
+            sizes.update(flats=t.nut["across_flats"], width=t.nut["height"])
+        elif re.search(r"countersunk|10642", description, re.I) and t.countersink:
+            sizes.update(head=round(t.countersink["d"] - 0.4, 3))
+        elif re.search(r"socket|4762", description, re.I) and t.head:
+            sizes.update(head=t.head["d"], height=t.head["height"], key=t.head["hex_key"])
+    return sizes
+
+
+def hardware(name, qty=1, spec=None, note=None, *, parts=(), points=(), dimensions=None, fit=None):
+    """Declare hardware by catalog ID, e.g. hardware("screw.socket_head.M3x12", 4).
+    For an uncatalogued part include all technical specifications in name/spec.
+    parts lists exported names. points are mounting centres in assembled mm,
+    relative to the first part's motion. dimensions overrides preview sizes in mm.
+    For measured checks pass fit={"depth": mm} after exporting the mating part.
+    Repeating a name and spec updates that line. Supply its total quantity once."""
+    if int(qty) != qty or qty < 1:
+        raise ValueError("hardware qty must be a positive integer")
+    entry = {"qty": int(qty), "note": str(note)[:120] if note else None}
+    if re.match(r"^[a-z_]+\.[a-z_]+\.", str(name)):
+        import catalog
+        entry.update(catalog.get(name))
+        if spec:
+            entry["spec"] += " · " + str(spec)[:100]
+        if dimensions:
+            raise ValueError("Use the catalog size fields for dimensions, or a custom hardware name")
+    else:
+        entry.update(name=str(name)[:80], spec=str(spec)[:160] if spec else None,
+                     dimensions=_hardware_dimensions(f"{name} {spec or ''}"))
+    entry["parts"] = [parts] if isinstance(parts, str) else list(parts)
+    entry["points"] = [[float(v) for v in p] for p in points]
+    if any(len(p) != 3 or not all(map(math.isfinite, p)) for p in entry["points"]):
+        raise ValueError("hardware points must be finite XYZ triples")
+    sizes = entry["dimensions"]
+    for key, value in (dimensions or {}).items():
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("hardware dimensions must be positive mm")
+        sizes[key] = float(value)
+
+    def identity(h):
+        return h.get("catalog_id", h["name"]), h["spec"]
+
+    previous = next((h for h in _assembly["hardware"] if identity(h) == identity(entry)), None)
+    if fit is not None and ("catalog_id" not in entry or not isinstance(fit, dict)):
+        raise ValueError("fit requires a catalog ID and a dictionary of fit dimensions")
+    if "catalog_id" in entry:
+        import hardware_fit
+        owner = entry["parts"][0] if entry["parts"] else None
+        results = hardware_fit.checks(entry, _shapes.get(owner), _overlap, **(fit or {}))
+        if entry["points"]:
+            results["mount count"] = len(set(map(tuple, entry["points"]))) == len(entry["points"]) == entry["qty"]
+        # A replacement must not leave obsolete checks in the requirements
+        # report. Use an ordinal so parameter sweeps keep matching a changed ID.
+        number = previous["line"] if previous else 1 + max((h.get("line",0) for h in _assembly["hardware"]), default=0)
+        entry["line"] = number
+        prefix = f"Hardware {number} · "
+        if previous:
+            _requirements[:] = [r for r in _requirements if not r["name"].startswith(prefix)]
+            if not results:
+                with open(os.path.join(OUT,"requirements.json"),"w") as f:
+                    json.dump(_requirements,f,indent=1)
+        for label, passed in results.items():
+            requirement(prefix + entry["name"] + " · " + label, passed, "is", True, source=entry["catalog_id"])
+    _assembly["hardware"] = [h for h in _assembly["hardware"] if identity(h) != identity(entry)] + [entry]
     _save_assembly()
     return entry
 

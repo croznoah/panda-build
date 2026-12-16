@@ -1,4 +1,5 @@
 <script>
+    import { Vector3 } from "three";
     import { onMount, untrack } from "svelte";
     import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Check, Box, History, ScanEye, SlidersHorizontal, Move3d, Ruler, Scissors, FlipVertical2, Grab, ChevronDown, ChevronRight, GitCompareArrows } from "@lucide/svelte";
     import { faceLinks, facePlane, planeKey, usableLinks, dragTarget as resolveDrag } from "./push-pull.js";
@@ -24,7 +25,7 @@
     // drawn as a translucent ghost over them, for comparing versions. previewing: a
     // saved version is in view, so nothing can be picked.
     // progress: Panda's stage, plan, builds and latest check image for this design; live: it is working on it now.
-    let { previews = $bindable(), projectId, version, active, root = "", ghostRoot = null, previewing = false, canvas = { w: 220, d: 220, h: 250 }, edges = true, theme, progress = null, live = false, askPanda = null, filesVersion = 0, locked = false } = $props();
+    let { onhardware, previews = $bindable(), projectId, version, active, root = "", ghostRoot = null, previewing = false, canvas = { w: 220, d: 220, h: 250 }, edges = true, theme, progress = null, live = false, askPanda = null, filesVersion = 0, locked = false } = $props();
 
     // Each model Panda builds during a turn can be looked at again while it keeps working.
     const builds = $derived(!root && !previewing ? progress?.builds || [] : []);
@@ -394,7 +395,27 @@
     let paramsOpen = $state(localStorage.getItem("paramsOpen") === "1");
     let paramScope = $state(null);
     let motionOpen = $state(false);
-    let assembly = $state(null); // out/assembly.json
+    let assembly = $state.raw(null);
+    let located = $state.raw(null);
+    let pins = $state.raw([]);
+    export function locateHardware(row) {
+        layout = "assembled";
+        const names = row.parts.filter(n => parts.some(p => p.name === n));
+        hidden = new Set([...hidden].filter(n => !names.includes(n)));
+        viewer.setHidden(hidden);
+        // Points move with the first declared part, even when it is not in the model.
+        located = { ...row, parts: names, owner: row.parts[0] };
+        requestAnimationFrame(() => viewer?.frameAll());
+    }
+    $effect(() => {
+        version;
+        source;
+        projectId;
+        located = null;
+    });
+    $effect(() => {
+        if (!active || layout !== "assembled") located = null;
+    });
     let jointValues = $state({});
     let explode = $state(0);
     $effect(() => localStorage.setItem("paramsOpen", paramsOpen ? "1" : "0"));
@@ -415,9 +436,14 @@
         const names = new Set((next?.joints || []).map((j) => j.name));
         jointValues = Object.fromEntries(Object.entries(jointValues).filter(([k]) => names.has(k)));
         assembly = next;
+        onhardware(next?.hardware, !source && !previewing);
     }
+    // Only another design resets these, not a reload of this design's details.
+    let resetFor;
     $effect(() => {
-        projectId;
+        if (projectId === resetFor) return;
+        resetFor = projectId;
+        assembly = null;
         untrack(() => {
             jointValues = {};
             explode = 0;
@@ -446,7 +472,8 @@
         viewer.setPoses(poses);
     });
     $effect(() => {
-        if (!paramsOpen || !canParams) viewer?.setFocus(null);
+        if (located) viewer?.setFocus(new Set(located.parts));
+        else if (!paramsOpen || !canParams) viewer?.setFocus(null);
     });
     $effect(() => {
         if (!active) return;
@@ -457,7 +484,8 @@
                 e.preventDefault();
                 paramsOpen = !paramsOpen;
             } else if (e.key === "Escape" && !ui.picking) {
-                if (motionOpen) motionOpen = false;
+                if (located) located = null;
+                else if (motionOpen) motionOpen = false;
                 else if (section) section = null;
                 else if (showParams) paramsOpen = false;
             }
@@ -667,9 +695,14 @@
     const lengthText = $derived(measured && formatLength(measured.distance, unit));
     // A screen-space overlay keeps strokes and snap targets legible at any zoom.
     $effect(() => {
-        if (!viewer || !measuring || !active) return;
+        if (!viewer || (!measuring && !located) || !active) return;
         const view = viewer;
         view.onFrame = () => {
+            if (located) {
+                const pose = view.poses?.get(located.owner);
+                const next = located.points.map(p => view.toScreen(pose ? new Vector3(...p).applyMatrix4(pose).toArray() : p));
+                if (next.length !== pins.length || next.some((p,i) => p?.x !== pins[i]?.x || p?.y !== pins[i]?.y)) pins = next;
+            }
             const points = target ? [...marks, target] : marks;
             if (!points.length && !projected.length) return;
             const next = points.map((m) => view.toScreen(m.point));
@@ -679,6 +712,7 @@
         };
         return () => {
             view.onFrame = null;
+            pins = [];
             projected = [];
         };
     });
@@ -765,6 +799,13 @@
 
     <div class="workspace" class:side={showParams} bind:clientWidth={workspaceWidth}>
         <div class="canvas" class:ready={loaded} bind:this={host}></div>
+
+        {#if located}
+            {#each pins as pin}
+                {#if pin}<i class="mount" style:left={pin.x + "px"} style:top={pin.y + "px"}></i>{/if}
+            {/each}
+            <button class="location btn" onclick={() => located = null} title="Clear hardware highlight">{located.name} <X size={14}/></button>
+        {/if}
 
         {#if !parts.length && !planned.length && loaded && !loading}
             <div class="hint">
@@ -1129,6 +1170,8 @@
 {/if}
 
 <style>
+    .mount { position:absolute; transform:translate(-50%,-50%); width:14px; height:14px; border-radius:50%; background:#ff722d; border:2px solid white; box-shadow:0 0 0 5px #ff722d55,0 2px 5px #0004; pointer-events:none; }
+    .location { position:absolute; left:50%; transform:translateX(-50%); top:65px; background:var(--raised); box-shadow:var(--shadow); z-index:2; }
     .model {
         position: relative;
         flex: 1;

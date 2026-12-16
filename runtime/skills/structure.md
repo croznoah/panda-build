@@ -120,12 +120,10 @@ panda.joint("hinge", "box", "lid", kind="revolute", origin=(0, -BOX_D / 2, HINGE
 panda.joint("drawer", "frame", "drawer", kind="slider", axis=(0, -1, 0), range=(0, 80))
 panda.motion_check("hinge")        # sweeps the range; prints and saves where parts collide and the closest approach
 panda.joint("gear_b", "frame", "gear_b", kind="revolute", origin=(30, 0, 5), axis=(0, 0, 1), range=(-720, 720), follows="gear_a", ratio=-0.5)  # coupled: turns with gear_a
-panda.hardware("M3 x 8 socket screw", 4, spec="ISO 4762")
-panda.hardware("Magnet", 2, spec="6 x 3 mm N52", note="glue in")
 - Parent and child are export names. The axis follows the right-hand rule: check with render after posing, or read motion_check, that positive values open the part away from its parent.
 - The user moves joints and explodes the assembly in the viewer; motion_check's clashes show in red on the slider. A clash is a design bug: fix the geometry or the range, not the check.
 - follows= and ratio= couple a joint to another (gears, a cam and its follower, linkages): the user drives the leader and the follower moves with it, and motion_check on the leader checks both.
-- List every bought part with hardware(): it is the user's bill of materials.
+- Only if the design requires hardware, load skill hardware and declare each in model.py with panda.hardware using its catalog ID.
 
 # Checks the user can trust
 panda.min_wall("box", 1.6)                       # thinnest wall of the exported part, as a requirement
