@@ -310,6 +310,8 @@
         </div>
     </header>
 
+    <!-- Only the page scrolls, so the header (and its window controls) spans the full window. -->
+    <div class="scroll">
     <main>
         {#if info && (!info.hasKey || !info.sandbox)}
             <div class="notice">
@@ -375,6 +377,7 @@
             {@render designs(others)}
         {/if}
     </main>
+    </div>
 </div>
 
 {#if renaming}
@@ -395,7 +398,8 @@
         --h-muted: #656c78;
         --h-shadow: 0 4px 18px #2026360f, 0 1px 3px #2026360a;
         height: 100%;
-        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
         background: var(--h-bg);
         color: var(--h-ink);
         font-weight: 500;
@@ -428,24 +432,32 @@
     }
 
     /* Header */
+    .scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+    }
     header {
-        position: sticky;
-        top: 0;
+        flex: none;
+        position: relative;
         z-index: 5;
         display: grid;
         grid-template-columns: 1fr minmax(220px, 520px) 1fr;
         align-items: center;
         gap: 26px;
         height: 80px;
-        padding: 0 4%;
+        /* The window controls sit 14px from the window's edge, as in the editor;
+           the brand keeps its 4% inset (.brand) so the search stays centred. */
+        padding: 0 14px;
         background: var(--h-bg);
         border-bottom: 1px solid var(--h-line);
     }
     /* Clear the macOS traffic lights. */
-    :global(.mac-lights) header {
-        padding-left: max(4%, var(--lights));
+    :global(.mac-lights) .brand {
+        margin-left: max(calc(4vw - 14px), calc(var(--lights) - 14px));
     }
     .brand {
+        margin-left: calc(4vw - 14px);
         display: flex;
         align-items: center;
         gap: 10px;
