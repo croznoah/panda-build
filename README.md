@@ -66,7 +66,7 @@ Requirements: `uv` for the Python runtime and Node 22. Linux also needs `bwrap` 
 - **Skills.** Focused modeling guides in `runtime/skills/*.md` (front matter: `name`, `description`). The agent sees the list in its `skill` tool and loads one when the design needs it, so the system prompt stays short. Add a file to add a skill.
 - **Visual self-checks.** The `render` tool draws labeled orthographic views (with a 10 mm grid, scale bar, optional section cut, optional zoom onto one region and the reference photo alongside), so the agent compares its model to the source and fixes mismatches.
 
-Designs are saved in `~/Documents/Panda Build/<date-id>/`: `model.py`, `notes.md` (research and plan), `refs/` (downloads) and `out/` (exports). Chats (`.panda/threads/`), version snapshots and the Drive thumbnail live in each folder's `.panda/` subfolder.
+Designs are saved in `~/Documents/Panda Build/<date-id>/`: `model.py`, `notes.md` (research and plan), `refs/` (downloads) and `out/` (build outputs). The Export menu saves into top-level folders of the design (`stl/`, `step/`, `drawings/`, `bom/`, `reports/`…) and the toast links to the file; version snapshots leave those folders alone. Chats (`.panda/threads/`), version snapshots and the Drive thumbnail live in each folder's `.panda/` subfolder.
 
 ## Layout
 

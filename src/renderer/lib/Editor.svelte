@@ -136,33 +136,31 @@
     });
     const elapsed = $derived(runStarted ? (now - runStarted) / 1000 : usage?.seconds ?? null);
 
-    // Export: pick a folder, then the button spins while files are written (drawings take a few seconds).
+    // Export: files go into a top-level folder of the design (stl/, drawings/…), and the
+    // toast links to it, so the design folder is where people find what they made.
     let exporting = $state(null); // kind being exported
+    const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
     const EXPORTS = {
-        stl: { done: (n) => `Exported ${n} print-ready STL file${n === 1 ? "" : "s"}.` },
-        step: { done: (n) => `Exported ${n} STEP file${n === 1 ? "" : "s"}.` },
-        iges: { done: (n) => `Exported ${n} IGES file${n === 1 ? "" : "s"}.` },
-        brep: { done: (n) => `Exported ${n} BREP file${n === 1 ? "" : "s"}.` },
-        "3mf": { done: () => "Exported a 3MF with every part, ready for your slicer." },
-        glb: { done: () => "Exported a glTF scene (GLB, in metres)." },
-        obj: { done: (n) => `Exported ${n} OBJ mesh${n === 1 ? "" : "es"}.` },
-        ply: { done: (n) => `Exported ${n} PLY mesh${n === 1 ? "" : "es"}.` },
-        drawings: { done: () => "Exported drawings (PDF) and 1:1 DXF views." },
-        bom: { done: () => "Exported the bill of materials (CSV)." },
+        stl: { done: (n) => `Saved ${plural(n, "print-ready STL file")}` },
+        step: { done: (n) => `Saved ${plural(n, "STEP file")}` },
+        iges: { done: (n) => `Saved ${plural(n, "IGES file")}` },
+        brep: { done: (n) => `Saved ${plural(n, "BREP file")}` },
+        "3mf": { done: () => "Saved a 3MF with every part" },
+        glb: { done: () => "Saved a glTF scene (GLB, in metres)" },
+        obj: { done: (n) => `Saved ${plural(n, "OBJ mesh", "OBJ meshes")}` },
+        ply: { done: (n) => `Saved ${plural(n, "PLY mesh", "PLY meshes")}` },
+        drawings: { done: () => "Saved drawings (PDF) and 1:1 DXF views" },
+        bom: { done: () => "Saved the bill of materials (CSV)" },
     };
     async function runExport(kind) {
         if (exporting) return;
-        const pick = await window.panda.files.exportDir(meta.id, kind);
-        if (pick?.error) return notify(pick.error);
-        if (!pick?.dir) return;
         exporting = kind;
         try {
-            const r = await window.panda.files.exportAll(meta.id, kind, pick.dir);
+            const r = await window.panda.files.exportAll(meta.id, kind);
             if (r?.error) return notify(r.error);
-            const actions = [];
-            if (r.primary) actions.push({ label: kind === "drawings" ? "Open PDF" : "Open", run: () => window.panda.files.openExported(r.primary, "open") });
-            actions.push({ label: "Show in folder", run: () => window.panda.files.openExported(r.files[0], "reveal") });
-            notify(EXPORTS[kind].done(r.files.length), actions);
+            const actions = [{ label: "Show in folder", link: true, run: () => window.panda.files.openExported(r.primary || r.files[0], "reveal") }];
+            if (kind === "drawings") actions.push({ label: "Open PDF", run: () => window.panda.files.openExported(r.primary, "open") });
+            notify(`${EXPORTS[kind].done(r.files.length)} to ${r.folder}/`, actions);
         } catch {
             notify("Export failed. Try again.");
         } finally {
@@ -347,6 +345,7 @@
                 {preview}
                 bind:compare
                 onrestore={restore}
+                {notify}
             />
         </main>
     </div>

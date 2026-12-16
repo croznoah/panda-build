@@ -6,7 +6,7 @@
     import ViewCube from "./ViewCube.svelte";
     import Segmented from "./Segmented.svelte";
 
-    let { previews = new Map(), projectId, modelVersion, active, running, theme, askPanda } = $props();
+    let { previews = new Map(), projectId, modelVersion, active, running, theme, askPanda, notify } = $props();
     const kinds = { connector:"Axial connector", spring:"Spring", stop:"One-sided stop", convection:"Convection", radiation:"Emissivity", impact:"Impact face", fixed:"Fixed", support:"Restrained", pin:"Radial pin", force:"Force", pressure:"Pressure", torque:"Torque", gravity:"Gravity", mass:"Attached mass", displacement:"Enforced move", temperature:"Temperature", heat:"Heat input" };
     const units = { connector:"N/mm", spring:"N/mm", stop:"N/mm", convection:"W/m²K", force:"N", pressure:"MPa", torque:"N·mm", heat:"W", temperature:"°C", gravity:"1 g", mass:"g", displacement:"mm" };
     const types = { Plastic:"Plastic deformation", Impact:"Plane impact", Harmonic:"Forced response", Nonlinear:"Finite deformation", Thermoelastic:"Thermal stress", Static:"Static stress", Modal:"Natural frequencies", Thermal:"Heat transfer", Buckling:"Linear buckling", Fatigue:"Fatigue", Drop:"Drop impact", Motion:"Hinge motion", Topology:"Topology", Flow:"Creeping flow", Mechanism:"Mechanism", TimeHistory:"Transient response", RandomVibration:"Random vibration", Insertion:"Snap-fit insertion", PrintWarp:"Print warping", Shell:"Thin-wall shell", Airflow:"Airflow & cooling" };
@@ -352,9 +352,12 @@
         busy = "report";
         error = "";
         try {
-            const reply = await window.panda.simulation(projectId, {action:"report", key:result.id});
+            const reply = await window.panda.simulation(projectId, {action:"report", key:result.id, name:studyName(study) + " " + study.part});
             if (reply.error) throw Error(reply.error);
-            if (reply.path) await window.panda.files.openExported(reply.path, "open");
+            if (reply.path) notify?.(`Saved the simulation report to ${reply.folder}/`, [
+                { label:"Show in folder", link:true, run:() => window.panda.files.openExported(reply.path, "reveal") },
+                { label:"Open PDF", run:() => window.panda.files.openExported(reply.path, "open") },
+            ]);
         } catch (e) {
             error = e.message;
         } finally {

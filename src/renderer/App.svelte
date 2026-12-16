@@ -5,6 +5,7 @@
     import Editor from "./lib/Editor.svelte";
     import Settings from "./lib/Settings.svelte";
     import Lightbox from "./lib/Lightbox.svelte";
+    import { FolderOpen } from "@lucide/svelte";
     import { startRenderService, makeThumb } from "./lib/render-service.js";
     import { ui, transition, clearPicks } from "./lib/ui.svelte.js";
 
@@ -380,7 +381,9 @@
         <div class="toast" class:actions={toast.actions?.length} role="status" onpointerenter={() => clearTimeout(toastTimer)} onpointerleave={armToast}>
             <span>{toast.text}</span>
             {#each toast.actions || [] as a}
-                <button onclick={() => { a.run(); toast = null; }}>{a.label}</button>
+                <button class:link={a.link} onclick={() => { a.run(); toast = null; }}>
+                    {#if a.link}<FolderOpen size={14} strokeWidth={2.2} />{/if}{a.label}
+                </button>
             {/each}
         </div>
     {/key}
@@ -433,6 +436,21 @@
     }
     .toast button:hover {
         background: color-mix(in srgb, currentColor 26%, transparent);
+    }
+    /* "Show in folder": a link, so the file's place in the design folder reads as the point. */
+    .toast button.link {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 0 8px;
+        background: none;
+        text-decoration: underline;
+        text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+        text-underline-offset: 3px;
+    }
+    .toast button.link:hover {
+        background: none;
+        text-decoration-color: currentColor;
     }
     @keyframes toast {
         from {

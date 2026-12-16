@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { shades, themeOf } from "../renderer/lib/theme-color.js";
-import { Store, resolveIn, DEFAULT_CANVAS } from "./store.js";
+import { Store, resolveIn, DEFAULT_CANVAS, EXPORT_FOLDERS } from "./store.js";
 import { Sandbox } from "./sandbox.js";
 import { AgentBrowser } from "./agent-browser.js";
 import { createAdblock } from "./adblock.js";
@@ -859,32 +859,21 @@ function registerIpc() {
         const buf = fs.readFileSync(file);
         return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     });
-    // Export runs in two steps so the UI can show progress only while files are written:
-    // the user picks a folder (files:exportDir), then files:export writes into it.
-    // Only folders picked here and files written here can be opened afterwards.
+    // Exports are written into top-level folders of the design (stl/, step/, drawings/…;
+    // EXPORT_FOLDERS), so the design folder holds everything people make from it.
+    // Only files written here can be opened or revealed afterwards.
     const CONVERT_FORMATS = new Set(["iges", "brep", "3mf", "obj", "ply", "glb"]);
-    const exportDirs = new Set();
     const exported = new Set();
-    ipcMain.handle("files:exportDir", async (_e, id, kind) => {
-        if (!modelInfo(store.dir(id)).parts.some((p) => !p.reference)) return { error: "Build the model first: there are no parts to export." };
-        const label = kind === "drawings" ? "drawings" : kind === "bom" ? "bill of materials" : `${kind === "glb" ? "glTF" : String(kind).toUpperCase()} files`;
-        const { canceled, filePaths } = await dialog.showOpenDialog(win, {
-            title: `Export ${label}`,
-            buttonLabel: "Export here",
-            properties: ["openDirectory", "createDirectory"],
-            defaultPath: app.getPath("downloads"),
-        });
-        if (canceled || !filePaths[0]) return { canceled: true };
-        exportDirs.add(filePaths[0]);
-        return { dir: filePaths[0] };
-    });
-    ipcMain.handle("files:export", async (_e, id, kind, target) => {
-        if (!exportDirs.has(target)) return { error: "Choose a folder to export to." };
+    const fileBase = (title) => String(title || "").replace(/[^\w -]+/g, "").trim().replace(/\s+/g, "-").slice(0, 40) || "panda";
+    ipcMain.handle("files:export", async (_e, id, kind) => {
         const dir = store.dir(id);
         const parts = modelInfo(dir).parts.filter((p) => !p.reference);
         if (!parts.length) return { error: "Build the model first: there are no parts to export." };
+        if (!EXPORT_FOLDERS[kind] || kind === "report") return { error: "Unknown export format." };
         const meta = store.meta(id);
-        const base = meta.title.replace(/[^\w -]+/g, "").trim().replace(/\s+/g, "-").slice(0, 40) || "panda";
+        const base = fileBase(meta.title);
+        const folder = EXPORT_FOLDERS[kind];
+        const target = path.join(dir, folder);
         const written = [];
         const copy = (src, name) => {
             if (!fs.existsSync(src)) return;
@@ -893,23 +882,23 @@ function registerIpc() {
             written.push(out);
         };
         try {
+            fs.mkdirSync(target, { recursive: true });
             if (kind === "drawings") {
                 const r = await makeDrawings(id);
                 if (r.error) return { error: r.error };
-                const folder = path.join(dir, "out", "drawings");
-                copy(path.join(folder, "drawings.pdf"), `${base}-drawings.pdf`);
-                for (const p of parts) copy(path.join(folder, `${p.name}.dxf`), `${base}-${p.name}.dxf`);
+                const from = path.join(dir, "out", "drawings");
+                copy(path.join(from, "drawings.pdf"), `${base}-drawings.pdf`);
+                for (const p of parts) copy(path.join(from, `${p.name}.dxf`), `${base}-${p.name}.dxf`);
             } else if (kind === "bom") {
                 const out = path.join(target, `${base}-bom.csv`);
                 fs.writeFileSync(out, bomCsv(bomOf(dir)));
                 written.push(out);
             } else if (kind === "step" || kind === "stl") {
-                const ext = kind === "step" ? "step" : "stl";
-                for (const p of parts) copy(path.join(dir, kind === "step" ? `out/step/${p.name}.step` : `out/print/${p.name}.stl`), `${base}-${p.name}.${ext}`);
+                for (const p of parts) copy(path.join(dir, kind === "step" ? `out/step/${p.name}.step` : `out/print/${p.name}.stl`), `${base}-${p.name}.${kind}`);
             } else if (CONVERT_FORMATS.has(kind)) {
                 // Other neutral formats are converted from the STEP files in the runtime.
-                const folder = path.join(dir, "out", "export", kind);
-                fs.rmSync(folder, { recursive: true, force: true });
+                const from = path.join(dir, "out", "export", kind);
+                fs.rmSync(from, { recursive: true, force: true });
                 const colors = shades(themeOf(meta), parts.length).join(",");
                 const r = await sandbox.run(dir, `python -W ignore -m convert export --fmt ${kind} --parts ${shq(parts.map((p) => p.name).join(","))} --colors ${shq(colors)} --out ${shq("out/export/" + kind)} --base ${shq(base)}`, {
                     timeoutMs: 180000,
@@ -918,19 +907,24 @@ function registerIpc() {
                 const line = r.output.trim().split("\n").reverse().find((l) => l.startsWith("{"));
                 const result = line ? JSON.parse(line) : null;
                 if (!result?.ok) return { error: "Export failed: " + (result?.error || r.output.trim().split("\n").slice(-1)[0] || "unknown error").slice(0, 300) };
-                for (const f of fs.readdirSync(folder)) copy(path.join(folder, f), f);
-            } else {
-                return { error: "Unknown export format." };
+                for (const f of fs.readdirSync(from)) copy(path.join(from, f), f);
             }
         } catch (error) {
             return { error: "Export failed: " + error.message };
         }
         if (!written.length) return { error: "Nothing was exported. Rebuild the model and try again." };
+        // An earlier export may hold parts that no longer exist: remove our own files
+        // (this design's name, the same file types) that this export did not write.
+        const kept = new Set(written.map((f) => path.basename(f)));
+        const types = new Set(written.map((f) => path.extname(f).toLowerCase()));
+        for (const name of fs.readdirSync(target)) {
+            if (kept.has(name) || !types.has(path.extname(name).toLowerCase())) continue;
+            if (name.startsWith(base + "-") || name.startsWith(base + ".")) fs.rmSync(path.join(target, name), { force: true });
+        }
         for (const f of written) exported.add(f);
-        exported.add(target);
         // The drawings PDF is the file people want to look at; otherwise one file or the folder.
         const primary = kind === "drawings" ? written[0] : written.length === 1 ? written[0] : null;
-        return { ok: true, folder: target, files: written, primary };
+        return { ok: true, folder, files: written, primary };
     });
     ipcMain.handle("files:openExported", (_e, target, mode) => {
         if (!exported.has(target)) return false;
@@ -967,15 +961,15 @@ function registerIpc() {
         try {
             const reply = await worker.request(request, 180000);
             if (reply.error || request.action !== "report") return reply;
-            const { canceled, filePath } = await dialog.showSaveDialog(win, {
-                title: "Export simulation report",
-                defaultPath: path.join(app.getPath("downloads"), "simulation.pdf"),
-                filters: [{ name: "PDF", extensions: ["pdf"] }],
-            });
-            if (canceled || !filePath) return { canceled: true };
+            // Saved in reports/, named for the design, the study and the run.
+            const study = fileBase(request.name).toLowerCase();
+            const run = /^[a-z0-9]{6,}$/i.test(request.key || "") ? "-" + request.key.slice(0, 6) : "";
+            const folder = EXPORT_FOLDERS.report;
+            fs.mkdirSync(path.join(dir, folder), { recursive: true });
+            const filePath = path.join(dir, folder, `${fileBase(store.meta(id).title)}-${study}${run}.pdf`);
             fs.copyFileSync(resolveIn(dir, "simulation/report.pdf"), filePath);
             exported.add(filePath);
-            return { path: filePath };
+            return { path: filePath, folder };
         } catch (error) {
             return { error: error.message };
         } finally {

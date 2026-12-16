@@ -14,7 +14,7 @@
     import { ghostColor } from "./theme-color.js";
     import { ui } from "./ui.svelte.js";
 
-    let { askPanda, projectId, canvas, theme, edges, tab = $bindable(), modelVersion, filesVersion, running, preview, compare = $bindable("version"), onrestore, progress = null, live = false } = $props();
+    let { askPanda, projectId, canvas, theme, edges, tab = $bindable(), modelVersion, filesVersion, running, preview, compare = $bindable("version"), onrestore, progress = null, live = false, notify } = $props();
     let width = $state(900);
     let previews = $state.raw(new Map());
     let simulationOpened = $state(false);
@@ -122,7 +122,7 @@
         {#if simulationOpened && !preview}
             <div class="pane" class:shown={tab === "simulation"}>
                 {#key projectId}
-                    <Simulation {previews} {projectId} {modelVersion} {theme} {askPanda} {running} active={tab === "simulation"} />
+                    <Simulation {previews} {projectId} {modelVersion} {theme} {askPanda} {running} {notify} active={tab === "simulation"} />
                 {/key}
             </div>
         {/if}

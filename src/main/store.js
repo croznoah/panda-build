@@ -10,9 +10,16 @@ import { updateRevisions } from "./revisions.js";
 /** Default canvas: the build volume of a common 220 mm printer. */
 export const DEFAULT_CANVAS = { w: 220, d: 220, h: 250 };
 
+/**
+ * The Export menu saves into these top-level folders of the design, so people
+ * find their files next to the design instead of in Downloads.
+ */
+export const EXPORT_FOLDERS = { stl: "stl", "3mf": "3mf", step: "step", iges: "iges", brep: "brep", glb: "gltf", obj: "obj", ply: "ply", drawings: "drawings", bom: "bom", report: "reports" };
+
 // Working files that make up a design version. References are downloads that
-// never change, so they stay out of snapshots.
-const SKIP = new Set([".panda", "refs", ".cache"]);
+// never change, and exports are the user's own copies that restoring must not
+// remove, so both stay out of snapshots.
+const SKIP = new Set([".panda", "refs", ".cache", ...Object.values(EXPORT_FOLDERS)]);
 function walkFiles(dir, rel = "", out = []) {
     for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
         const p = rel ? `${rel}/${e.name}` : e.name;
