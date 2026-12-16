@@ -1,8 +1,9 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Check, Box, History, ScanEye, SlidersHorizontal, Move3d, Ruler, Scissors, FlipVertical2, Grab, ChevronRight, GitCompareArrows } from "@lucide/svelte";
+    import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Check, Box, History, ScanEye, SlidersHorizontal, Move3d, Ruler, Scissors, FlipVertical2, Grab, ChevronDown, ChevronRight, GitCompareArrows } from "@lucide/svelte";
     import { faceLinks, facePlane, planeKey, usableLinks, dragTarget as resolveDrag } from "./push-pull.js";
-    import { measureBetween, mm } from "./measure.js";
+    import Menu from "./Menu.svelte";
+    import { formatLength, lengthUnits, measureBetween, mm } from "./measure.js";
     import ParamsPanel from "./ParamsPanel.svelte";
     import AssemblyControls from "./AssemblyControls.svelte";
     import { jointPoses, explodePoses, combinePoses } from "./assembly.js";
@@ -467,9 +468,16 @@
 
     // ---- measure and section ---------------------------------------------
     let measuring = $state(false);
+    let unit = $state.raw(lengthUnits[0]);
+    let unitMenu = $state.raw(null);
+    function toggleUnits(e) {
+        const anchor = e.currentTarget;
+        const rect = anchor.getBoundingClientRect();
+        unitMenu = unitMenu ? null : { anchor, x: Math.max(8, Math.min(innerWidth - 208, rect.left - 70)), y: rect.bottom + 10 };
+    }
     let marks = $state([]); // up to two measured points
-    let markSeq = 0;
-    let labelEl = $state();
+    let target = $state.raw(null);
+    let projected = $state.raw([]);
     let section = $state(null); // { axis, at, flip } while cutting
     let sectionSpan = $state({ min: 0, max: 100 });
     $effect(() => {
@@ -638,46 +646,44 @@
         return () => removeEventListener("keydown", key, true);
     });
     $effect(() => {
-        viewer?.setMeasuring(measuring && active, onMeasure);
+        viewer?.setMeasuring(measuring && active, onMeasure, (hit) => (target = hit));
         if (!measuring) marks = [];
-    });
-    $effect(() => {
-        viewer?.setMeasureMarks(marks.map((m) => m.point));
+        if (!measuring || !active) unitMenu = null;
     });
     $effect(() => {
         projectId;
         layout;
         untrack(() => {
             marks = [];
+            target = null;
             section = null;
         });
     });
     $effect(() => {
         viewer?.setSection(section ? { ...section } : null);
     });
-    const measured = $derived(marks.length === 2 ? measureBetween(marks[0], marks[1]) : null);
-    // Keep the distance label on the middle of the line as the view moves.
+    const end = $derived(marks[1] ?? target);
+    const measured = $derived(marks[0] && end ? measureBetween(marks[0], end) : null);
+    const lengthText = $derived(measured && formatLength(measured.distance, unit));
+    // A screen-space overlay keeps strokes and snap targets legible at any zoom.
     $effect(() => {
-        if (!viewer) return;
-        viewer.onFrame = () => {
-            if (!labelEl || marks.length < 2) return;
-            const mid = [0, 1, 2].map((i) => (marks[0].point[i] + marks[1].point[i]) / 2);
-            const s = viewer.toScreen(mid);
-            labelEl.style.visibility = s ? "visible" : "hidden";
-            if (s) labelEl.style.transform = `translate(${s.x}px, ${s.y}px) translate(-50%, -140%)`;
+        if (!viewer || !measuring || !active) return;
+        const view = viewer;
+        view.onFrame = () => {
+            const points = target ? [...marks, target] : marks;
+            if (!points.length && !projected.length) return;
+            const next = points.map((m) => view.toScreen(m.point));
+            if (next.length !== projected.length || next.some((p, i) => p?.x !== projected[i]?.x || p?.y !== projected[i]?.y)) {
+                projected = next;
+            }
         };
-        return () => viewer && (viewer.onFrame = null);
+        return () => {
+            view.onFrame = null;
+            projected = [];
+        };
     });
-    async function onMeasure(hit) {
-        if (!hit) return;
-        const mark = { ...hit, feature: null, id: ++markSeq };
-        marks = marks.length >= 2 ? [mark] : [...marks, mark];
-        // Name the feature under the click from the exact B-rep (the assembled working files only).
-        if (layout === "assembled" && canPick && parts.some((p) => p.name === hit.part && !p.reference)) {
-            const r = await window.panda.pick(projectId, { part: hit.part, point: hit.local, tol: hit.tol });
-            const i = marks.findIndex((m) => m.id === mark.id);
-            if (i >= 0 && r?.label) marks[i] = { ...marks[i], feature: r.label };
-        }
+    function onMeasure(hit) {
+        if (hit) marks = marks.length === 2 ? [hit] : [...marks, hit];
     }
     function toggleMotion() {
         if (!motionOpen) {
@@ -721,8 +727,7 @@
         addEventListener("keydown", key, true);
         return () => removeEventListener("keydown", key, true);
     });
-    const markText = (m) => [m.feature ? m.feature[0].toUpperCase() + m.feature.slice(1) : "Point", m.wall != null ? `wall ${mm(m.wall)} mm` : null].filter(Boolean).join(" · ");
-    const at = (m) => m.point.map((v) => v.toFixed(1)).join(", ");
+
 
     // Selecting takes over the view: the layout switch and parts list step aside.
     const selecting = $derived(ui.picking && canPick);
@@ -833,21 +838,18 @@
             {#if (measuring || pushing) && !selecting}
                 <div class="measure-wrap" transition:slide={{ duration: ms(200), easing: cubicOut }}>
                     {#if measuring}
-                        <div class="measure-bar" role="status" aria-live="polite">
-                            <Ruler size={14} />
-                            {#if !marks.length}
-                                <span>Select two points to measure the distance.</span>
-                            {:else if marks.length === 1}
-                                <span><b>{markText(marks[0])}</b> <span class="muted">at {at(marks[0])}</span></span>
-                                <span class="muted">· click a second point</span>
-                            {:else if measured}
-                                <span><strong>{mm(measured.distance)} mm</strong></span>
-                                <span class="muted">X {mm(measured.dx)} · Y {mm(measured.dy)} · Z {mm(measured.dz)}</span>
-                                {#if measured.gap != null}<span>· faces {mm(measured.gap)} mm apart</span>{:else if measured.angle != null}<span>· faces at {measured.angle.toFixed(1)}°</span>{/if}
-                            {/if}
-                            {#if marks.length === 2 && (marks[0].feature || marks[1].feature)}
-                                <span class="muted feat">{markText(marks[0])} → {markText(marks[1])}</span>
-                            {/if}
+                        <div class="measure-bar ruler">
+                            <span class="ruler-icon"><Ruler size={17} /></span>
+                            <span class="readout" role="status" aria-live={target ? "off" : "polite"}>
+                                {#if measured}
+                                    <strong>{lengthText}</strong>
+                                {:else}
+                                    {marks.length ? "Select end" : "Select start"}
+                                {/if}
+                            </span>
+                            <button class="unit" aria-label="Length unit, {unit.label}" aria-haspopup="menu" aria-expanded={!!unitMenu} onclick={toggleUnits}>
+                                {unit.symbol} <ChevronDown size={13} />
+                            </button>
                             <button class="done" onclick={() => (measuring = false)} title="Stop measuring (Esc)">Done</button>
                         </div>
                     {:else}
@@ -876,8 +878,36 @@
                 </div>
             {/if}
         </div>
-        {#if measuring && !selecting && marks.length === 2 && measured}
-            <span class="measure-label" bind:this={labelEl}>{mm(measured.distance)} mm</span>
+        {#if measuring && !selecting}
+            {@const a = projected[0]}
+            {@const b = projected[1]}
+            {@const hover = target && projected[marks.length]}
+            <svg class="dimensions" width="100%" height="100%" aria-hidden="true">
+                {#if measured && a && b}
+                    <g class:preview={marks.length === 1}>
+                        <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="white" stroke-width="4" />
+                        <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke-width="2" />
+                    </g>
+                {/if}
+                {#each marks as _, i}
+                    {@const p = projected[i]}
+                    {#if p}<circle cx={p.x} cy={p.y} r="5" stroke="white" stroke-width="2" />{/if}
+                {/each}
+                {#if hover}
+                    <g transform="translate({hover.x} {hover.y})">
+                        <circle r={target.snapped ? 13 : 10} stroke="none" fill-opacity="0.2" />
+                        <circle r={target.snapped ? 9 : 7} fill="none" stroke="white" stroke-width="3.5" />
+                        <circle r={target.snapped ? 9 : 7} fill="none" stroke-width={target.snapped ? 2.5 : 1.5} />
+                        <circle r={target.snapped ? 4 : 2.5} stroke="none" />
+                    </g>
+                {/if}
+            </svg>
+            {#if measured && a && b}
+                <span class="measure-label" class:vertical={Math.abs(a.y - b.y) > Math.abs(a.x - b.x)} style:left="{(a.x + b.x) / 2}px" style:top="{(a.y + b.y) / 2}px">{lengthText} {unit.symbol}</span>
+            {/if}
+            {#if hover && target.snapped}
+                <span class="measure-label target" style:left="{hover.x}px" style:top="{hover.y}px">Corner</span>
+            {/if}
         {/if}
         {#if motionOpen && canMove && !selecting}
             <AssemblyControls {joints} {parts} bind:values={jointValues} bind:explode onclose={() => (motionOpen = false)} />
@@ -1088,6 +1118,16 @@
     </div>
 </div>
 
+{#if unitMenu}
+    <Menu {...unitMenu} onclose={() => (unitMenu = null)}
+        items={lengthUnits.map((option) => ({
+            label: `${option.label} (${option.symbol})`,
+            role: "menuitemradio",
+            checked: option === unit,
+            onclick: () => (unit = option),
+        }))} />
+{/if}
+
 <style>
     .model {
         position: relative;
@@ -1203,6 +1243,7 @@
     .measure-wrap {
         max-width: 100%;
     }
+    .measure-wrap:has(.ruler) { width: min(288px, 100%); }
     .measure-bar {
         animation: fade 160ms var(--ease);
         transition: color 150ms;
@@ -1229,25 +1270,87 @@
         font-family: var(--mono);
         font-weight: 650;
     }
-    .measure-bar b {
-        font-weight: 600;
-    }
     .measure-bar .muted {
         color: var(--muted);
-    }
-    .measure-bar .feat {
-        flex-basis: 100%;
-        font-size: 11.5px;
     }
     .measure-bar .done {
         margin-left: auto;
     }
+    .measure-bar.ruler {
+        flex-wrap: nowrap;
+        gap: 8px;
+        padding: 8px;
+        border-radius: 16px;
+    }
+    .ruler-icon {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        background: #f0802e1a;
+        color: #ef7925;
+    }
+    .readout {
+        font-size: 13px;
+        font-weight: 550;
+        white-space: nowrap;
+    }
+    .readout strong {
+        font: 700 23px/1.1 var(--sans);
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.035em;
+    }
+    .unit {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        min-width: 44px;
+        height: 30px;
+        padding: 0 5px;
+        border-radius: 9px;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--text-2);
+    }
+    .unit:hover, .unit[aria-expanded="true"] { background: var(--accent-bg); }
+    .unit :global(svg) { color: var(--muted); }
+    @container model (max-width: 310px) {
+        .ruler-icon { display: none; }
+        .readout strong { font-size: 19px; }
+    }
+    .ruler .done {
+        border-radius: 10px;
+        background: var(--accent-bg);
+        color: var(--text);
+    }
+    .ruler .done:hover { background: var(--line-2); }
+    .dimensions {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        fill: #f0802e;
+        stroke: #f0802e;
+        filter: drop-shadow(0 1px 2px #0005);
+    }
+    .dimensions .preview { stroke-dasharray: 6 4; }
+    .measure-label.vertical {
+        transform: translate(16px, -50%);
+    }
+    .measure-label.target {
+        transform: translate(-50%, 18px);
+        background: var(--raised);
+        color: var(--text);
+        font: 600 12px var(--sans);
+    }
     .measure-label {
+        transform: translate(-50%, calc(-100% - 16px));
+        box-shadow: var(--shadow-sm);
         animation: fade 140ms var(--ease);
         position: absolute;
-        left: 0;
-        top: 0;
-        padding: 2px 7px;
+        padding: 4px 9px;
         border-radius: 7px;
         background: var(--accent);
         color: var(--on-accent);
@@ -1255,7 +1358,7 @@
         font-size: 11.5px;
         font-weight: 650;
         pointer-events: none;
-        z-index: 3;
+        z-index: 1;
         white-space: nowrap;
     }
     .tools {

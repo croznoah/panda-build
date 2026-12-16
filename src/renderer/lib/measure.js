@@ -24,3 +24,17 @@ export function mm(v) {
     if (v == null || !Number.isFinite(v)) return "–";
     return Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2);
 }
+
+// Keep geometry in millimetres and convert only when rendering a length.
+export const lengthUnits = [
+    { symbol: "mm", label: "Millimeters", scale: 1, decimals: 2 },
+    { symbol: "cm", label: "Centimeters", scale: 10, decimals: 3 },
+    { symbol: "m", label: "Meters", scale: 1000, decimals: 5 },
+    { symbol: "in", label: "Inches", scale: 25.4, decimals: 3 },
+    { symbol: "ft", label: "Feet", scale: 304.8, decimals: 4 },
+];
+
+export function formatLength(distance, unit) {
+    if (unit.symbol === "mm") return mm(distance);
+    return String(Number((distance / unit.scale).toFixed(unit.decimals)));
+}

@@ -432,6 +432,7 @@ export class Viewer {
             if (this.focusing) this.stepFocus();
             this.controls.update();
             this.renderer.render(this.scene, this.camera);
+            this.measureHandlers?.update();
             this.onFrame?.();
         };
         loop();
@@ -807,65 +808,82 @@ export class Viewer {
         return { x: ((v.x + 1) / 2) * el.clientWidth, y: ((1 - v.y) / 2) * el.clientHeight };
     }
 
-    /**
-     * Measure mode: a click (not a drag) on a part calls onHit with the point
-     * (snapped to a nearby mesh corner), the face normal, and the wall thickness
-     * straight through the part from there. All in world (= model) millimetres.
-     */
-    setMeasuring(on, onHit) {
+    // Hover and click share the exact same section and corner snap tests.
+    setMeasuring(on, onHit, onHover) {
         const el = this.renderer.domElement;
-        if (this.measureHandlers) {
-            el.removeEventListener("pointerdown", this.measureHandlers.down);
-            el.removeEventListener("pointerup", this.measureHandlers.up);
-            this.measureHandlers = null;
-        }
+        this.measureHandlers?.dispose();
+        this.measureHandlers = null;
         if (!this.pickHandlers) {
             this.controls.cursorStyle = on ? "crosshair" : "grab";
             el.style.cursor = on ? "crosshair" : "";
         }
         if (!on) return;
-        let start = null;
-        const down = (e) => (start = e.button === 0 ? { x: e.clientX, y: e.clientY } : null);
-        const up = (e) => {
-            if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5 || !this.group) return;
-            start = null;
+        const hitAt = (e) => {
+            if (!this.group) return null;
             const rect = el.getBoundingClientRect();
             const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
             const ray = new THREE.Raycaster();
             ray.setFromCamera(ndc, this.camera);
             const meshes = this.group.children.filter((o) => o.isMesh && o.visible && o.material.side !== THREE.BackSide && o.material.opacity > 0.5);
             const hit = ray.intersectObjects(meshes, false).find((h) => !this.sectionOn || this.sectionPlane.distanceToPoint(h.point) >= 0);
-            if (!hit) return onHit(null);
+            if (!hit) return null;
             const mesh = hit.object;
-            const normal = hit.face.normal.clone().transformDirection(mesh.matrixWorld).normalize();
-            let point = hit.point.clone();
             // Snap to a corner of the hit triangle within about 10 pixels.
             const pos = mesh.geometry.attributes.position;
             let best = null;
             for (const i of [hit.face.a, hit.face.b, hit.face.c]) {
                 const w = new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+                if (this.sectionOn && this.sectionPlane.distanceToPoint(w) < 0) continue;
                 const s = this.toScreen(w.toArray());
                 const d = s ? Math.hypot(s.x - (e.clientX - rect.left), s.y - (e.clientY - rect.top)) : Infinity;
                 if (d < 10 && (!best || d < best.d)) best = { w, d };
             }
-            if (best) point = best.w;
-            const perPx = (2 * hit.distance * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / rect.height;
-            const local = mesh.worldToLocal(hit.point.clone());
-            onHit({
-                part: mesh.name,
-                point: point.toArray(),
-                surface: hit.point.toArray(),
-                local: local.toArray(),
-                normal: normal.toArray(),
-                snapped: !!best,
-                wall: this.wallAt(mesh, hit.point, normal),
-                tol: Math.max(0.15, perPx * 8),
-                shift: e.shiftKey,
-            });
+            return { point: (best?.w ?? hit.point).toArray(), snapped: !!best };
         };
-        el.addEventListener("pointerdown", down);
-        el.addEventListener("pointerup", up);
-        this.measureHandlers = { down, up };
+
+        // Coalesce pointer and camera changes into one raycast per rendered frame.
+        let start = null, pointer = null, dirty = false;
+        const refresh = () => { dirty = true; };
+        const clear = () => {
+            pointer = start = null;
+            onHover(null);
+        };
+        const down = (e) => {
+            pointer = null;
+            start = e.button === 0 ? e : null;
+        };
+        const move = (e) => {
+            if (e.buttons) return onHover(null);
+            if (e.pointerType === "touch") return;
+            pointer = e;
+            refresh();
+        };
+        const up = (e) => {
+            const click = start && Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) <= 5;
+            start = null;
+            onHover(null);
+            if (click) onHit(hitAt(e));
+            else move(e);
+        };
+        const controller = new AbortController();
+        const opts = { signal: controller.signal };
+        el.addEventListener("pointerdown", down, opts);
+        el.addEventListener("pointermove", move, opts);
+        el.addEventListener("pointerup", up, opts);
+        el.addEventListener("pointerleave", clear, opts);
+        el.addEventListener("pointercancel", clear, opts);
+        this.controls.addEventListener("change", refresh);
+        this.measureHandlers = {
+            update: () => {
+                if (pointer && dirty) onHover(hitAt(pointer));
+                dirty = false;
+            },
+            dispose: () => {
+                controller.abort();
+                this.controls.removeEventListener("change", refresh);
+                clear();
+            },
+        };
     }
 
     // Raycast locally. Only linked planes get a handle and a translucent
@@ -1027,48 +1045,6 @@ export class Viewer {
         });
         this.dragArrow = arrow;
         this.scene.add(arrow);
-    }
-
-    /** Distance straight into a part from a point on its surface until the ray leaves it. */
-    wallAt(mesh, point, normal) {
-        const side = mesh.material.side;
-        mesh.material.side = THREE.DoubleSide;
-        const dir = new THREE.Vector3(...normal).negate();
-        const ray = new THREE.Raycaster(new THREE.Vector3(...point).addScaledVector(dir, 0.002), dir);
-        const hit = ray.intersectObject(mesh, false).find((h) => h.distance > 0.005);
-        mesh.material.side = side;
-        return hit ? hit.distance + 0.002 : null;
-    }
-
-    /** Draw measurement points and the line between the first two. */
-    setMeasureMarks(points = []) {
-        if (this.measureGroup) {
-            this.scene.remove(this.measureGroup);
-            this.measureGroup.traverse((o) => {
-                o.geometry?.dispose();
-                o.material?.dispose();
-            });
-            this.measureGroup = null;
-        }
-        if (!points.length) return;
-        const group = new THREE.Group();
-        const color = "#e8823a";
-        const dots = new THREE.Points(
-            new THREE.BufferGeometry().setFromPoints(points.map((p) => new THREE.Vector3(...p))),
-            new THREE.PointsMaterial({ color, size: 9, sizeAttenuation: false, depthTest: false, transparent: true }),
-        );
-        dots.renderOrder = 30;
-        group.add(dots);
-        if (points.length >= 2) {
-            const line = new THREE.Line(
-                new THREE.BufferGeometry().setFromPoints(points.slice(0, 2).map((p) => new THREE.Vector3(...p))),
-                new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true }),
-            );
-            line.renderOrder = 30;
-            group.add(line);
-        }
-        this.measureGroup = group;
-        this.scene.add(group);
     }
 
     /**
@@ -1285,6 +1261,7 @@ export class Viewer {
 
     dispose() {
         this.setDragging(false);
+        this.setMeasuring(false);
         cancelAnimationFrame(this.frame);
         if (this.planned) disposeTree(this.planned);
         this.resize.disconnect();
