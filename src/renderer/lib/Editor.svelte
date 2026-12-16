@@ -393,13 +393,18 @@
     .sidebar-toggle[aria-expanded="true"] .panel-fill {
         opacity: 1;
     }
+    /* Filled like Export, so the way home stands out against the header. */
     .back {
-        background: var(--surface);
-        border: 1px solid var(--line);
+        background: var(--accent);
+        border: 1px solid var(--accent);
         box-shadow: var(--shadow-sm);
         width: 38px;
         height: 38px;
-        color: var(--text);
+        color: var(--on-accent);
+    }
+    .back:hover:not(:disabled) {
+        background: var(--accent-hover);
+        color: var(--on-accent);
     }
     .title {
         height: 38px;
