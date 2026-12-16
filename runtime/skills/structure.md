@@ -1,10 +1,10 @@
 ---
 name: structure
-description: How to lay out a design with params.py, one file per part, cached rebuilds, robust fillets, tested features (threads, screw holes, nut traps, inserts, snap hooks, gears, knurls, text), joints with motion checks, hardware lists and wall checks. Load before writing model.py for any design with more than one part or any moving, threaded or fastened feature.
+description: How to lay out a design with params.py, one file per part split into cached features, selection by feature, the change report, robust fillets, tested features (threads, screw holes, nut traps, inserts, snap hooks, gears, knurls, text), joints with motion checks, hardware lists and wall checks. Load before writing or changing the parts of any design with more than one part, a part with more than a few features, or any moving, threaded or fastened feature.
 ---
 # Layout
 params.py        every key dimension, in sections; the user edits these in the Parameters panel
-parts/<name>.py  one file per exported part, with build() returning the solid in assembled position
+parts/<name>.py  one file per exported part: features chained by build(), returning the solid in assembled position
 model.py         assembles: builds the parts (cached), exports, joints, checks
 
 ## params.py (the panel reads it, so the comments matter)
@@ -24,18 +24,42 @@ HINGE_Z = BOX_H + HINGE_D / 2  # worked out: shown read-only
 - Comment worked-out values too (# [mm] Hinge axis height): the comment is the row label. Without one the panel spells the name out (BOX_D reads "Box depth"), which can guess wrong.
 - Only numbers here. Strings, tuples and shapes go in the part files.
 
-## parts/<name>.py
+## Interfaces: sizes two files share live in params.py
+# == Interfaces ==
+INNER_W = BOX_W - 2 * WALL  # [mm] Box opening width
+LIP_W = INNER_W - 2 * LID_GAP  # [mm] Lid lip width
+- Any size used by two files (a mating fit, a hole pattern, a hinge axis) is one worked-out value here, imported by every file that uses it, model.py's checks included. Never work it out again in a part file: two copies drift apart and the fit breaks silently.
+
+## parts/<name>.py: a chain of features
 from build123d import *
-from params import BOX_W, BOX_D, BOX_H, WALL     # import exactly what the part uses
+from params import BOX_W, BOX_D, BOX_H, WALL, INNER_W, CORNER_R     # import exactly what the part uses
 import panda
 
+@panda.feature
+def shell():
+    """Outer walls and floor."""
+    outer = extrude(RectangleRounded(BOX_W, BOX_D, CORNER_R), BOX_H)
+    return outer - Pos(0, 0, WALL) * extrude(RectangleRounded(INNER_W, BOX_D - 2 * WALL, CORNER_R - WALL), BOX_H)
+
+@panda.feature
+def hinge_lugs(shape):
+    """Knuckles on the back wall."""
+    return shape + ...
+
+@panda.feature
+def seam_fillets(shape):
+    return panda.fillet(shape, panda.edges_between(shape, "hinge_lugs", "shell"), 1)
+
 def build():
-    outer = Pos(0, 0, BOX_H / 2) * Box(BOX_W, BOX_D, BOX_H)
-    shell = outer - Pos(0, 0, BOX_H / 2 + WALL) * Box(BOX_W - 2 * WALL, BOX_D - 2 * WALL, BOX_H)
-    return panda.fillet(shell, shell.edges().filter_by(Axis.Z), 3)
-- Import names from params (from params import X), not "import params": the cache tracks which values each part uses, and the panel highlights a part when the user hovers one of its values.
-- Shared helpers go in their own module (parts/_common.py or helpers.py); a change there rebuilds the parts that import it.
+    return panda.chain(shell, hinge_lugs, seam_fillets)
+- One feature per thing a user might ask to change: a pocket, a boss pattern, the lip, the rim fillets. Name it plainly (snake_case); give it a one-line docstring. Keep each under about 40 lines. The first feature takes no argument; each later one takes the solid so far and returns the next.
+- Each feature is cached on its own: an edit rebuilds that feature and the ones after it, nothing before. Order them so the features most likely to change come late (fillets and chamfers last).
+- Every face remembers the feature that made it. Clicks on the model name the feature and its lines, and the selectors below pick by feature, so they stay right when sizes change.
+- A part of a few lines may keep a plain build(). Split anything longer than about 60 lines into features.
+- Import names from params (from params import X), not "import params": the cache tracks which values each feature uses, and the panel highlights a part when the user hovers one of its values.
+- Shared helpers go in the part file (a function the features call) or their own module (parts/_common.py); a change to a helper rebuilds only the features that call it.
 - Data files a part reads (a DXF outline, a CSV) are tracked too when the path is a string literal in the file.
+- No numbers that are dimensions in part files: name them in params.py or work them out from parameters. Comments say why, never the values (values in comments go stale).
 
 ## model.py
 import panda
@@ -49,16 +73,34 @@ panda.export(shapes["lid"], "lid", label="Lid", print_pose=...)
 - group="Hinge" puts a part in a subassembly: the parts list folds each group, the BOM keeps them together. Give designs with more than about 6 parts groups.
 - Export repeated parts once per placement, moved: for i, x in enumerate(xs): panda.export(foot.moved(Location((x, 0, 0))), f"foot_{i}", group="Feet"). Copies of a solid (moved or rotated, not mirrored) are counted together: one BOM row with the quantity, one row in the parts list.
 - panda.part("arm", length=90) builds one part with build(length=90) for variants.
-- Output says "[part] arm: cached" or "built in 1.4 s". A rebuild after a small change should rebuild only the part you touched.
+- Output says "[part] arm: cached" or "built in 1.4 s", and "[features] arm: body, lip cached · fillets rebuilt" when a chain resumed. A rebuild after a small change should rebuild only the part and features you touched.
+
+# What each run tells you
+- [changes] after each run compares with the last good run, part by part and feature by feature: "lid: lip: 4 faces moved · size Z +1.00 mm", "box: unchanged". After an edit, check it against what was asked. A part or feature that changed and should not have is a bug: fix it or say why. A refactor (splitting build() into features, renaming, moving code) must say "rebuilt, no geometry change".
+- [lint] lines flag habits that break small edits: position-based selection, numbers that should be parameters, comments with values, long functions, sizes worked out in two files. Fix them in the code you touch.
+- out/design_map.md lists every part's features with their line ranges, docs and parameters, then joints and checks. Read it first on a design you didn't just write, then open only the lines you need.
 
 # Details that do not fail
 - panda.fillet(shape, edges, radius) and panda.chamfer(shape, edges, length): try the size, then smaller sizes down to a quarter, then edge by edge; anything left sharp prints a [warning] and the model still builds. Read the warnings and fix the ones that matter. Pass min_radius= to stop earlier.
-- Select edges by what made them, not by sort order:
-  new = panda.new_edges(after, before)               # edges a boolean created (where a boss meets a plate)
-  panda.edges_near(shape, (x, y, z), distance=0.5)   # edges through a point you know
-  panda.faces_facing(shape, (0, 0, 1))               # faces pointing up
-  Never pick edges with sort_by(...)[-1] or group_by(...)[-1]: it selects a different edge as soon as a dimension changes.
-- Fillet before cutting small features; fillet the union seam with new_edges right after the union.
+- Select edges by what made them, not by place or order. Inside a feature:
+  panda.edges_between(shape, "boss", "plate")         # where faces of two features meet: the seam to fillet
+  panda.edges_of(shape, "pocket")                     # every edge of a feature's faces (its rim and floor)
+  panda.faces_of(shape, "lip")                        # the faces a feature made
+  panda.faces_of(shape, "cap", facing=(0, 0, 1)).edges()   # the outline of the cap's top
+  Anywhere:
+  panda.new_edges(after, before)                      # edges a boolean created
+  panda.edges_near(shape, (x, y, z), distance=0.5)    # edges through a point you know
+  panda.faces_facing(shape, (0, 0, 1))                # faces pointing up
+  Combine with build123d filters to narrow by kind: panda.edges_of(shape, "pocket").filter_by(GeomType.CIRCLE).
+  Never filter_by_position, sort_by(...)[-1], group_by(...)[-1] or bounding-box tests: they select other edges as soon as a dimension changes.
+- A face lying on the same surface as an earlier feature's face belongs to the earlier feature (a pocket floor flush with the base). Put a fillet in its own feature after the ones it joins so edges_between can name both sides.
+- edges_between(shape, a, b, kind="concave") keeps only inside corners (the seams to fillet), kind="convex" only outside edges.
+- Repeated pieces in one feature: tag each one so a click names it and you can select it alone:
+  shape -= panda.tag(Pos(x, y, 0) * Cylinder(r, 50), f"hole_{i + 1}")
+  panda.faces_of(shape, "holes", tag="hole_3")
+- A mirror or pattern feature makes copies; a click on a copy says which feature made the original. Change the original unless only the copy should change.
+- An imported STEP (a vendor part, a customer's model) is one feature: @panda.feature def body(): return import_step("refs/housing.step"). Every imported face belongs to body, so pick its geometry with faces_facing, edges_near or a face's own size, and put each change in a later feature (pocket, bosses, fillets) that the selectors can name.
+- Trying a selector in a script: s = panda.state("lid", upto="hinge_lug") gives the part after that feature (from the cache), and the selectors then work on s. Edit params.py to try other values; assigning params.X in a script does not reach the parts.
 
 # Tested features
 from features import *

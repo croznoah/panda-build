@@ -299,7 +299,7 @@ function turnContext(id, selections, simulation = true) {
     } catch {}
     const picked = (selections || []).filter((s) => s?.description).slice(0, 12);
     if (picked.length) {
-        lines.push("The user selected these on the model (\"this\", \"here\" and \"these\" in the message refer to them). Coordinates are model.py coordinates in mm:");
+        lines.push("The user selected these on the model (\"this\", \"here\" and \"these\" in the message refer to them). Each starts with its part (parts/<part>.py); when it names a feature and its lines, that feature function is what to change. Coordinates are in mm in the assembled frame:");
         for (const s of picked) lines.push(`- ${String(s.description).slice(0, 400)}${s.point ? ` (clicked at ${s.point.map((v) => Number(v).toFixed(1)).join(", ")})` : ""}`);
     }
     return lines.join("\n");
@@ -470,7 +470,7 @@ function runSweep(id) {
     send("params:sweep", { projectId: id, running: true, done: 0, total: 0 });
     let pending = "";
     sandbox
-        .run(dir, "python -W ignore -m sweep --budget 300", {
+        .run(dir, "python -W ignore -m sweep --budget 300 --progress", {
             timeoutMs: 330000,
             echo: false,
             signal: entry.controller.signal,
@@ -982,6 +982,23 @@ function registerIpc() {
     });
 
     // Point at the model: name the B-rep face or edge under a clicked point.
+    // Each exported part's features (out/features/<name>.json, written by panda.chain
+    // runs): name, doc, lines, parameters, and whether it rebuilt in the last run.
+    ipcMain.handle("model:features", (_e, id) => {
+        const dir = path.join(store.dir(id), "out", "features");
+        const out = {};
+        try {
+            for (const file of fs.readdirSync(dir)) {
+                if (!file.endsWith(".json")) continue;
+                try {
+                    const { part, file: source, features } = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
+                    if (Array.isArray(features)) out[file.slice(0, -5)] = { part, file: source, features };
+                } catch {}
+            }
+        } catch {}
+        return out;
+    });
+
     ipcMain.handle("pick:query", async (_e, id, request) => {
         let worker = pickers.get(id);
         if (!worker?.alive) {

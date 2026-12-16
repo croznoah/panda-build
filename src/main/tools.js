@@ -94,7 +94,7 @@ export const TOOLS = [
     ),
     fn(
         "plan_parts",
-        "Show the user your plan on the model canvas before the geometry exists: each part as a labelled box at its planned size and place. Call it once the plan in notes.md is settled, before writing model.py, and again if parts are added, removed or resized a lot. Use the exact names you will pass to panda.export, so each box gives way to its part once it is built.",
+        "Show the user your plan on the model canvas before the geometry exists: each part as a labelled box at its planned size and place. Call it once the plan in notes.md is settled, before writing the parts, and again if parts are added, removed or resized a lot. Use the exact names you will pass to panda.export, so each box gives way to its part once it is built.",
         {
             parts: {
                 type: "array",
@@ -174,7 +174,7 @@ export const TOOLS = [
         ? [
               fn(
                   "skill",
-                  "Load a skill: a short guide with tested recipes for one kind of modeling. Load the ones that fit before you write model.py. Available:\n" +
+                  "Load a skill: a short guide with tested recipes for one kind of modeling. Load the ones that fit before you write the parts. Available:\n" +
                       SKILLS.map((k) => `- ${k.name}: ${k.description}`).join("\n"),
                   { name: { type: "string", enum: SKILLS.map((k) => k.name) } },
                   ["name"],

@@ -75,9 +75,58 @@
     const canPick = $derived(!source && !previewing);
     const myPicks = $derived(ui.picks.projectId === projectId ? ui.picks.items : []);
     $effect(() => {
-        const show = layout === "assembled" && canPick ? myPicks : [];
+        const show = layout === "assembled" && canPick ? [...myPicks, ...(hoverFeature ? [hoverFeature] : [])] : [];
         viewer?.setHighlights(show);
     });
+
+    // Each part's features (parts built as a panda.chain): unfold a part to list
+    // them, hover one to light up the faces it made, click to point Panda at it.
+    let featureMap = $state({});
+    let openParts = $state(new Set());
+    let hoverFeature = $state(null);
+    const featureReplies = new Map();
+    $effect(() => {
+        version;
+        const id = projectId;
+        if (!id || !window.panda.features) return;
+        window.panda.features(id).then((m) => id === projectId && (featureMap = m || {}));
+    });
+    function featureReply(part, name) {
+        const key = `${projectId}|${version}|${part}|${name}`;
+        if (!featureReplies.has(key)) featureReplies.set(key, window.panda.pick(projectId, { part, feature: name }).catch(() => null));
+        return featureReplies.get(key);
+    }
+    let hoverSeq = 0;
+    async function featureHover(part, name) {
+        if (layout !== "assembled" || !canPick || !viewer) return;
+        const mine = ++hoverSeq;
+        const r = await featureReply(part, name);
+        if (mine !== hoverSeq || !r || r.error) return;
+        hoverFeature = { part, description: "hover:" + r.description, highlight: r.highlight, color: viewer.pickColor(part) };
+    }
+    function featureLeave() {
+        hoverSeq++;
+        hoverFeature = null;
+    }
+    async function featurePick(part, name) {
+        if (!canPick || !viewer) return;
+        if (layout !== "assembled") layout = "assembled";
+        const id = projectId;
+        const r = await featureReply(part, name);
+        if (id !== projectId || !r || r.error) {
+            if (r?.error) pickNote = "Could not find that feature's faces. Rebuild the model and try again.";
+            return;
+        }
+        const color = viewer.pickColor(part, myPicks.filter((p) => p.part === part).length);
+        const thumb = viewer.pickThumb({ part, highlight: r.highlight, color });
+        hoverFeature = null;
+        addPick(id, { part, kind: "feature", label: r.label, partLabel: partLabel(parts.find((p) => p.name === part) || { name: part, info: {} }), description: r.description, highlight: r.highlight, thumb, color }, true);
+    }
+    function toggleFeatures(name) {
+        openParts = openParts.has(name) ? new Set([...openParts].filter((n) => n !== name)) : new Set([...openParts, name]);
+    }
+    const featureTitle = (f, file) =>
+        [f.doc, `${file}${f.lines ? `:${f.lines[0]}-${f.lines[1]}` : ""}`, f.params?.length ? `Uses ${f.params.join(", ")}` : "", f.cached ? "" : "Rebuilt in the last run", "Click to point Panda at it"].filter(Boolean).join("\n");
     $effect(() => {
         const on = ui.picking && active && canPick && layout === "assembled";
         viewer?.setPicking(on, onPick);
@@ -837,7 +886,7 @@
                 {#if parts.some((p) => p.overflow)}
                     <div class="overflow" role="status">Layout exceeds the build volume</div>
                 {/if}
-                <div class="parts-list" inert={!partsOpen}>
+                <div class="parts-list" class:withf={Object.values(featureMap).some((m) => m.features?.length)} inert={!partsOpen}>
                     {#each partSections as sec (sec.name)}
                         {@const all = sec.rows.flatMap((r) => r.names)}
                         {@const shut = grouped && sec.name && shutGroups.has(sec.name)}
@@ -855,6 +904,8 @@
                             <div transition:slide={{ duration: ms(200), easing: cubicOut }}>
                                 {#each sec.rows as { p, names } (p.name)}
                                     {@const off = names.every((n) => hidden.has(n))}
+                                    {@const feats = featureMap[p.name]?.features}
+                                    <div class="prow">
                                     <button class="part" class:nested={grouped && sec.name} class:off onclick={() => toggleAll(names)} aria-pressed={!off} title={off ? "Show part" : "Hide part"}>
                                         <img class="preview" src={p.preview} alt="" draggable="false" />
                                         <span class="ptext">
@@ -863,6 +914,25 @@
                                         </span>
                                         {#if off}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
                                     </button>
+                                    {#if feats?.length}
+                                        <button class="fchev" class:open={openParts.has(p.name)} onclick={() => toggleFeatures(p.name)} aria-expanded={openParts.has(p.name)} title={openParts.has(p.name) ? "Hide features" : `Show its ${feats.length} features`} aria-label={`Features of ${partLabel(p)}`}><ChevronRight size={13} /></button>
+                                    {/if}
+                                    </div>
+                                    {#if feats?.length && openParts.has(p.name)}
+                                        {@const partial = feats.some((f) => f.cached) && feats.some((f) => !f.cached)}
+                                        <ul class="features" class:nested={grouped && sec.name} transition:slide={{ duration: ms(180), easing: cubicOut }}>
+                                            {#each feats as f, i (f.name)}
+                                                <li>
+                                                    <button class="feature" onpointerenter={() => featureHover(p.name, f.name)} onpointerleave={featureLeave} onfocus={() => featureHover(p.name, f.name)} onblur={featureLeave} onclick={() => featurePick(p.name, f.name)} title={featureTitle(f, featureMap[p.name].file)} disabled={!canPick}>
+                                                        <span class="fstep">{i + 1}</span>
+                                                        <span class="fname">{f.name.replace(/_/g, " ")}</span>
+                                                        {#if partial && !f.cached}<span class="fbadge">rebuilt</span>{/if}
+                                                        {#if f.faces === 0}<span class="fbadge warn" title="This feature left no faces on the part: it may have done nothing">no faces</span>{/if}
+                                                    </button>
+                                                </li>
+                                            {/each}
+                                        </ul>
+                                    {/if}
                                 {/each}
                             </div>
                         {/if}
@@ -1339,6 +1409,107 @@
     }
     .part.nested {
         padding-left: 14px;
+    }
+    .prow {
+        position: relative;
+    }
+    /* Parts with features get a chevron in its own column; every row keeps room
+       for it so the eyes line up. */
+    .withf .part {
+        padding-right: 40px;
+    }
+    .fchev {
+        position: absolute;
+        right: 9px;
+        top: 50%;
+        translate: 0 -50%;
+        display: grid;
+        place-items: center;
+        width: 22px;
+        height: 22px;
+        border-radius: 7px;
+        color: var(--muted);
+        transition: background 0.15s, color 0.15s;
+    }
+    .fchev:hover {
+        background: var(--bg-2);
+        color: var(--text);
+    }
+    .fchev :global(svg) {
+        transition: transform 200ms var(--ease);
+    }
+    .fchev.open :global(svg) {
+        transform: rotate(90deg);
+    }
+    .features {
+        list-style: none;
+        margin: 0 0 4px;
+        padding: 0 0 0 52px;
+        position: relative;
+    }
+    .features.nested {
+        padding-left: 60px;
+    }
+    .features::before {
+        content: "";
+        position: absolute;
+        left: 40px;
+        top: 2px;
+        bottom: 6px;
+        width: 1px;
+        background: var(--line-2);
+    }
+    .features.nested::before {
+        left: 48px;
+    }
+    .feature {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 26px;
+        padding: 3px 10px 3px 6px;
+        border-radius: 9px;
+        text-align: left;
+        font-size: 12px;
+        color: var(--text-2);
+        transition: background 0.15s, color 0.15s;
+    }
+    .feature:hover:not(:disabled),
+    .feature:focus-visible {
+        background: var(--accent-bg);
+        color: var(--text);
+    }
+    .feature:disabled {
+        cursor: default;
+    }
+    .fstep {
+        flex: none;
+        min-width: 14px;
+        font: 500 10.5px var(--mono);
+        color: var(--muted);
+        text-align: right;
+    }
+    .fname {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-weight: 550;
+    }
+    .fbadge {
+        flex: none;
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--accent);
+        background: var(--accent-bg);
+    }
+    .fbadge.warn {
+        color: var(--warn);
+        background: var(--warn-bg);
     }
     .pgroup {
         transition: opacity 160ms;

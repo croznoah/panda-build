@@ -91,6 +91,14 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
         fs.mkdirSync(path.join(dir, ".panda"), { recursive: true });
         fs.writeFileSync(path.join(dir, ".panda", "solve-budget.json"), JSON.stringify({ turn: randomUUID(), seconds: 0, limit: 360 }));
     } catch {}
+    // The design as the user left it: each model.py run this turn reports what
+    // changed since then as well as since its own last run (runtime/lib/panda.py).
+    try {
+        const last = path.join(dir, ".cache", "last_run.json");
+        const base = path.join(dir, ".panda", "turn_base.json");
+        if (fs.existsSync(last)) fs.copyFileSync(last, base);
+        else fs.rmSync(base, { force: true });
+    } catch {}
     const totals = { cost: 0, prompt: 0, completion: 0, cached: 0, steps: 0 };
     // Spend is added to the project as it happens, including final replies.
     let savedCost = 0;
@@ -138,9 +146,9 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
         filesHash = store.hashFiles?.(dir) ?? null;
     } catch {}
     if (!history.length && fs.existsSync(path.join(dir, "model.py")))
-        preface = "[This is a new chat on an existing design. Earlier chats are not visible to you: read notes.md and model.py before changing anything.]";
+        preface = `[This is a new chat on an existing design. Earlier chats are not visible to you: read notes.md${fs.existsSync(path.join(dir, "out", "design_map.md")) ? " and out/design_map.md (each part's features with their lines)" : " and model.py"} before changing anything, then open only the parts you need.]`;
     else if (history.length && thread?.files && filesHash && thread.files !== filesHash)
-        preface = "[The design files changed since your last turn in this chat (in another chat, by restoring a version, or by hand). Read model.py and notes.md again before editing them.]";
+        preface = "[The design files changed since your last turn in this chat (in another chat, by restoring a version, or by hand). Run model.py and read out/design_map.md and notes.md again, then reread the parts you will edit before editing them.]";
     // What the user selected on the model, shown on their message as tiles.
     const shownPicks = picks.map((p) => {
         if (typeof p === "string") return { label: p };
@@ -515,7 +523,7 @@ function phaseFor(name, args) {
     if (name === "view_image") return "I’ll inspect the image for details that affect the shape and fit.";
     if (name === "write_file" || name === "edit_file") {
         if (String(args.path).endsWith("notes.md")) return "I’ll record the dimensions and plan how the parts fit together.";
-        if (String(args.path).endsWith("model.py")) return name === "edit_file"
+        if (/(^|\/)(model|params)\.py$|(^|\/)parts\/[^/]+\.py$/.test(String(args.path))) return name === "edit_file"
             ? "I’ll adjust the model and check the result."
             : "I’ll build the geometry from the design dimensions.";
     }

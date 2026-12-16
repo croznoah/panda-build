@@ -146,6 +146,117 @@ def describe_edge(edge):
     return label, text
 
 
+_features = {}
+
+
+def _feature_info(part):
+    """out/features/<part>.json (the part's features and which made each face), or None."""
+    path = os.path.join("out", "features", f"{part}.json")
+    if not os.path.exists(path):
+        return None
+    stamp = os.path.getmtime(path)
+    hit = _features.get(part)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    try:
+        with open(path) as f:
+            info = json.load(f)
+    except (OSError, ValueError):
+        return None
+    _features[part] = (stamp, info)
+    return info
+
+
+def _where(info, name):
+    step = next((s for s in info.get("features", []) if s["name"] == name), None)
+    if not step:
+        return f'"{name}"', {}
+    lines = step.get("lines")
+    loc = f'{info["file"]}:{lines[0]}-{lines[1]}' if lines else info["file"]
+    return f'"{name}" ({loc})', step
+
+
+def feature_note(part, faces):
+    """Which feature made these faces: ' — made by feature "lip" (parts/lid.py:31-44), driven by LIP_H'."""
+    import provenance
+
+    info = _feature_info(part)
+    if not info:
+        return "", None
+    owners, tags, copies = [], [], []
+    for face in faces:
+        key = provenance.nearest(provenance.fingerprint(face), info.get("faces", {}))
+        if not key:
+            continue
+        owner = info["faces"][key]
+        if owner not in owners:
+            owners.append(owner)
+        if info.get("tags", {}).get(key) and info["tags"][key] not in tags:
+            tags.append(info["tags"][key])
+        if info.get("copies", {}).get(key) and info["copies"][key] not in copies:
+            copies.append(info["copies"][key])
+    if not owners:
+        return "", None
+    tag = f', the piece tagged "{tags[0]}"' if len(tags) == 1 else ""
+    copy = ""
+    if copies:
+        src, _ = _where(info, copies[0])
+        copy = f" (a copy of faces made by feature {src}: change the original there unless only this copy should change)"
+    if len(owners) == 1:
+        where, step = _where(info, owners[0])
+        params = step.get("params") or []
+        return f" — made by feature {where}{tag}" + (f", driven by {', '.join(params)}" if params else "") + copy, owners
+    a, _ = _where(info, owners[0])
+    b, _ = _where(info, owners[1])
+    return f" — where feature {a} meets feature {b}{tag}{copy}", owners
+
+
+def feature_faces(part, name):
+    """Every face one feature made on an exported part, highlighted, for the parts
+    list: hover a feature to see it, click to point Panda at it."""
+    import provenance
+
+    info = _feature_info(part)
+    if not info:
+        raise FileNotFoundError(f"{part} has no features (it is not built with panda.chain)")
+    step = next((s for s in info.get("features", []) if s["name"] == name), None)
+    if not step:
+        raise KeyError(f"{part} has no feature {name}")
+    shape = _shape(part)
+    faces = [f for f in shape.faces() if (k := provenance.nearest(provenance.fingerprint(f), info.get("faces", {}))) and info["faces"][k] == name]
+    size = shape.bounding_box().size.length
+    flat = []
+    for face in faces:
+        verts, tris = face.tessellate(max(0.02, size / 600), 0.2)
+        flat += [[verts[i].X, verts[i].Y, verts[i].Z] for tri in tris for i in tri]
+    where, _ = _where(info, name)
+    params = step.get("params") or []
+    doc = f": {step['doc']}" if step.get("doc") else ""
+    return {
+        "kind": "feature",
+        "label": name.replace("_", " "),
+        "features": [name],
+        "description": f"{part}: the whole feature {where}{doc}, {len(faces)} face{'s' if len(faces) != 1 else ''}"
+                       + (f", driven by {', '.join(params)}" if params else ""),
+        "highlight": {"triangles": flat},
+    }
+
+
+def _faces_of_edge(shape, edge):
+    """The faces an edge bounds, from the shape's edge-to-face map (fast on big parts)."""
+    from build123d import Face
+    from OCP.collections import IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as EdgeFaces
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+
+    m = EdgeFaces()
+    TopExp.MapShapesAndAncestors_s(shape.wrapped, TopAbs_EDGE, TopAbs_FACE, m)
+    if not m.Contains(edge.wrapped):
+        return [f for f in shape.faces() if any(edge.is_same(e) for e in f.edges())]
+    return [Face(TopoDS.Face(f)) for f in m.FindFromKey(edge.wrapped)]
+
+
 def pick(part, point, tol):
     shape = _shape(part)
     p = Vertex(*point)
@@ -157,20 +268,24 @@ def pick(part, point, tol):
     size = shape.bounding_box().size.length
     if edge is not None and edge.distance_to(p) <= tol:
         label, text = describe_edge(edge)
+        note, owners = feature_note(part, _faces_of_edge(shape, edge))
         pts = [edge.position_at(i / 64) for i in range(65)]
         return {
             "kind": "edge",
             "label": label,
-            "description": f"{part}: {text}",
+            "features": owners,
+            "description": f"{part}: {text}{note}",
             "highlight": {"polyline": [[q.X, q.Y, q.Z] for q in pts]},
         }
     label, text, _ = describe_face(face, point)
+    note, owners = feature_note(part, [face])
     verts, tris = face.tessellate(max(0.02, size / 600), 0.2)
     flat = [[verts[i].X, verts[i].Y, verts[i].Z] for tri in tris for i in tri]
     return {
         "kind": "face",
         "label": label,
-        "description": f"{part}: {text}",
+        "features": owners,
+        "description": f"{part}: {text}{note}",
         "highlight": {"triangles": flat},
     }
 
@@ -189,6 +304,8 @@ def main():
                     except Exception:
                         pass
                 out = {"ok": True}
+            elif req.get("feature"):
+                out = feature_faces(req["part"], str(req["feature"]))
             else:
                 out = pick(req["part"], [float(v) for v in req["point"]], float(req.get("tol", 0.5)))
         except Exception as error:  # report and keep serving

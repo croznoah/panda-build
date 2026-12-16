@@ -12,6 +12,9 @@ test("stageOf maps tool calls to the method's stages", () => {
     assert.equal(stageOf("edit_file", { path: "notes.md" }), "plan");
     assert.equal(stageOf("plan_parts", {}), "plan");
     assert.equal(stageOf("write_file", { path: "model.py" }), "model");
+    assert.equal(stageOf("edit_file", { path: "parts/lid.py" }), "model");
+    assert.equal(stageOf("edit_file", { path: "params.py" }), "model");
+    assert.equal(stageOf("edit_file", { path: "refs/parts/x.py.txt" }), null);
     assert.equal(stageOf("bash", { command: "python model.py" }), "model");
     assert.equal(stageOf("render", {}), "verify");
     assert.equal(stageOf("bash", { command: "ls out" }), null);

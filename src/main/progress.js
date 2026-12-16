@@ -19,7 +19,7 @@ export function stageOf(name, args = {}) {
     if (name === "write_file" || name === "edit_file") {
         const file = String(args.path || "");
         if (file.endsWith("notes.md")) return "plan";
-        if (file.endsWith("model.py")) return "model";
+        if (/(^|\/)(model|params)\.py$|(^|\/)parts\/[^/]+\.py$/.test(file)) return "model";
         return null;
     }
     if (name === "render" || name === "compare") return "verify";

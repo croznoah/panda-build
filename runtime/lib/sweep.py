@@ -179,6 +179,8 @@ def main(argv):
     import params_info
 
     budget, names = 300.0, None
+    # The app reads "[sweep] done/total" lines for its progress bar; in a terminal they are noise.
+    quiet = "--progress" not in argv
     if "--budget" in argv:
         budget = float(argv[argv.index("--budget") + 1])
     if "--names" in argv:
@@ -207,6 +209,8 @@ def main(argv):
 
     def progress():
         done[0] += 1
+        if quiet:
+            return
         print(f"[sweep] {done[0]}/{total[0]}", flush=True)
 
     def nice(p, v):
@@ -221,7 +225,8 @@ def main(argv):
             else:
                 state[p["name"]][end] = {"value": v, "ok": True, "reason": None}
     total[0] = len(tasks)
-    print(f"[sweep] 0/{total[0]}", flush=True)
+    if not quiet:
+        print(f"[sweep] 0/{total[0]}", flush=True)
     results = run(tasks, workers, deadline, progress)
     for (name, end, v), result in results.items():
         ok, reason = judge(result, baseline)

@@ -76,6 +76,10 @@ _requirements = []
 _warnings = []
 _shapes = {}  # exported name -> shape in its assembled place
 _sources = {}  # TShape of a part() result -> its part file name
+_part_shapes = {}  # part file name -> the shape part() returned
+_traces = {}  # part file name -> its features and which feature made each face (provenance.chain)
+_run_state = {}  # exported name -> faces, features, volume and size, for the change report
+_failed = False
 _built = []  # what part() did this run, for the app: cached or rebuilt, and the params each part uses
 _assembly = {"joints": [], "hardware": []}
 
@@ -85,11 +89,204 @@ def _begin():
     if _started:
         return
     _started = True
+    _watch_run()
     shutil.rmtree(OUT, ignore_errors=True)
     for sub in ("", "print", "step"):
         os.makedirs(os.path.join(OUT, sub), exist_ok=True)
     if not _SWEEP:
         _prune_cache()
+
+
+def _watch_run():
+    """Report what this run changed when model.py finishes without an error. The
+    app's own probes (range sweep, face drag) write elsewhere and are not reported."""
+    if _SWEEP or os.environ.get("PANDA_OUT") or os.environ.get("PANDA_STOP_AFTER"):
+        return
+    import atexit
+
+    previous = sys.excepthook
+
+    def hook(*exc):
+        global _failed
+        _failed = True
+        previous(*exc)
+
+    sys.excepthook = hook
+    atexit.register(_report_changes)
+
+
+def _report_changes():
+    import provenance
+
+    if _failed or not _run_state:
+        return
+    try:
+        _write_design_map()
+    except Exception as error:
+        print(f"[map] skipped ({type(error).__name__}: {error})")
+    last = os.path.join(CACHE, "last_run.json")
+    checks = {r["name"]: {"value": r["value"], "passed": r["passed"], "unit": r.get("unit") or ""} for r in _requirements}
+    state = {"version": 2, "parts": _run_state, "checks": checks}
+
+    def read(path):
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return data if data.get("version") == 2 else {"parts": data, "checks": {}}
+
+    old = read(last)
+    base = read(os.path.join(".panda", "turn_base.json"))
+    try:
+        out = {}
+        if old is not None:
+            report = provenance.diff_runs(old["parts"], _run_state)
+            checks_changed = provenance.diff_checks(old["checks"], checks)
+            lines = provenance.format_changes(report) + provenance.format_checks(checks_changed)
+            out.update(since_last_run=report, checks_since_last_run=checks_changed)
+            if base is not None and base != old:
+                # Later runs in a turn: the whole change since the user's request too.
+                total = provenance.diff_runs(base["parts"], _run_state)
+                total_checks = provenance.diff_checks(base["checks"], checks)
+                label = "[since your request]"
+                lines += provenance.format_changes(total, label, quiet=True) + provenance.format_checks(total_checks, label)
+                if not any(e["status"] == "changed" or e["status"] in ("added", "removed") for e in total.values()):
+                    lines.append(f"{label} no geometry change")
+                out.update(since_request=total, checks_since_request=total_checks)
+            if lines:
+                print("\n".join(lines))
+            with open(os.path.join(OUT, "changes.json"), "w") as f:
+                json.dump(out, f, indent=1)
+        os.makedirs(CACHE, exist_ok=True)
+        with open(last, "w") as f:
+            json.dump(state, f)
+        sys.stdout.flush()
+    except Exception as error:
+        print(f"[changes] skipped ({type(error).__name__}: {error})")
+
+
+def _write_design_map():
+    """out/design_map.md: where everything is, so an edit starts at the right lines
+    instead of reading every file."""
+    lines = ["# Design map", "Written by each model.py run. Open only the lines you need (read_file offset/limit).", ""]
+    if os.path.exists("params.py"):
+        try:
+            import params_info
+
+            entries = params_info.read("params.py")
+            sections = {}
+            for e in entries:
+                sections.setdefault(e.get("group") or "Other", []).append(e)
+            lines.append("## params.py")
+            for group, es in sections.items():
+                plain = [f"{e['name']}={e['value']:g}" for e in es if e["editable"]]
+                derived = [f"{e['name']}" for e in es if not e["editable"]]
+                lines.append(f"- {group} (line {es[0]['line']}): " + ", ".join(plain) + (f"; worked out: {', '.join(derived)}" if derived else ""))
+            lines.append("")
+        except Exception:
+            pass
+    exports = {}
+    for info in _manifest:
+        if info.get("source"):
+            exports.setdefault(info["source"], []).append(info)
+    lines.append("## Parts")
+    for b in _built:
+        name = b["name"]
+        path = os.path.join("parts", f"{name}.py")
+        try:
+            with open(path, encoding="utf-8") as f:
+                count = len(f.read().splitlines())
+        except OSError:
+            count = 0
+        names = [i["name"] for i in exports.get(name, [])]
+        label = next((i.get("label") for i in exports.get(name, []) if i.get("label")), None)
+        head = f"- {name}" + (f' "{label}"' if label else "") + f" — {path} ({count} lines)"
+        if names and names != [name]:
+            head += f", exported as {', '.join(names)}"
+        head += " — rebuilt" if not b["cached"] else ""
+        trace = _traces.get(name)
+        if not trace:
+            lines.append(head + f" — no features; uses {', '.join(b['params']) or 'no params'}")
+            continue
+        lines.append(head)
+        for step in trace["features"]:
+            span = f"{step['lines'][0]}-{step['lines'][1]}" if step.get("lines") else "?"
+            doc = f" {step['doc']}" if step.get("doc") else ""
+            uses = f" [{', '.join(step['params'])}]" if step.get("params") else ""
+            lines.append(f"  - {step['name']} {span}:{doc}{uses} ({step.get('faces', 0)} face{'' if step.get('faces', 0) == 1 else 's'})")
+    lines += _param_index()
+    inline = [i["name"] for i in _manifest if not i.get("source") and not i.get("reference")]
+    refs = [i["name"] for i in _manifest if i.get("reference")]
+    if inline:
+        lines.append(f"- made in model.py: {', '.join(inline)}")
+    if refs:
+        lines.append(f"- reference geometry: {', '.join(refs)}")
+    if _assembly["joints"]:
+        lines += ["", "## Joints (model.py)"]
+        for j in _assembly["joints"]:
+            lines.append(f"- {j['name']}: {j['child']} {j['kind']} on {j['parent']}" + (f", follows {j['follows']}" if j.get("follows") else ""))
+    if _requirements:
+        lines += ["", "## Checks"]
+        for r in _requirements:
+            lines.append(f"- {'PASS' if r['passed'] else 'FAIL'} {r['name']}: {r['value']} {r.get('unit') or ''}".rstrip())
+    try:
+        import glob
+
+        import lint
+
+        files = sorted(glob.glob(os.path.join("parts", "*.py")))
+        found = lint.lint_files(files, files + (["model.py"] if os.path.exists("model.py") else []))
+        if found:
+            counts = {}
+            for x in found:
+                counts.setdefault(x["file"], {}).setdefault(x["rule"], 0)
+                counts[x["file"]][x["rule"]] += 1
+            lines += ["", "## Lint (fix in the code you touch; python -m lint <file> for lines)"]
+            for path, rules in counts.items():
+                lines.append(f"- {path}: " + ", ".join(f"{n} {r}" for r, n in rules.items()))
+    except Exception:
+        pass
+    with open(os.path.join(OUT, "design_map.md"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def _param_index():
+    """'## Who uses each parameter': for each parameter used in more than one place,
+    the part features and model.py lines that read it, so a change that spans parts
+    starts from a list instead of a search."""
+    import ast
+
+    users = {}
+    for b in _built:
+        trace = _traces.get(b["name"])
+        if trace:
+            for step in trace["features"]:
+                for p in step.get("params") or []:
+                    users.setdefault(p, []).append(f"{b['name']}/{step['name']}")
+        else:
+            for p in b.get("params") or []:
+                users.setdefault(p, []).append(b["name"])
+    try:
+        with open("model.py", encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        lines_by = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and _PARAM_NAME.match(node.id) and not isinstance(getattr(node, "ctx", None), ast.Store):
+                lines_by.setdefault(node.id, set()).add(node.lineno)
+        for p, nums in lines_by.items():
+            if p in _params():
+                nums = sorted(nums)
+                users.setdefault(p, []).append("model.py:" + ",".join(map(str, nums[:6])) + ("…" if len(nums) > 6 else ""))
+    except (OSError, SyntaxError):
+        pass
+    shared = {p: u for p, u in users.items() if len(u) > 1}
+    if not shared:
+        return []
+    out = ["", "## Who uses each parameter (more than one place)"]
+    for p in sorted(shared):
+        out.append(f"- {p}: {', '.join(shared[p])}")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -201,8 +398,16 @@ def _memo(kind, key, compute):
 
 
 def warn(message):
-    """Note something the build did instead of what was asked (a fillet left sharp)."""
+    """Note something the build did instead of what was asked (a fillet left sharp).
+    Inside a feature the message names the part and feature it came from."""
     message = str(message)
+    try:
+        import provenance
+
+        if provenance._current:
+            message = f"{provenance._context.get('part') or 'part'} / {provenance._current}: {message}"
+    except Exception:
+        pass
     _warnings.append(message)
     print(f"[warning] {message}")
     if _started:
@@ -316,24 +521,67 @@ def _part_key(name, overrides):
     return key, used
 
 
-def _build_part(name, overrides):
+def _build_part(name, overrides, cache_path=None):
+    """Build parts/<name>.py. With cache_path, the feature trace (when build() runs
+    a panda.chain) is saved beside the cached solid as <cache_path>.trace.json."""
     import runpy
+
+    import provenance
 
     path = _part_file(name)
     if os.getcwd() not in sys.path:
         sys.path.insert(0, os.getcwd())
     _params()  # a fresh params module for the part to import
-    ns = runpy.run_path(path, run_name=f"part_{name}")
-    if callable(ns.get("build")):
-        shape = ns["build"](**overrides)
-    elif overrides:
-        raise TypeError(f"part('{name}'): overrides need a build() function in {path}")
-    else:
-        shape = ns.get("part", ns.get("shape", ns.get("result")))
+    provenance._context.update(part=name, file=path, overrides=dict(overrides))
+    provenance._last_trace = None
+    try:
+        ns = runpy.run_path(path, run_name=f"part_{name}")
+        if callable(ns.get("build")):
+            shape = ns["build"](**overrides)
+        elif overrides:
+            raise TypeError(f"part('{name}'): overrides need a build() function in {path}")
+        else:
+            shape = ns.get("part", ns.get("shape", ns.get("result")))
+    finally:
+        provenance._context.update(part=None, file=None, overrides={})
     shape = getattr(shape, "part", shape)
     if not isinstance(shape, Shape) or shape.volume <= 0:
         raise ValueError(f"part('{name}'): build() in {path} must return a solid (got {type(shape).__name__})")
+    trace = provenance._last_trace if provenance._last_trace and provenance._last_trace.get("part") == name else None
+    if cache_path:
+        trace_file = cache_path + ".trace.json"
+        try:
+            if trace:
+                with open(trace_file, "w") as f:
+                    json.dump(trace, f)
+            elif os.path.exists(trace_file):
+                os.remove(trace_file)
+        except OSError:
+            pass
     return shape
+
+
+_linted = set()
+
+
+def _lint(names):
+    """[lint] lines for part files that rebuilt this run (never for the app's probes)."""
+    if _SWEEP or os.environ.get("PANDA_OUT") or os.environ.get("PANDA_STOP_AFTER"):
+        return
+    try:
+        import glob
+
+        import lint
+
+        paths = [os.path.join("parts", f"{n}.py") for n in names if n not in _linted]
+        _linted.update(names)
+        if not paths:
+            return
+        others = sorted(glob.glob(os.path.join("parts", "*.py"))) + (["model.py"] if os.path.exists("model.py") else [])
+        for line in lint.format_lines(lint.lint_files(paths, others)):
+            print(line)
+    except Exception as error:  # the lint must never cost a build
+        print(f"[lint] skipped ({type(error).__name__}: {error})")
 
 
 def _record_part(name, key, used, seconds):
@@ -345,11 +593,24 @@ def _record_part(name, key, used, seconds):
             json.dump(_built, f, indent=1)
 
 
-def _remember(name, shape):
+def _remember(name, shape, cache_path=None, built=False):
     try:
         _sources[shape.wrapped.TShape()] = name
     except Exception:
         pass
+    _part_shapes[name] = shape
+    _traces.pop(name, None)
+    if cache_path and os.path.exists(cache_path + ".trace.json"):
+        try:
+            with open(cache_path + ".trace.json") as f:
+                trace = json.load(f)
+            if not built:  # nothing in this part rebuilt this run
+                for step in trace["features"]:
+                    step["cached"], step["seconds"] = True, None
+            _traces[name] = trace
+            _touch(cache_path + ".trace.json")
+        except (OSError, ValueError, KeyError):
+            pass
     return shape
 
 
@@ -368,15 +629,16 @@ def part(name, **overrides):
             _touch(path)
             _record_part(name, key, used, None)
             print(f"[part] {name}: cached")
-            return _remember(name, shape)
+            return _remember(name, shape, path)
         except Exception:
             pass
     start = time.time()
-    shape = _build_part(name, overrides)
+    shape = _build_part(name, overrides, path)
     export_brep(shape, path)
     _record_part(name, key, used, time.time() - start)
     print(f"[part] {name}: built in {time.time() - start:.1f} s")
-    return _remember(name, shape)
+    _lint([name])
+    return _remember(name, shape, path, built=True)
 
 
 def _build_worker(job):
@@ -385,7 +647,7 @@ def _build_worker(job):
 
     start = time.time()
     try:
-        export_brep(_build_part(name, overrides), path)
+        export_brep(_build_part(name, overrides, path), path)
         return name, time.time() - start, None
     except Exception as error:
         import traceback
@@ -471,7 +733,8 @@ def parts(*names, **overrides_by_name):
         _touch(path)
         _record_part(name, key, used, seconds)
         print(f"[part] {name}: " + ("cached" if seconds is None else f"built in {seconds:.1f} s" if seconds >= 0.1 else "built in under 0.1 s"))
-        shapes[name] = _remember(name, import_brep(path))
+        shapes[name] = _remember(name, import_brep(path), path, built=seconds is not None)
+    _lint([name for name in names if out[name][3] is not None])
     return shapes
 
 
@@ -641,6 +904,8 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
         except OSError:
             pass
     _shapes[name] = shape
+    if not reference:
+        _write_features(name, shape, source)
     size, pb, solids, mesh = geom["size"], geom["print_size"], geom["solids"], geom["mesh"]
     info = {
         "name": name,
@@ -678,6 +943,14 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
     _manifest.append(info)
     with open(os.path.join(OUT, "manifest.json"), "w") as f:
         json.dump(_manifest, f, indent=1)
+    if not reference:
+        try:
+            import provenance
+
+            built = any(b["name"] == source and not b["cached"] for b in _built) if source else False
+            _run_state[name] = provenance.part_state(shape, _face_owners(shape, source) if source else None, info, built)
+        except Exception as error:
+            print(f"[changes] {name}: not tracked ({type(error).__name__}: {error})")
     flags = ["reference, not printed"] if reference else []
     if copy_of:
         flags.append(f"copy of {copy_of}")
@@ -693,6 +966,53 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
         + (" | " + ", ".join(flags) if flags else " | ok")
     )
     return info
+
+
+def _face_maps(shape, source):
+    """{owners, tags, copies}, each keyed by fingerprint in the exported place, for
+    an exported part built by a chain; None for other parts."""
+    import provenance
+
+    trace = _traces.get(source)
+    if not trace:
+        return None
+    maps = {k: trace.get(k, {}) for k in ("owners", "tags", "copies")}
+    src = _part_shapes.get(source)
+    out = {k: {} for k in maps}
+    try:
+        same = src is not None and shape.wrapped.IsPartner(src.wrapped)
+    except Exception:
+        same = False
+    pairs = zip(src.faces(), shape.faces()) if same else ((f, f) for f in shape.faces())
+    # The part itself or a moved copy: faces come in the same order.
+    for a, b in pairs:
+        fa, fb = provenance.fingerprint(a), provenance.fingerprint(b)
+        for k, m in maps.items():
+            if fa in m:
+                out[k][fb] = m[fa]
+    return out
+
+
+def _face_owners(shape, source):
+    """{fingerprint in the exported place: feature} for an exported part built by a chain."""
+    maps = _face_maps(shape, source)
+    return maps["owners"] if maps else None
+
+
+def _write_features(name, shape, source):
+    """out/features/<name>.json: the part's features (name, lines, params, cached or
+    rebuilt this run) and which feature made each face, for the app and the change report."""
+    try:
+        maps = _face_maps(shape, source)
+        if maps is None:
+            return
+        trace = _traces[source]
+        os.makedirs(os.path.join(OUT, "features"), exist_ok=True)
+        with open(os.path.join(OUT, "features", f"{name}.json"), "w") as f:
+            json.dump({"part": source, "file": trace["file"], "features": trace["features"], "faces": maps["owners"],
+                       "tags": maps["tags"], "copies": maps["copies"]}, f, indent=1)
+    except Exception as error:  # never fail an export over the trace
+        print(f"[features] {name}: trace skipped ({type(error).__name__}: {error})")
 
 
 class StopBuild(BaseException):
@@ -1435,6 +1755,9 @@ def chamfer(shape, edges, length, min_length=None, what="chamfer"):
 def _edge_sig(e, digits=3):
     c = e.center()
     return (str(e.geom_type), round(c.X, digits), round(c.Y, digits), round(c.Z, digits), round(e.length, digits))
+
+
+from provenance import chain, edges_between, edges_of, faces_of, feature, state, tag  # noqa: E402,F401
 
 
 def new_edges(result, *before):
