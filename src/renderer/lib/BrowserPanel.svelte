@@ -1,5 +1,5 @@
 <script>
-    import { onMount } from "svelte";
+    import { onMount, tick } from "svelte";
     import { ArrowLeft, ArrowRight, RotateCw, X, ExternalLink, Globe, ShieldCheck, ShieldOff } from "@lucide/svelte";
     import { overlayOpen } from "./ui.svelte.js";
 
@@ -9,11 +9,30 @@
     let address = $state("");
     let focused = $state(false);
 
-    const report = () => {
+    // The live page is a native view drawn over the app, so menus and dialogs hide it. Before it
+    // hides, a picture of the page takes its place, so the panel doesn't go blank under the menu.
+    let still = $state(null);
+    let shown = false;
+    let seq = 0;
+    const snapshot = () => Promise.race([window.panda.browser.snapshot(), new Promise((r) => setTimeout(() => r(null), 250))]);
+    async function report() {
         if (!host) return;
+        const run = ++seq;
+        if (shown && active && overlayOpen() && !blank) {
+            const picture = await snapshot();
+            if (run !== seq) return; // a newer layout change took over
+            if (picture && overlayOpen()) {
+                still = picture;
+                await tick();
+            }
+        }
+        const visible = active && !overlayOpen();
         const r = host.getBoundingClientRect();
-        window.panda.browser.setBounds({ x: r.left, y: r.top, width: r.width, height: r.height }, active && !overlayOpen());
-    };
+        window.panda.browser.setBounds({ x: r.left, y: r.top, width: r.width, height: r.height }, visible);
+        shown = visible && r.width > 10 && r.height > 10;
+        // The live view is back on top: drop the picture once it has drawn.
+        if (visible && still) setTimeout(() => run === seq && (still = null), 120);
+    }
 
     onMount(() => {
         const ro = new ResizeObserver(report);
@@ -28,6 +47,7 @@
             ro.disconnect();
             removeEventListener("resize", report);
             off();
+            seq++;
             window.panda.browser.setBounds({ x: 0, y: 0, width: 0, height: 0 }, false);
         };
     });
@@ -82,6 +102,7 @@
         <button class="icon-btn" title="Open in your browser" disabled={blank} onclick={() => window.panda.browser.control("external")}><ExternalLink size={15} /></button>
     </div>
     <div class="view" bind:this={host}>
+        {#if still && !blank}<img class="still" src={still} alt="" />{/if}
         {#if blank}
             <div class="blank">
                 <Globe size={34} strokeWidth={1.4} />
@@ -177,6 +198,14 @@
         flex: 1;
         position: relative;
         background: var(--bg);
+    }
+    .still {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: fill;
+        pointer-events: none;
     }
     .blank {
         position: absolute;

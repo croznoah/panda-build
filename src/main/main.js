@@ -754,6 +754,16 @@ function registerIpc() {
         browserVisible = visible;
         layoutBrowser();
     });
+    // A picture of the visible page, shown in its place while menus and dialogs hide the live view.
+    ipcMain.handle("browser:snapshot", async () => {
+        if (!view || !browserVisible) return null;
+        try {
+            const image = await view.webContents.capturePage();
+            return image.isEmpty() ? null : "data:image/jpeg;base64," + image.toJPEG(88).toString("base64");
+        } catch {
+            return null;
+        }
+    });
     ipcMain.handle("browser:navigate", async (_e, url) => {
         const target = /^https?:\/\//.test(url) ? url : /\.\w{2,}(\/|$)/.test(url) && !/\s/.test(url) ? "https://" + url : "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(url);
         view.webContents.loadURL(target).catch(() => {});

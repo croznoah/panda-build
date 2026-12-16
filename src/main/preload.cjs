@@ -58,6 +58,7 @@ contextBridge.exposeInMainWorld("panda", {
         navigate: (url) => ipcRenderer.invoke("browser:navigate", url),
         control: (action) => ipcRenderer.invoke("browser:control", action),
         state: () => ipcRenderer.invoke("browser:state"),
+        snapshot: () => ipcRenderer.invoke("browser:snapshot"),
         adblock: (enabled) => ipcRenderer.invoke("browser:adblock", enabled),
     },
     terminal: {
