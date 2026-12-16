@@ -93,6 +93,8 @@ export class Store {
 
     update(id, patch) {
         const meta = this.meta(id);
+        // Renaming to the same name is not an edit: leave the file and "last modified" alone.
+        if (Object.keys(patch).length === 1 && "title" in patch && (designTitle(patch.title) || meta.title) === meta.title) return meta;
         const next = { ...meta, ...patch, updated: Date.now() };
         if ("title" in patch) next.title = designTitle(patch.title) || meta.title;
         this.writeMeta(meta.dir, next);

@@ -6,9 +6,9 @@
     } from "@lucide/svelte";
     import Logo from "./Logo.svelte";
     import ObjectGlyph from "./ObjectGlyph.svelte";
-    import { designTitle } from "../../design-title.js";
     import Segmented from "./Segmented.svelte";
     import Menu from "./Menu.svelte";
+    import RenameDialog from "./RenameDialog.svelte";
     import { ui } from "./ui.svelte.js";
     import { themeOf } from "./theme-color.js";
     import planter from "../assets/templates/planter.png";
@@ -21,8 +21,7 @@
     let sort = $state(localStorage.getItem("driveSort") || "recent");
     let starredOnly = $state(false);
     let menu = $state(null);
-    let renaming = $state(null);
-    let nameDraft = $state("");
+    let renaming = $state(null); // the design being renamed in the dialog
     let creating = $state("");
     let importInput = $state();
 
@@ -108,14 +107,10 @@
         await window.panda.projects.star(p.id, p.starred);
     }
 
-    async function commitRename(p) {
-        const title = designTitle(nameDraft);
-        renaming = null;
-        if (title && title !== p.title) {
-            p.title = title;
-            await window.panda.projects.rename(p.id, title);
-            onchanged();
-        }
+    async function rename(p, title) {
+        await window.panda.projects.rename(p.id, title);
+        p.title = title;
+        await onchanged();
     }
 
     function openSort(e) {
@@ -144,7 +139,7 @@
             y: r.bottom + 6,
             items: [
                 { label: "Open", icon: ExternalLink, onclick: () => onopen(p.id) },
-                { label: "Rename", icon: Pencil, onclick: () => ((renaming = p.id), (nameDraft = p.title)) },
+                { label: "Rename", icon: Pencil, onclick: () => (renaming = p) },
                 { label: p.starred ? "Remove star" : "Add star", icon: Star, onclick: () => star(p) },
                 {
                     label: "Make a copy",
@@ -172,22 +167,6 @@
         };
     }
 </script>
-
-{#snippet renameInput(p)}
-    <!-- svelte-ignore a11y_autofocus -->
-    <input
-        class="rename"
-        bind:value={nameDraft}
-        autofocus
-        onclick={(e) => e.stopPropagation()}
-        onblur={() => commitRename(p)}
-        onkeydown={(e) => {
-            e.stopPropagation();
-            if (e.key === "Enter") e.currentTarget.blur();
-            if (e.key === "Escape") renaming = null;
-        }}
-    />
-{/snippet}
 
 <div class="drive">
     <header>
@@ -257,8 +236,8 @@
                         tabindex="0"
                         style="animation-delay:{Math.min(i, 12) * 35}ms"
                         style:--theme={themeOf(p)}
-                        onclick={() => renaming !== p.id && onopen(p.id)}
-                        onkeydown={(e) => e.key === "Enter" && renaming !== p.id && onopen(p.id)}
+                        onclick={() => onopen(p.id)}
+                        onkeydown={(e) => e.key === "Enter" && onopen(p.id)}
                         oncontextmenu={(e) => (e.preventDefault(), openMenu(e, p))}
                     >
                         <div class="thumb" style={heroId === p.id ? "view-transition-name: design-hero" : ""}>
@@ -269,15 +248,11 @@
                             </button>
                         </div>
                         <div class="info">
-                            {#if renaming === p.id}
-                                {@render renameInput(p)}
-                            {:else}
-                                <div class="text">
-                                    <strong title={p.title}>{p.title}</strong>
-                                    <small>Edited {ago(p.updated)}</small>
-                                </div>
-                                <button class="ghost more" title="More" onclick={(e) => openMenu(e, p)}><MoreHorizontal size={17} /></button>
-                            {/if}
+                            <div class="text">
+                                <strong title={p.title}>{p.title}</strong>
+                                <small>Edited {ago(p.updated)}</small>
+                            </div>
+                            <button class="ghost more" title="More" onclick={(e) => openMenu(e, p)}><MoreHorizontal size={17} /></button>
                         </div>
                     </div>
                 {/each}
@@ -290,20 +265,16 @@
                         role="button"
                         tabindex="0"
                         style="animation-delay:{Math.min(i, 16) * 20}ms"
-                        onclick={() => renaming !== p.id && onopen(p.id)}
-                        onkeydown={(e) => e.key === "Enter" && renaming !== p.id && onopen(p.id)}
+                        onclick={() => onopen(p.id)}
+                        onkeydown={(e) => e.key === "Enter" && onopen(p.id)}
                         oncontextmenu={(e) => (e.preventDefault(), openMenu(e, p))}
                     >
                         <span class="mini" style:--theme={themeOf(p)} style={heroId === p.id ? "view-transition-name: design-hero" : ""}>
                             {#if p.thumb}<img src={p.thumb} alt="" />{:else}<ObjectGlyph size={30} />{/if}
                         </span>
                         <span class="text">
-                            {#if renaming === p.id}
-                                {@render renameInput(p)}
-                            {:else}
-                                <strong>{p.title}</strong>
-                                <small>Edited {ago(p.updated)}</small>
-                            {/if}
+                            <strong>{p.title}</strong>
+                            <small>Edited {ago(p.updated)}</small>
                         </span>
                         {#if running[p.id]}<span class="working inline"><WorkingDots size={10} /> Working</span>{/if}
                         <button class="ghost star-inline" class:on={p.starred} title={p.starred ? "Remove star" : "Add star"} onclick={(e) => (e.stopPropagation(), star(p))}>
@@ -316,6 +287,10 @@
         {/if}
     </main>
 </div>
+
+{#if renaming}
+    <RenameDialog title={renaming.title} onsave={(title) => rename(renaming, title)} onclose={() => (renaming = null)} />
+{/if}
 
 {#if menu}
     <Menu {...menu} align="right" onclose={() => (menu = null)} />
@@ -710,18 +685,6 @@
     .card .more:hover {
         color: #24252a;
         background: #24252a0f;
-    }
-    .rename {
-        width: 100%;
-        height: 34px;
-        padding: 0 12px;
-        border-radius: 10px;
-        border: 1px solid var(--accent);
-        background: var(--h-bg);
-        color: var(--h-ink);
-        font: inherit;
-        outline: none;
-        user-select: text;
     }
 
     /* List */
