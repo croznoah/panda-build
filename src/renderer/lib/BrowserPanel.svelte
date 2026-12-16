@@ -1,7 +1,7 @@
 <script>
     import { onMount } from "svelte";
     import { ArrowLeft, ArrowRight, RotateCw, X, ExternalLink, Globe, ShieldCheck, ShieldOff } from "@lucide/svelte";
-    import { overlayOpen } from "./ui.svelte.js";
+    import { overlayOpen, ui } from "./ui.svelte.js";
 
     let { active } = $props();
     let host;
@@ -94,8 +94,8 @@
         {#if held}
             <div class="held">
                 <Globe size={30} strokeWidth={1.4} />
-                <b>{state.title || site}</b>
-                {#if state.title && site}<small>{site}</small>{/if}
+                <b>{site || "This page"} is hidden while {ui.settings ? "Settings is" : ui.lightbox ? "the image viewer is" : "a menu is"} open</b>
+                <p>Web pages draw on top of the app, so they would cover it. The page keeps running and comes back when it closes.</p>
             </div>
         {/if}
         {#if blank}
@@ -218,8 +218,11 @@
         white-space: nowrap;
         text-overflow: ellipsis;
     }
-    .held small {
+    .held p {
+        max-width: 340px;
+        margin: 0;
         font-size: 12px;
+        line-height: 1.45;
     }
     .blank {
         position: absolute;
