@@ -385,8 +385,27 @@
         border-radius: 12px;
         padding-right: 6px;
         color: var(--muted);
+        position: relative;
     }
     .design-tab:hover, .close:hover { background: var(--bg-2); color: var(--text); }
+    /* A hovered inactive tab is already --bg-2, so its close button needs a step darker. */
+    .design-tab:not(.active) .close:hover { background: var(--bg-3); }
+    /* Dividers sit in the gap between two inactive tabs, and hide next to the open or a hovered tab. */
+    .design-tab + .design-tab::before {
+        content: "";
+        position: absolute;
+        left: -3px;
+        top: 50%;
+        width: 1px;
+        height: 18px;
+        transform: translate(-50%, -50%);
+        background: var(--line-2);
+        pointer-events: none;
+    }
+    .design-tab.active::before,
+    .design-tab.active + .design-tab::before,
+    .design-tab:hover::before,
+    .design-tab:hover + .design-tab::before { display: none; }
     .select {
         display: flex;
         align-items: center;
@@ -402,9 +421,12 @@
         width: 22px;
         height: 22px;
     }
+    /* A fixed size: a percentage height in this grid cell resolves against a row
+       sized by the image itself, so a tall thumbnail spilled out of the tab. */
     .favicon img {
-        width: 100%;
-        height: 100%;
+        display: block;
+        width: 22px;
+        height: 22px;
         object-fit: contain;
     }
     .tab-title {
