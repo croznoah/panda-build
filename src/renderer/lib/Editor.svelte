@@ -14,7 +14,7 @@
     import { ui } from "./ui.svelte.js";
     import { formatDuration } from "./duration.js";
     import WorkingDots from "./WorkingDots.svelte";
-    import WindowClose from "./WindowClose.svelte";
+    import WindowControls from "./WindowControls.svelte";
 
     // running: the agent is working on this design; runningThread: in which chat.
     let {
@@ -268,7 +268,7 @@
             <button class="btn primary export" onclick={exportMenu} disabled={!!exporting} aria-busy={!!exporting}>
                 {#if exporting}<LoaderCircle size={15} class="spin" /> Exporting…{:else}<Download size={15} /> Export <ChevronDown size={14} />{/if}
             </button>
-            <WindowClose />
+            <WindowControls />
         </div>
     </header>
 
@@ -379,6 +379,8 @@
         gap: 8px;
         flex: none;
     }
+    /* macOS draws its traffic lights at the header's left; the title still lines up with the panel below. */
+    :global(.mac-lights) .design-name { padding-left: calc(var(--lights) - var(--inset)); }
     .collapsed .design-name { width: min(466px, 40vw); }
     .collapsed .side { width: 0; }
     .design-name, .side, .side-inner {

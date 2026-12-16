@@ -17,6 +17,7 @@ import { identities } from "./revisions.js";
 import { bomOf, bomCsv } from "./bom.js";
 import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
 
+const IS_MAC = process.platform === "darwin";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DEV_URL = process.env.VITE_DEV_URL;
 
@@ -96,8 +97,9 @@ function createWindow() {
         title: "Panda Build",
         icon: path.join(ROOT, "build/icon.png"),
         autoHideMenuBar: true,
-        // No system title bar: the app's own headers drag the window and carry the close button.
-        frame: false,
+        // No system title bar: the app's own headers drag the window. macOS keeps its
+        // traffic lights inside the header; elsewhere the header draws its own controls.
+        ...(IS_MAC ? { titleBarStyle: "hidden", trafficLightPosition: { x: 20, y: 23 } } : { frame: false }),
         webPreferences: {
             preload: path.join(ROOT, "src/main/preload.cjs"),
             contextIsolation: true,
@@ -106,6 +108,8 @@ function createWindow() {
         },
     });
     win.removeMenu();
+    for (const evt of ["maximize", "unmaximize", "enter-full-screen", "leave-full-screen"])
+        win.on(evt, () => send("window:state", windowState()));
 
     // The agent's browser: its own persistent profile, and Chrome's normal
     // user agent without the Electron and app tokens.
@@ -160,6 +164,8 @@ function createWindow() {
         win = null;
     });
 }
+
+const windowState = () => ({ maximized: win.isMaximized(), fullscreen: win.isFullScreen() });
 
 function browserState(url) {
     const wc = view.webContents;
@@ -1025,8 +1031,15 @@ function registerIpc() {
         else done({ error: result.error || "Render failed" });
     });
 
-    ipcMain.on("window:control", (e, action) => {
-        if (action === "close") BrowserWindow.fromWebContents(e.sender)?.close();
+    ipcMain.handle("window:state", () => windowState());
+    ipcMain.on("window:control", (e, action, arg) => {
+        const w = BrowserWindow.fromWebContents(e.sender);
+        if (!w) return;
+        if (action === "close") w.close();
+        else if (action === "minimize") w.minimize();
+        else if (action === "maximize") w.isMaximized() ? w.unmaximize() : w.maximize();
+        // Centre the macOS traffic lights on the header that is showing (headers differ in height).
+        else if (action === "lights" && IS_MAC && Number.isFinite(arg)) w.setWindowButtonPosition({ x: 20, y: Math.round(arg) });
     });
     ipcMain.on("browser:bounds", (_e, { bounds, visible }) => {
         browserBounds = {

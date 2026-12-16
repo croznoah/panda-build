@@ -59,3 +59,14 @@ export function setModel(id) {
     ui.model = id;
     window.panda.settings.set({ model: id });
 }
+
+/** The app window. macOS keeps its own traffic lights; other platforms draw controls in the header. */
+export const appWindow = $state({ mac: window.panda.window.platform === "darwin", maximized: false, fullscreen: false });
+const setWindow = (s) => {
+    Object.assign(appWindow, s);
+    // macOS hides the traffic lights in full screen, so headers drop the space kept for them.
+    document.documentElement.classList.toggle("mac-lights", appWindow.mac && !appWindow.fullscreen);
+};
+setWindow({});
+window.panda.window.state().then(setWindow);
+window.panda.on.window(setWindow);

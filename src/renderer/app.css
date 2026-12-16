@@ -440,7 +440,11 @@ select.field {
 .md > :first-child { margin-top: 0; }
 .md > :last-child, .md :is(li, blockquote) > :last-child { margin-bottom: 0; }
 
-/* The window has no system title bar: page headers drag it, their controls stay clickable. */
+/* The window has no system title bar: page headers drag it, their controls stay clickable.
+   --lights is the room macOS's traffic lights take at a header's left. */
+:root {
+    --lights: 88px;
+}
 .window-drag {
     app-region: drag;
     user-select: none;

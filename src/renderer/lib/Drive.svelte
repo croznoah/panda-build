@@ -19,7 +19,7 @@
     import stand from "../assets/templates/stand.png";
     import gear from "../assets/templates/gear.png";
     import tray from "../assets/templates/tray.png";
-    import WindowClose from "./WindowClose.svelte";
+    import WindowControls from "./WindowControls.svelte";
 
     let { projects, running, info, heroId, onopen, oncreate, onimport, onnew, onchanged, notify } = $props();
     let query = $state("");
@@ -306,7 +306,7 @@
         </label>
         <div class="actions">
             <button class="ghost" title="Settings (Ctrl+,)" aria-label="Settings" onclick={() => (ui.settings = true)}><Settings size={18} /></button>
-            <WindowClose />
+            <WindowControls />
         </div>
     </header>
 
@@ -441,6 +441,10 @@
         background: var(--h-bg);
         border-bottom: 1px solid var(--h-line);
     }
+    /* Clear the macOS traffic lights. */
+    :global(.mac-lights) header {
+        padding-left: max(4%, var(--lights));
+    }
     .brand {
         display: flex;
         align-items: center;
@@ -488,6 +492,9 @@
     }
     .actions {
         justify-self: end;
+        display: flex;
+        align-items: center;
+        gap: 4px;
     }
     .ghost {
         width: 36px;

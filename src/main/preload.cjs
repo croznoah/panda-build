@@ -9,7 +9,13 @@ const on = (channel) => (callback) => {
 contextBridge.exposeInMainWorld("panda", {
     info: () => ipcRenderer.invoke("app:info"),
     window: {
+        platform: process.platform,
+        state: () => ipcRenderer.invoke("window:state"),
         close: () => ipcRenderer.send("window:control", "close"),
+        minimize: () => ipcRenderer.send("window:control", "minimize"),
+        toggleMaximize: () => ipcRenderer.send("window:control", "maximize"),
+        // macOS: where the traffic lights' top edge sits, in px from the top of the window.
+        lights: (y) => ipcRenderer.send("window:control", "lights", y),
     },
     settings: {
         get: () => ipcRenderer.invoke("settings:get"),
@@ -88,5 +94,6 @@ contextBridge.exposeInMainWorld("panda", {
         terminal: on("terminal:data"),
         browser: on("browser:state"),
         render: on("render:request"),
+        window: on("window:state"),
     },
 });
