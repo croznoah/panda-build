@@ -96,6 +96,8 @@ function createWindow() {
         title: "Panda Build",
         icon: path.join(ROOT, "build/icon.png"),
         autoHideMenuBar: true,
+        // No system title bar: the app's own headers drag the window and carry the close button.
+        frame: false,
         webPreferences: {
             preload: path.join(ROOT, "src/main/preload.cjs"),
             contextIsolation: true,
@@ -1023,6 +1025,9 @@ function registerIpc() {
         else done({ error: result.error || "Render failed" });
     });
 
+    ipcMain.on("window:control", (e, action) => {
+        if (action === "close") BrowserWindow.fromWebContents(e.sender)?.close();
+    });
     ipcMain.on("browser:bounds", (_e, { bounds, visible }) => {
         browserBounds = {
             x: Math.round(bounds.x),

@@ -14,6 +14,7 @@
     import { ui } from "./ui.svelte.js";
     import { formatDuration } from "./duration.js";
     import WorkingDots from "./WorkingDots.svelte";
+    import WindowClose from "./WindowClose.svelte";
 
     // running: the agent is working on this design; runningThread: in which chat.
     let {
@@ -232,7 +233,7 @@
 </script>
 
 <div class="editor" class:collapsed={!sideOpen} style:--side-width={sideWidth + "px"}>
-    <header>
+    <header class="window-drag">
         <div class="design-name">
             <button class="icon-btn back" title="All designs" onclick={onhome}><ArrowLeft size={19} /></button>
             <input
@@ -267,6 +268,7 @@
             <button class="btn primary export" onclick={exportMenu} disabled={!!exporting} aria-busy={!!exporting}>
                 {#if exporting}<LoaderCircle size={15} class="spin" /> Exporting…{:else}<Download size={15} /> Export <ChevronDown size={14} />{/if}
             </button>
+            <WindowClose />
         </div>
     </header>
 

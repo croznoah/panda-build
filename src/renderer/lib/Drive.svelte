@@ -19,6 +19,7 @@
     import stand from "../assets/templates/stand.png";
     import gear from "../assets/templates/gear.png";
     import tray from "../assets/templates/tray.png";
+    import WindowClose from "./WindowClose.svelte";
 
     let { projects, running, info, heroId, onopen, oncreate, onimport, onnew, onchanged, notify } = $props();
     let query = $state("");
@@ -296,7 +297,7 @@
 {/snippet}
 
 <div class="drive">
-    <header>
+    <header class="window-drag">
         <div class="brand"><Logo size={36} radius={56} /> Panda Build</div>
         <label class="search">
             <Search size={19} />
@@ -305,6 +306,7 @@
         </label>
         <div class="actions">
             <button class="ghost" title="Settings (Ctrl+,)" aria-label="Settings" onclick={() => (ui.settings = true)}><Settings size={18} /></button>
+            <WindowClose />
         </div>
     </header>
 

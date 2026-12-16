@@ -439,3 +439,12 @@ select.field {
 .md strong { font-weight: 700; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child, .md :is(li, blockquote) > :last-child { margin-bottom: 0; }
+
+/* The window has no system title bar: page headers drag it, their controls stay clickable. */
+.window-drag {
+    app-region: drag;
+    user-select: none;
+}
+.window-drag :is(button, input, textarea, select, a, label, [role="button"], [contenteditable]) {
+    app-region: no-drag;
+}

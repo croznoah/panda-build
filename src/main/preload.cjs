@@ -8,6 +8,9 @@ const on = (channel) => (callback) => {
 
 contextBridge.exposeInMainWorld("panda", {
     info: () => ipcRenderer.invoke("app:info"),
+    window: {
+        close: () => ipcRenderer.send("window:control", "close"),
+    },
     settings: {
         get: () => ipcRenderer.invoke("settings:get"),
         set: (patch) => ipcRenderer.invoke("settings:set", patch),
