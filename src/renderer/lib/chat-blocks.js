@@ -25,3 +25,44 @@ export function chatBlocks(timeline) {
     }
     return blocks;
 }
+
+// Keep a stable container while work streams so it can slide shut when the
+// turn marker arrives. A streamed reply may still become a progress update.
+export function groupWork(blocks) {
+    const rows = [];
+    let pending = [];
+
+    function flush(turn) {
+        const last = pending.findLast(item => item.kind !== "checks" && !item.steer);
+        const complete = turn && Number.isFinite(turn.seconds) && last?.kind === "assistant"
+            && !last.progress && !last.streaming && last.text?.trim();
+        const activity = item => item.kind === "thinking" || item.kind === "tools"
+            || (item.kind === "assistant" && (item.progress || item !== last));
+        const work = complete && pending.filter(activity);
+        if (work?.length) {
+            // Keep steering messages accessible to History and checks next to the answer.
+            for (const item of pending) {
+                if (item === last) rows.push({ kind: "work", id: "activity-" + work[0].id, items: work, turn });
+                if (!activity(item)) rows.push(item);
+            }
+        } else {
+            for (const item of pending) {
+                if (!activity(item)) rows.push(item);
+                else if (rows.at(-1)?.kind === "work") rows.at(-1).items.push(item);
+                else rows.push({ kind: "work", id: "activity-" + item.id, items: [item] });
+            }
+            if (turn) rows.push(turn);
+        }
+        pending = [];
+    }
+
+    for (const block of blocks) {
+        if (block.kind === "turn") flush(block);
+        else if (block.kind === "user" && !block.steer) {
+            flush();
+            rows.push(block);
+        } else pending.push(block);
+    }
+    flush();
+    return rows;
+}

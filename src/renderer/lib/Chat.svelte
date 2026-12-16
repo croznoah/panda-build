@@ -5,10 +5,11 @@
         { icon: DraftingCompass, label: "Bracket from a description", text: "A wall mount for a 2-inch PVC pipe with two #8 screw holes and a snap-in clip" },
         { icon: Cog, label: "Precise mechanical part", text: "A 20-tooth spur gear, module 1.5, 8 mm bore with a 3 mm keyway, 10 mm face width" },
     ];
-    import { tick } from "svelte";
+    import { tick, untrack } from "svelte";
     import { md } from "./markdown.js";
     import { Timer, CircleAlert, MessageCircleQuestion, ArrowDown, Link2, DraftingCompass, Cog, MousePointer2, CornerDownRight } from "@lucide/svelte";
-    import { chatBlocks } from "./chat-blocks.js";
+    import Work from "./Work.svelte";
+    import { chatBlocks, groupWork } from "./chat-blocks.js";
     import { formatDuration } from "./duration.js";
     import ToolGroup from "./ToolGroup.svelte";
     import ProjectImage from "./ProjectImage.svelte";
@@ -21,7 +22,9 @@
     let scroller, column;
     let pinned = $state(true);
 
+    let inspectingWork = false;
     const blocks = $derived(chatBlocks(timeline));
+    const rows = $derived(groupWork(blocks));
 
     $effect(() => {
         timeline.length;
@@ -29,7 +32,8 @@
         last?.text?.length;
         last?.status;
         running;
-        if (pinned) tick().then(() => scroller && (scroller.scrollTop = scroller.scrollHeight));
+        inspectingWork = false;
+        if (untrack(() => pinned)) tick().then(() => scroller && (scroller.scrollTop = scroller.scrollHeight));
     });
 
     // Images, tool groups and formatted text keep settling after the first scroll, so the
@@ -37,7 +41,9 @@
     $effect(() => {
         if (!column) return;
         const follow = new ResizeObserver(() => {
-            if (pinned && scroller) scroller.scrollTop = scroller.scrollHeight;
+            // Expanding saved work should keep the disclosure under the pointer.
+            if (inspectingWork && scroller) onscroll();
+            else if (pinned && scroller) scroller.scrollTop = scroller.scrollHeight;
         });
         follow.observe(column);
         follow.observe(scroller);
@@ -76,6 +82,7 @@
         // A steering message just sent doesn't end what is streaming above it.
         const last = timeline.findLast((i) => !i.steer);
         if (!last) return true;
+        if (last.kind === "turn") return false;
         if (last.kind === "thinking" && last.streaming) return false;
         if (last.kind === "assistant" && last.streaming && last.text) return false;
         if (last.kind === "tool" && last.status === "running") return false;
@@ -104,7 +111,7 @@
                     </div>
                 </div>
             {/if}
-            {#each blocks as block (block.id)}
+            {#each rows as block (block.id)}
                 {#if block.kind === "user"}
                     <div class="user" class:steer={block.steer} data-item={block.id}>
                         {#if block.steer}
@@ -142,10 +149,18 @@
                     {#if block.text}
                         <div class="assistant md">{@html md(block.text)}</div>
                     {/if}
-                {:else if block.kind === "thinking"}
-                    <Thinking item={block} />
-                {:else if block.kind === "tools"}
-                    <ToolGroup items={block.items} projectId={meta.id} live={running && (block === blocks.at(-1) || (blocks.at(-1)?.streaming && block === blocks.at(-2)))} />
+                {:else if block.kind === "work"}
+                    <Work {clock} turn={block.turn} ontoggle={() => inspectingWork = true}>
+                        {#each block.items as item (item.id)}
+                            {#if item.kind === "thinking"}
+                                <Thinking {item} />
+                            {:else if item.kind === "tools"}
+                                <ToolGroup items={item.items} projectId={meta.id} live={running && (item === blocks.at(-1) || (blocks.at(-1)?.streaming && item === blocks.at(-2)))} />
+                            {:else}
+                                <div class="assistant md">{@html md(item.text)}</div>
+                            {/if}
+                        {/each}
+                    </Work>
                 {:else if block.kind === "question"}
                     <div class="question">
                         <MessageCircleQuestion size={17} />

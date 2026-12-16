@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as THREE from "three";
 import { Viewer, layoutPrint } from "../src/renderer/lib/viewer.js";
 import { md } from "../src/renderer/lib/markdown.js";
-import { chatBlocks } from "../src/renderer/lib/chat-blocks.js";
+import { chatBlocks, groupWork } from "../src/renderer/lib/chat-blocks.js";
 
 test("Markdown tables scroll independently and preserve alignment and safe inline formatting", () => {
     const html = md("| Part | Load |\n| --- | ---: |\n| **Case** | 10 N |\n| <script> | 12 N |");
@@ -121,4 +121,43 @@ test("the live agent streams its final answer with no review step", async (t) =>
     const { timeline } = store.load(id);
     assert.deepEqual(timeline.map((item) => item.name || item.kind), ["user", "write_file", "assistant", "turn"]);
     assert.equal(timeline[2].text, "Final answer");
+});
+
+test("a completed reply folds its work and leaves the final message and checks in place", () => {
+    const activity = [
+        { kind: "thinking", id: "t", text: "Plan" },
+        { kind: "assistant", id: "p", progress: true, text: "Checking" },
+        { kind: "tool", id: "a", name: "render" },
+    ];
+    const answer = { kind: "assistant", id: "r", text: "Done" };
+    const checks = { kind: "checks", id: "c" };
+    const turn = { kind: "turn", id: "end", seconds: 143 };
+    const [live, reply] = groupWork(chatBlocks([...activity, answer]));
+    assert.equal(live.turn, undefined);
+    assert.equal(reply, answer);
+    const finished = groupWork(chatBlocks([...activity, answer, checks, turn]));
+    assert.deepEqual(finished, [{ ...live, turn }, answer, checks]);
+    assert.deepEqual(live.items.map(item => item.kind), ["thinking", "assistant", "tools"]);
+    assert.deepEqual(groupWork([answer, turn]), [answer, turn]);
+    for (const kind of ["error", "note", "question"]) {
+        const end = { kind };
+        const rows = groupWork(chatBlocks([...activity, end, turn]));
+        assert.equal(rows[0].turn, undefined);
+        assert.deepEqual(rows.slice(-2), [end, turn]);
+    }
+});
+
+test("steering stays visible and work does not spill across turns", () => {
+    const thought = { kind: "thinking", id: "t", text: "Plan" };
+    const steer = { kind: "user", id: "s", steer: "delivered" };
+    const progress = { kind: "assistant", id: "p", text: "First draft" };
+    const answer = { kind: "assistant", id: "r", text: "Revised" };
+    const turn = { kind: "turn", seconds: 0 };
+    const next = { kind: "user", id: "u" };
+    const rows = groupWork([thought, progress, steer, answer, turn, next, { ...thought, id: "t2" }]);
+    assert.deepEqual(rows.map(row => row.kind), ["user", "work", "assistant", "user", "work"]);
+    assert.equal(rows[0], steer);
+    assert.deepEqual(rows[1].items, [thought, progress]);
+    assert.equal(rows[1].turn, turn);
+    assert.equal(rows[4].turn, undefined);
 });
