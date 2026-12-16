@@ -1,5 +1,5 @@
 <script>
-    import { onMount, tick } from "svelte";
+    import { onMount } from "svelte";
     import { ArrowLeft, ArrowRight, RotateCw, X, ExternalLink, Globe, ShieldCheck, ShieldOff } from "@lucide/svelte";
     import { overlayOpen } from "./ui.svelte.js";
 
@@ -9,30 +9,11 @@
     let address = $state("");
     let focused = $state(false);
 
-    // The live page is a native view drawn over the app, so menus and dialogs hide it. Before it
-    // hides, a picture of the page takes its place, so the panel doesn't go blank under the menu.
-    let still = $state(null);
-    let shown = false;
-    let seq = 0;
-    const snapshot = () => Promise.race([window.panda.browser.snapshot(), new Promise((r) => setTimeout(() => r(null), 250))]);
-    async function report() {
+    const report = () => {
         if (!host) return;
-        const run = ++seq;
-        if (shown && active && overlayOpen() && !blank) {
-            const picture = await snapshot();
-            if (run !== seq) return; // a newer layout change took over
-            if (picture && overlayOpen()) {
-                still = picture;
-                await tick();
-            }
-        }
-        const visible = active && !overlayOpen();
         const r = host.getBoundingClientRect();
-        window.panda.browser.setBounds({ x: r.left, y: r.top, width: r.width, height: r.height }, visible);
-        shown = visible && r.width > 10 && r.height > 10;
-        // The live view is back on top: drop the picture once it has drawn.
-        if (visible && still) setTimeout(() => run === seq && (still = null), 120);
-    }
+        window.panda.browser.setBounds({ x: r.left, y: r.top, width: r.width, height: r.height }, active && !overlayOpen());
+    };
 
     onMount(() => {
         const ro = new ResizeObserver(report);
@@ -47,7 +28,6 @@
             ro.disconnect();
             removeEventListener("resize", report);
             off();
-            seq++;
             window.panda.browser.setBounds({ x: 0, y: 0, width: 0, height: 0 }, false);
         };
     });
@@ -59,6 +39,15 @@
     });
 
     const blank = $derived(!state.url || state.url === "about:blank");
+    // Menus and dialogs hide the live page (a native view drawn over the app). Hold its place meanwhile.
+    const held = $derived(active && overlayOpen() && !blank);
+    const site = $derived.by(() => {
+        try {
+            return new URL(state.url).hostname.replace(/^www\./, "");
+        } catch {
+            return state.url;
+        }
+    });
 </script>
 
 <div class="browser">
@@ -102,7 +91,13 @@
         <button class="icon-btn" title="Open in your browser" disabled={blank} onclick={() => window.panda.browser.control("external")}><ExternalLink size={15} /></button>
     </div>
     <div class="view" bind:this={host}>
-        {#if still && !blank}<img class="still" src={still} alt="" />{/if}
+        {#if held}
+            <div class="held">
+                <Globe size={30} strokeWidth={1.4} />
+                <b>{state.title || site}</b>
+                {#if state.title && site}<small>{site}</small>{/if}
+            </div>
+        {/if}
         {#if blank}
             <div class="blank">
                 <Globe size={34} strokeWidth={1.4} />
@@ -199,13 +194,32 @@
         position: relative;
         background: var(--bg);
     }
-    .still {
+    .held {
         position: absolute;
         inset: 0;
-        width: 100%;
-        height: 100%;
-        object-fit: fill;
-        pointer-events: none;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 24px;
+        background: var(--bg-1);
+        color: var(--muted);
+        text-align: center;
+        animation: fade 0.15s var(--ease);
+    }
+    .held b {
+        max-width: 420px;
+        margin-top: 4px;
+        overflow: hidden;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--text-2);
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+    .held small {
+        font-size: 12px;
     }
     .blank {
         position: absolute;
