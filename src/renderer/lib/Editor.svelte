@@ -591,7 +591,8 @@
         margin-top: -20px;
         border-radius: 4px;
         background: color-mix(in srgb, var(--muted) 55%, transparent);
-        opacity: 1;
+        /* Hidden until the pointer is in the gap, so it reads as resizable without cluttering the layout. */
+        opacity: 0;
         transition:
             opacity 0.2s,
             height 0.2s var(--ease),

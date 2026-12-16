@@ -5,6 +5,7 @@
     // pdf.js is large; load it the first time a PDF is opened.
     const pdfView = () => import("./PdfView.svelte");
     import { md } from "./markdown.js";
+    import { highlightLines } from "./highlight.js";
     import { loadImage } from "./ProjectImage.svelte";
     import { ui } from "./ui.svelte.js";
 
@@ -15,6 +16,8 @@
     let mode = $state("rendered");
     let request = 0;
     const markdown = $derived(preview?.kind === "text" && /\.(md|markdown|mdown)$/i.test(selected));
+    // Code files get syntax colours; other text stays plain.
+    const code = $derived(preview?.kind === "text" ? highlightLines(preview.text, selected) : null);
     const modes = [{ id: "rendered", label: "Rendered" }, { id: "raw", label: "Raw" }];
 
     const html = $derived.by(() => {
@@ -104,6 +107,8 @@
                     {#await html then content}
                         <article class="md">{@html content}</article>
                     {/await}
+                {:else if code}
+                    <pre class="selectable code">{#each code as line, i}<span class="ln">{i + 1}</span>{@html line}{"\n"}{/each}</pre>
                 {:else if preview?.kind === "text"}
                     <pre class="selectable">{#each preview.text.split("\n") as line, i}<span class="ln">{i + 1}</span>{line}{"\n"}{/each}</pre>
                 {:else if preview?.kind === "pdf"}
@@ -234,6 +239,60 @@
         white-space: pre;
         counter-reset: ln;
     }
+    /* Syntax colours (highlight.js classes), tuned for both themes. */
+    .code {
+        --kw: #a626a4;
+        --str: #3d8a2a;
+        --num: #b35c00;
+        --fn: #2f63c9;
+        --type: #b0761a;
+        --com: #8a8f98;
+        --attr: #c0392b;
+        --meta: #6b5fc7;
+        color: var(--text);
+    }
+    :global([data-theme="dark"]) .code {
+        --kw: #d08bf0;
+        --str: #9ccc65;
+        --num: #f0a35e;
+        --fn: #7cb0ff;
+        --type: #e8c070;
+        --com: #7d838c;
+        --attr: #ff8f80;
+        --meta: #a99cff;
+    }
+    .code :global(.hljs-keyword),
+    .code :global(.hljs-selector-tag),
+    .code :global(.hljs-built_in),
+    .code :global(.hljs-literal) { color: var(--kw); }
+    .code :global(.hljs-string),
+    .code :global(.hljs-regexp),
+    .code :global(.hljs-addition),
+    .code :global(.hljs-code) { color: var(--str); }
+    .code :global(.hljs-number),
+    .code :global(.hljs-symbol),
+    .code :global(.hljs-bullet) { color: var(--num); }
+    .code :global(.hljs-title),
+    .code :global(.hljs-section),
+    .code :global(.hljs-selector-id),
+    .code :global(.hljs-selector-class) { color: var(--fn); }
+    .code :global(.hljs-title.class_),
+    .code :global(.hljs-type),
+    .code :global(.hljs-params) { color: var(--type); }
+    .code :global(.hljs-comment),
+    .code :global(.hljs-quote),
+    .code :global(.hljs-deletion) { color: var(--com); font-style: italic; }
+    .code :global(.hljs-attr),
+    .code :global(.hljs-attribute),
+    .code :global(.hljs-property),
+    .code :global(.hljs-variable),
+    .code :global(.hljs-template-variable),
+    .code :global(.hljs-name) { color: var(--attr); }
+    .code :global(.hljs-meta),
+    .code :global(.hljs-subst),
+    .code :global(.hljs-link) { color: var(--meta); }
+    .code :global(.hljs-emphasis) { font-style: italic; }
+    .code :global(.hljs-strong) { font-weight: 700; }
     .ln {
         display: inline-block;
         width: 34px;
