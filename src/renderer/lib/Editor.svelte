@@ -542,7 +542,7 @@
         flex: none;
         display: grid;
         grid-template-rows: 1fr;
-        transition: grid-template-rows .32s cubic-bezier(.4, 0, .2, 1), opacity .22s ease-out .08s;
+        transition: grid-template-rows .24s var(--ease), opacity .17s ease-out .04s;
     }
     .composer-card { min-height: 0; min-width: 0; }
     .composer-card > :global(.composer) { margin-top: 6px; }
@@ -550,17 +550,17 @@
         grid-template-rows: 0fr;
         opacity: 0;
         visibility: hidden;
-        transition: grid-template-rows .32s cubic-bezier(.4, 0, .2, 1), opacity .22s ease-in, visibility 0s .32s;
+        transition: grid-template-rows .24s var(--ease), opacity .14s ease-in, visibility 0s .24s;
     }
     @media (prefers-reduced-motion: reduce) {
         .composer-slot, .composer-slot[inert] { transition: none; }
     }
     .side-body { overflow: clip; }
-    .chat-col.overview { animation: show-list .28s var(--ease); }
-    @keyframes show-list { from { opacity: 0; transform: translateX(-28px); } }
-    @keyframes show-chat { from { opacity: 0; transform: translateX(32px); } }
+    .chat-col.overview { animation: show-list .22s var(--ease); }
+    @keyframes show-list { from { opacity: 0; transform: translateX(-12px); } }
+    @keyframes show-chat { from { opacity: 0; transform: translateX(12px); } }
     .chat-col {
-        animation: show-chat .3s var(--ease);
+        animation: show-chat .22s var(--ease);
         display: flex;
         flex-direction: column;
     }

@@ -7,7 +7,7 @@
     import { jointPoses, explodePoses, combinePoses } from "./assembly.js";
     import { fly, scale, slide } from "svelte/transition";
     import { cubicOut } from "svelte/easing";
-    import { prefersReducedMotion } from "svelte/motion";
+    import { prefersReducedMotion, Tween } from "svelte/motion";
     import { Viewer, printMove, placement } from "./viewer.js";
     import { loadParts } from "./render-service.js";
     import { applyTheme, ghostColor } from "./theme-color.js";
@@ -36,7 +36,7 @@
     $effect(() => {
         builds.length;
         viewing;
-        stripEl?.querySelector(".step.on")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+        stripEl?.querySelector(".step.on")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: prefersReducedMotion.current ? "instant" : "smooth" });
     });
     let ghosts = [];
     let host;
@@ -153,7 +153,7 @@
             partsExpanded = null;
             shutGroups = new Set();
         }
-        const from = switching ? layoutMoves(parts, next, layout) : null;
+        const from = switching && !prefersReducedMotion.current ? layoutMoves(parts, next, layout) : null;
         loadedFor = projectId + "|" + layout;
         const old = parts;
         for (const p of next) p.preview = viewer.partPreview(p);
@@ -292,6 +292,13 @@
             paramScope = null;
         });
     });
+    // Ease a saved exploded view in and out without adding lag to slider input.
+    const motionWeight = new Tween(0, { easing: cubicOut });
+    $effect(() => {
+        motionWeight.set(motionOpen ? 1 : 0, {
+            duration: prefersReducedMotion.current || !untrack(() => explode) ? 0 : 220,
+        });
+    });
     // Part boxes in assembled place, for the exploded view.
     const boxes = $derived(
         parts.filter((p) => !p.reference).map((p) => {
@@ -302,7 +309,7 @@
     $effect(() => {
         if (!viewer) return;
         const on = layout === "assembled" && (motionOpen || explode > 0 || Object.keys(jointValues).length);
-        const poses = on ? combinePoses(jointPoses(joints, jointValues), explodePoses(boxes, motionOpen ? explode : 0)) : null;
+        const poses = on ? combinePoses(jointPoses(joints, jointValues), explodePoses(boxes, motionWeight.current * explode)) : null;
         viewer.setPoses(poses);
     });
     $effect(() => {
@@ -609,53 +616,51 @@
 
         <div class="instructions">
             {#if section && !selecting}
-                <div class="section-card" transition:fly={{ y: -8, duration: ms(200), easing: cubicOut }}>
+                <div class="section-card" transition:fly={{ y: -5, duration: ms(180), easing: cubicOut }}>
                     <Segmented size="sm" value={section.axis} onchange={(v) => setAxis(v)} options={[{ id: "x", label: "X" }, { id: "y", label: "Y" }, { id: "z", label: "Z" }]} />
                     <input type="range" min={sectionSpan.min} max={sectionSpan.max} step={Math.max(0.05, (sectionSpan.max - sectionSpan.min) / 400)} value={section.at} oninput={(e) => (section = { ...section, at: Number(e.currentTarget.value) })} aria-label="Section position" />
                     <span class="section-at">{mm(section.at)} mm</span>
-                    <button class="tool" onclick={() => (section = { ...section, flip: !section.flip })} title="Keep the other side" aria-label="Flip section"><FlipVertical2 size={14} /></button>
+                    <button class="tool" onclick={() => (section = { ...section, flip: !section.flip })} aria-pressed={section.flip} title="Keep the other side" aria-label="Flip section"><FlipVertical2 size={14} /></button>
                     <button class="tool" onclick={() => (section = null)} title="Remove section" aria-label="Remove section"><X size={14} /></button>
                 </div>
             {/if}
 
-            {#if measuring && !selecting}
-                <div class="measure-wrap" transition:fly={{ y: -10, duration: ms(240), easing: cubicOut }}>
-                    <div class="measure-bar" role="status" aria-live="polite">
-                        <Ruler size={14} />
-                        {#if !marks.length}
-                            <span>Select two points to measure the distance.</span>
-                        {:else if marks.length === 1}
-                            <span><b>{markText(marks[0])}</b> <span class="muted">at {at(marks[0])}</span></span>
-                            <span class="muted">· click a second point</span>
-                        {:else if measured}
-                            <span><strong>{mm(measured.distance)} mm</strong></span>
-                            <span class="muted">X {mm(measured.dx)} · Y {mm(measured.dy)} · Z {mm(measured.dz)}</span>
-                            {#if measured.gap != null}<span>· faces {mm(measured.gap)} mm apart</span>{:else if measured.angle != null}<span>· faces at {measured.angle.toFixed(1)}°</span>{/if}
-                        {/if}
-                        {#if marks.length === 2 && (marks[0].feature || marks[1].feature)}
-                            <span class="muted feat">{markText(marks[0])} → {markText(marks[1])}</span>
-                        {/if}
-                        <button class="done" onclick={() => (measuring = false)} title="Stop measuring (Esc)">Done</button>
-                    </div>
-                </div>
-            {/if}
-
-            {#if pushing && !selecting}
-                <div class="measure-wrap" transition:fly={{ y: -10, duration: ms(240), easing: cubicOut }}>
-                    <div class="measure-bar" class:warn={drag?.status === "error" || drag?.status === "warn" || dragTarget?.risky} role="status" aria-live="polite">
-                        {#if drag?.status === "probing" || drag?.status === "rebuilding"}<LoaderCircle size={14} class="spin" />{:else}<Grab size={14} />{/if}
-                        {#if !drag}
-                            <span>Drag a face to change its dimension. Hold Shift for finer steps.</span>
-                        {:else if drag.status === "ready" && dragTarget}
-                            <span><strong>{dragTarget.p.label} {fmtV(dragTarget.p, dragTarget.p.value)} → {fmtV(dragTarget.p, dragTarget.value)}{dragTarget.p.unit ? " " + dragTarget.p.unit : ""}</strong></span>
-                            <span class="muted">face {drag.mm >= 0 ? "+" : ""}{mm(drag.mm)} mm{drag.fine ? "" : " · Shift for fine steps"}</span>
-                            {#if dragTarget.risky}<span>· outside the range that builds</span>{/if}
-                            {#if drag.candidates.length > 1}<span class="muted">· Tab: {drag.candidates.map((c, i) => (i === drag.pick ? "" : paramInfo?.params.find((p) => p.name === c.name)?.label)).filter(Boolean).join(", ")}</span>{/if}
-                        {:else}
-                            <span>{drag.message}</span>
-                        {/if}
-                        <button class="done" onclick={() => (pushing = false)} title="Stop (Esc)">Done</button>
-                    </div>
+            {#if (measuring || pushing) && !selecting}
+                <div class="measure-wrap" transition:slide={{ duration: ms(200), easing: cubicOut }}>
+                    {#if measuring}
+                        <div class="measure-bar" role="status" aria-live="polite">
+                            <Ruler size={14} />
+                            {#if !marks.length}
+                                <span>Select two points to measure the distance.</span>
+                            {:else if marks.length === 1}
+                                <span><b>{markText(marks[0])}</b> <span class="muted">at {at(marks[0])}</span></span>
+                                <span class="muted">· click a second point</span>
+                            {:else if measured}
+                                <span><strong>{mm(measured.distance)} mm</strong></span>
+                                <span class="muted">X {mm(measured.dx)} · Y {mm(measured.dy)} · Z {mm(measured.dz)}</span>
+                                {#if measured.gap != null}<span>· faces {mm(measured.gap)} mm apart</span>{:else if measured.angle != null}<span>· faces at {measured.angle.toFixed(1)}°</span>{/if}
+                            {/if}
+                            {#if marks.length === 2 && (marks[0].feature || marks[1].feature)}
+                                <span class="muted feat">{markText(marks[0])} → {markText(marks[1])}</span>
+                            {/if}
+                            <button class="done" onclick={() => (measuring = false)} title="Stop measuring (Esc)">Done</button>
+                        </div>
+                    {:else}
+                        <div class="measure-bar" class:warn={drag?.status === "error" || drag?.status === "warn" || dragTarget?.risky} role="status" aria-live="polite">
+                            {#if drag?.status === "probing" || drag?.status === "rebuilding"}<LoaderCircle size={14} class="spin" />{:else}<Grab size={14} />{/if}
+                            {#if !drag}
+                                <span>Drag a face to change its dimension. Hold Shift for finer steps.</span>
+                            {:else if drag.status === "ready" && dragTarget}
+                                <span><strong>{dragTarget.p.label} {fmtV(dragTarget.p, dragTarget.p.value)} → {fmtV(dragTarget.p, dragTarget.value)}{dragTarget.p.unit ? " " + dragTarget.p.unit : ""}</strong></span>
+                                <span class="muted">face {drag.mm >= 0 ? "+" : ""}{mm(drag.mm)} mm{drag.fine ? "" : " · Shift for fine steps"}</span>
+                                {#if dragTarget.risky}<span>· outside the range that builds</span>{/if}
+                                {#if drag.candidates.length > 1}<span class="muted">· Tab: {drag.candidates.map((c, i) => (i === drag.pick ? "" : paramInfo?.params.find((p) => p.name === c.name)?.label)).filter(Boolean).join(", ")}</span>{/if}
+                            {:else}
+                                <span>{drag.message}</span>
+                            {/if}
+                            <button class="done" onclick={() => (pushing = false)} title="Stop (Esc)">Done</button>
+                        </div>
+                    {/if}
                 </div>
             {/if}
         </div>
@@ -683,15 +688,17 @@
             {@const change = workspaceWidth >= 540 || !shownBuild.checks ? shownBuild.change : ""}
             <div class="builds" class:stack={partsOpen && workspaceWidth < 720} transition:fly={{ y: 12, duration: ms(260), easing: cubicOut }}>
                 {#if viewing != null}
-                    <button class="earlier" onclick={() => (viewing = null)}><History size={13} /> Back to latest</button>
+                    <button class="earlier" transition:slide={{ duration: ms(180), easing: cubicOut }} onclick={() => (viewing = null)}><History size={13} /> Back to latest</button>
                 {/if}
-                <div class="build-text" title={[shownBuild.caption, shownBuild.change].filter(Boolean).join(" · ")}>
-                    <span class="build-title"><strong>Build {shownBuild.n}</strong>{shownBuild.caption ? ` · ${shownBuild.caption}` : ""}</span>
-                    <span class="build-change">
-                        {change}{change && shownBuild.checks ? " · " : ""}
-                        {#if shownBuild.checks}<span class:warning={shownBuild.checks.passed < shownBuild.checks.total}>{shownBuild.checks.passed}/{shownBuild.checks.total} checks</span>{/if}
-                    </span>
-                </div>
+                {#key shownBuild.n}
+                    <div class="build-text" title={[shownBuild.caption, shownBuild.change].filter(Boolean).join(" · ")}>
+                        <span class="build-title"><strong>Build {shownBuild.n}</strong>{shownBuild.caption ? ` · ${shownBuild.caption}` : ""}</span>
+                        <span class="build-change">
+                            {change}{change && shownBuild.checks ? " · " : ""}
+                            {#if shownBuild.checks}<span class:warning={shownBuild.checks.passed < shownBuild.checks.total}>{shownBuild.checks.passed}/{shownBuild.checks.total} checks</span>{/if}
+                        </span>
+                    </div>
+                {/key}
                 <div class="steps" role="group" aria-label="Build history" bind:this={stripEl}>
                     {#each builds as b (b.n)}
                         <button
@@ -757,7 +764,7 @@
                 {#if parts.some((p) => p.overflow)}
                     <div class="overflow" role="status">Layout exceeds the build volume</div>
                 {/if}
-                {#if partsOpen}
+                <div class="parts-list" inert={!partsOpen}>
                     {#each partSections as sec (sec.name)}
                         {@const all = sec.rows.flatMap((r) => r.names)}
                         {@const shut = grouped && sec.name && shutGroups.has(sec.name)}
@@ -772,17 +779,19 @@
                             </div>
                         {/if}
                         {#if !shut}
-                            {#each sec.rows as { p, names } (p.name)}
-                                {@const off = names.every((n) => hidden.has(n))}
-                                <button class="part" class:nested={grouped && sec.name} class:off onclick={() => toggleAll(names)} aria-pressed={!off} title={off ? "Show part" : "Hide part"}>
-                                    <img class="preview" src={p.preview} alt="" draggable="false" />
-                                    <span class="ptext">
-                                        <span class="pname" title={names.join(", ")}>{names.length > 1 ? partLabel(p).replace(/[\s_-]*\d+$/, "") : partLabel(p)}{#if names.length > 1}<span class="reftag">×{names.length}</span>{/if}{#if p.reference}<span class="reftag">reference</span>{/if}</span>
-                                        <span class="dims">{p.info.size.map(fmt).join(" × ")} mm</span>
-                                    </span>
-                                    {#if off}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
-                                </button>
-                            {/each}
+                            <div transition:slide={{ duration: ms(200), easing: cubicOut }}>
+                                {#each sec.rows as { p, names } (p.name)}
+                                    {@const off = names.every((n) => hidden.has(n))}
+                                    <button class="part" class:nested={grouped && sec.name} class:off onclick={() => toggleAll(names)} aria-pressed={!off} title={off ? "Show part" : "Hide part"}>
+                                        <img class="preview" src={p.preview} alt="" draggable="false" />
+                                        <span class="ptext">
+                                            <span class="pname" title={names.join(", ")}>{names.length > 1 ? partLabel(p).replace(/[\s_-]*\d+$/, "") : partLabel(p)}{#if names.length > 1}<span class="reftag">×{names.length}</span>{/if}{#if p.reference}<span class="reftag">reference</span>{/if}</span>
+                                            <span class="dims">{p.info.size.map(fmt).join(" × ")} mm</span>
+                                        </span>
+                                        {#if off}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
+                                    </button>
+                                {/each}
+                            </div>
                         {/if}
                     {/each}
                     {#each planned as p (p.name)}
@@ -794,7 +803,7 @@
                             </span>
                         </div>
                     {/each}
-                {/if}
+                </div>
             </div>
         {/if}
     </div>
@@ -812,6 +821,7 @@
         position: absolute;
         inset: 0;
         container: model / inline-size;
+        transition: right 240ms var(--ease);
     }
     .workspace.side {
         right: calc(var(--panel-width) + 14px);
@@ -915,6 +925,8 @@
         max-width: 100%;
     }
     .measure-bar {
+        animation: fade 160ms var(--ease);
+        transition: color 150ms;
         pointer-events: auto;
         display: flex;
         align-items: center;
@@ -952,6 +964,7 @@
         margin-left: auto;
     }
     .measure-label {
+        animation: fade 140ms var(--ease);
         position: absolute;
         left: 0;
         top: 0;
@@ -985,6 +998,12 @@
         border-radius: 50%;
         color: var(--text-2);
     }
+    .tool, .done, .pgroup-eye, .parts-head, .look-head button {
+        transition: color 150ms, background-color 150ms, scale 160ms var(--ease);
+    }
+    .tool:active, .done:active, .pgroup-eye:active { scale: .9; }
+    .section-card .tool :global(svg) { transition: rotate 220ms var(--ease); }
+    .section-card .tool[aria-pressed="true"] :global(svg) { rotate: 180deg; }
     .tool:hover {
         color: var(--text);
         background: var(--bg-2);
@@ -1006,7 +1025,7 @@
         box-shadow: var(--shadow-sm);
     }
     /* Controls that step aside while selecting, and come back after. */
-    .float, .parts {
+    .float {
         transition: opacity 0.26s var(--ease), transform 0.32s var(--ease), visibility 0s linear 0s;
     }
     .float.away, .parts.away {
@@ -1141,7 +1160,6 @@
         color: var(--on-accent);
         font-size: 12.5px;
         font-weight: 600;
-        transition: background 0.15s;
     }
     .done:hover { background: var(--accent-hover); }
     .parts {
@@ -1157,17 +1175,38 @@
         border-radius: 18px;
         padding: 8px;
         max-height: 50%;
-        overflow-y: auto;
-        animation: rise 0.45s var(--ease);
+        display: flex;
+        flex-direction: column;
+        overflow: clip;
+        interpolate-size: allow-keywords;
+        transition: width 240ms var(--ease), padding 200ms var(--ease), border-radius 200ms var(--ease),
+            opacity 200ms, transform 240ms var(--ease), visibility 0s;
+        animation: rise 240ms var(--ease);
+    }
+    /* The header alone determines the closed width, even while rows are fading. */
+    .parts-list {
+        min-height: 0;
+        contain: inline-size;
+        height: auto;
+        overflow: auto;
+        scrollbar-width: thin;
+        transition: height 240ms var(--ease), opacity 160ms ease-out;
+    }
+    .folded .parts-list {
+        height: 0;
+        opacity: 0;
+        overflow: hidden;
+        transition: height 220ms var(--ease), opacity 100ms ease-out;
     }
     .parts.folded {
         width: fit-content;
-        max-width: 260px;
+        border-radius: 24px;
         padding: 3px;
     }
     .parts-head {
         width: 100%;
         min-height: 30px;
+        flex: none;
         border-radius: 10px;
         display: flex;
         align-items: center;
@@ -1177,10 +1216,14 @@
         font-size: 12.5px;
         color: var(--text);
     }
+    .folded .parts-head {
+        border-radius: 999px;
+    }
     .parts-head:hover {
         background: var(--accent-bg);
     }
     .parts-head .chev {
+        transition: transform 220ms var(--ease);
         display: grid;
         margin-left: auto;
         color: var(--muted);
@@ -1218,6 +1261,7 @@
         padding-left: 14px;
     }
     .pgroup {
+        transition: opacity 160ms;
         display: flex;
         align-items: center;
         gap: 4px;
@@ -1323,6 +1367,7 @@
         right: 14px;
         bottom: 14px;
         width: min(380px, calc(100% - 300px));
+        transition: bottom 240ms var(--ease);
         border-radius: 16px;
         padding: 9px 12px;
         display: grid;
@@ -1334,6 +1379,7 @@
         bottom: calc(50% + 24px);
     }
     .build-text {
+        animation: state-in 180ms var(--ease);
         display: flex;
         flex-direction: column;
         gap: 2px;

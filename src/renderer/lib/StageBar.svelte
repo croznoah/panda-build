@@ -44,14 +44,14 @@
     const ms = (t) => (prefersReducedMotion.current ? 0 : t);
 </script>
 
-<div class="stages" in:fly={{ y: -6, duration: ms(240), easing: cubicOut }} aria-label="Panda's progress">
+<div class="stages" transition:fly={{ y: -4, duration: ms(180), easing: cubicOut }} aria-label="Panda's progress">
     {#if compact}
-        {#if index >= 0}<span class="stage on" title={STAGES.map((s) => s.label).join(" → ")}><i></i>{STAGES[index].label} <small>{index + 1}/{STAGES.length}</small></span>{/if}
+        {#if index >= 0}<span class="stage on" title={STAGES.map((s) => s.label).join(" → ")}><i></i>{#key current}<span class="update">{STAGES[index].label} <small>{index + 1}/{STAGES.length}</small></span>{/key}</span>{/if}
     {:else}
         {#each STAGES as s, i (s.id)}
             {#if i}<span class="sep" class:lit={i <= index}></span>{/if}
             <span class="stage" class:on={s.id === current} class:done={s.id !== current && visited.has(s.id)} aria-current={s.id === current ? "step" : undefined}>
-                {#if s.id === current}<i></i>{:else if visited.has(s.id)}<Check size={11} strokeWidth={2.6} />{/if}
+                <span class="indicator">{#if s.id === current}<i></i>{:else if visited.has(s.id)}<Check size={11} strokeWidth={2.6} />{/if}</span>
                 {s.label}
             </span>
         {/each}
@@ -59,7 +59,7 @@
     {#if checks}
         <span class="checks" class:bad={failing.length} title={checkTitle}>
             {#if failing.length}<CircleAlert size={12} strokeWidth={2.4} />{:else}<Check size={12} strokeWidth={2.6} />{/if}
-            <span>{passed}/{checks.length} checks</span>
+            {#key passed + "/" + checks.length}<span class="update">{passed}/{checks.length} checks</span>{/key}
         </span>
     {/if}
 </div>
@@ -85,6 +85,7 @@
         opacity: 0.85;
         transition: color 0.2s, background 0.2s, opacity 0.2s;
     }
+    .indicator { display: grid; place-items: center; width: 11px; }
     .stage.done {
         color: var(--muted);
         opacity: 1;
@@ -106,7 +107,9 @@
         background: var(--text);
         animation: pulse 1.4s infinite;
     }
+    .update, .stage :global(svg) { animation: state-in 180ms var(--ease); }
     .sep {
+        transition: background-color 200ms var(--ease);
         width: 10px;
         height: 1.5px;
         border-radius: 1px;
@@ -116,6 +119,7 @@
         background: var(--muted);
     }
     .checks {
+        transition: color 180ms, background-color 180ms;
         display: inline-flex;
         align-items: center;
         gap: 4px;

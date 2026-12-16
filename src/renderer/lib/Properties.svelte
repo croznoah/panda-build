@@ -1,7 +1,7 @@
 <script>
     import { FolderOpen, Check, Pipette } from "@lucide/svelte";
     import { SWATCHES, themeOf, shades } from "./theme-color.js";
-    import { Tween } from "svelte/motion";
+    import { Tween, prefersReducedMotion } from "svelte/motion";
     import { cubicOut } from "svelte/easing";
     import { untrack } from "svelte";
 
@@ -70,9 +70,10 @@
         ["Height", "Z", "z"],
     ];
     const VW = 300, VH = 210, C = Math.cos(Math.PI / 6), S = 0.5;
-    const tw = new Tween(220, { duration: 380, easing: cubicOut });
-    const td = new Tween(220, { duration: 380, easing: cubicOut });
-    const th = new Tween(250, { duration: 380, easing: cubicOut });
+    const previewMotion = { duration: () => prefersReducedMotion.current ? 0 : 280, easing: cubicOut };
+    const tw = new Tween(220, previewMotion);
+    const td = new Tween(220, previewMotion);
+    const th = new Tween(250, previewMotion);
     // The preview only follows values that are in range, so a half-typed
     // number does not make the box collapse.
     $effect(() => {
@@ -226,6 +227,8 @@
         gap: 2px;
     }
     .bom li {
+        transition: background-color 150ms;
+        animation: fade 180ms var(--ease);
         display: grid;
         grid-template-columns: 23px 1fr fit-content(48%);
         align-items: center;
@@ -302,7 +305,7 @@
     section {
         padding: 14px 0 18px;
         border-bottom: 1px solid var(--line);
-        animation: rise 0.35s var(--ease) both;
+        animation: state-in 200ms var(--ease);
     }
     section:last-child {
         border: 0;

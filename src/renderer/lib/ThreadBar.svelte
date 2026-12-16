@@ -93,6 +93,7 @@
 
 <style>
     .bar {
+        transition: height 220ms var(--ease), padding 220ms var(--ease), border-color 160ms;
         flex: none;
         display: flex;
         align-items: center;
@@ -117,6 +118,7 @@
     }
     .back { width: 30px; margin-right: 3px; }
     .new {
+        transition: background-color 150ms, scale 150ms var(--ease);
         margin-left: auto;
         display: flex;
         align-items: center;
@@ -125,6 +127,7 @@
         font-size: 12.5px;
         font-weight: 580;
     }
+    .new:active { scale: .96; }
     .new:hover {
         background: var(--bg-2);
     }
@@ -142,7 +145,7 @@
     .overview {
         height: 54px;
         padding: 0 18px;
-        border: none;
+        border-color: transparent;
     }
     h2 { margin: 0; font-size: 19px; font-weight: 690; letter-spacing: -.65px; }
     .overview .new {
@@ -253,6 +256,7 @@
         opacity: 1;
         pointer-events: auto;
     }
+    .row :global(.arrow) { transition: opacity 150ms; }
     .row:hover :global(.arrow), .row:focus-within :global(.arrow) { opacity: 0; }
     .delete:hover:not(:disabled), .delete:focus-visible {
         background: var(--bad-bg);

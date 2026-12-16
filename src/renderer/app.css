@@ -288,6 +288,12 @@ select.field {
         transform: scale(0.96) translateY(4px);
     }
 }
+@keyframes state-in {
+    from {
+        opacity: 0;
+        translate: 0 3px;
+    }
+}
 @keyframes fade {
     from {
         opacity: 0;
@@ -345,6 +351,9 @@ select.field {
     ::view-transition-old(*),
     ::view-transition-new(*) {
         animation-duration: 0.01ms !important;
+        animation-delay: 0s !important;
+        animation-iteration-count: 1 !important;
+        transition-delay: 0s !important;
         transition-duration: 0.01ms !important;
     }
 }

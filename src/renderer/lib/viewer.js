@@ -464,7 +464,7 @@ export class Viewer {
      * Fade every part not in names (a Set) so the parts a parameter shapes stand
      * out; null brings them all back.
      */
-    setFocus(names, { instant = false } = {}) {
+    setFocus(names, { instant = matchMedia("(prefers-reduced-motion: reduce)").matches } = {}) {
         this.focus = names?.size ? names : null;
         if (!this.group) return;
         for (const child of this.group.children) {

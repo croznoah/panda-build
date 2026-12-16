@@ -2,6 +2,7 @@
     // The model's own measured checks at the end of a turn that rebuilt it. All
     // passing reads as one quiet line; failures open up and lead.
     import { CircleCheck, CircleAlert, ChevronRight, TriangleAlert } from "@lucide/svelte";
+    import { cubicOut } from "svelte/easing";
     import { slide } from "svelte/transition";
     import { prefersReducedMotion } from "svelte/motion";
 
@@ -30,7 +31,7 @@
         <span class="chev" class:open={shown}><ChevronRight size={14} /></span>
     </button>
     {#if shown}
-        <div class="body" transition:slide={{ duration: prefersReducedMotion.current ? 0 : 200 }}>
+        <div class="body" transition:slide={{ duration: prefersReducedMotion.current ? 0 : 210, easing: cubicOut }}>
             {#if items.length}
                 <div class="row labels"><span>Check</span><span>Actual</span><span>Target</span></div>
             {/if}
@@ -56,6 +57,7 @@
         overflow: hidden;
     }
     .head {
+        transition: color 160ms, background-color 150ms;
         display: flex;
         align-items: center;
         gap: 8px;
@@ -83,7 +85,7 @@
     .chev {
         display: grid;
         color: var(--muted);
-        transition: transform 0.18s var(--ease);
+        transition: transform 0.21s var(--ease);
     }
     .chev.open {
         transform: rotate(90deg);
@@ -96,6 +98,7 @@
         column-gap: 10px;
     }
     .row {
+        transition: background-color 180ms;
         display: grid;
         grid-column: 1 / -1;
         grid-template-columns: subgrid;

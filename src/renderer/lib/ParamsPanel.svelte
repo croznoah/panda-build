@@ -334,7 +334,7 @@
     const partNames = (list) => list.map((n) => partLabel(parts.find((p) => p.name === n) || { name: n, info: {} })).join(", ");
 </script>
 
-<div class="params" in:fly={{ x: 18, duration: ms(240), easing: cubicOut }} out:fly={{ x: 18, duration: ms(160) }} role="dialog" aria-label="Parameters">
+<div class="params" transition:fly={{ x: 14, duration: ms(220), easing: cubicOut }} role="dialog" aria-label="Parameters">
     <header>
         <SlidersHorizontal size={14} />
         <h3>Parameters</h3>
@@ -345,7 +345,7 @@
     </header>
 
     {#if locked}
-        <div class="locked"><Lock size={12} /> Editing resumes when Panda finishes.</div>
+        <div class="locked" transition:slide={{ duration: ms(180), easing: cubicOut }}><Lock size={12} /> Editing resumes when Panda finishes.</div>
     {/if}
 
     {#if params.length}
@@ -374,7 +374,7 @@
             {/if}
         </div>
         {#if sweeping || info?.sweep}
-            <div class="ranges" class:bad={broken.length && !sweeping}>
+            <div class="ranges" transition:slide={{ duration: ms(180), easing: cubicOut }} class:bad={broken.length && !sweeping}>
                 {#if sweeping}
                     <LoaderCircle size={12} class="spin" />
                     <span class="rtext">Checking ranges{sweeping.total ? ` ${sweeping.done}/${sweeping.total}` : "…"}</span>
@@ -461,13 +461,15 @@
                             {/each}
                             {#if derived.length}
                                 {#if derivedShown.has(g.name) || flat}
-                                    {#each derived as p (p.name)}
-                                        <div class="row derived" role="group" onpointerenter={() => hover(p)} title={`${p.name} = ${p.expr}`}>
-                                            <span class="name"><span class="label">{p.label}</span></span>
-                                            <span class="field"><span class="calc">{show(p.value, p)}</span>{#if p.unit}<span class="unit">{p.unit}</span>{/if}</span>
-                                            <span class="reset-space"></span>
-                                        </div>
-                                    {/each}
+                                    <div transition:slide={{ duration: ms(200), easing: cubicOut }}>
+                                        {#each derived as p (p.name)}
+                                            <div class="row derived" role="group" onpointerenter={() => hover(p)} title={`${p.name} = ${p.expr}`}>
+                                                <span class="name"><span class="label">{p.label}</span></span>
+                                                <span class="field"><span class="calc">{show(p.value, p)}</span>{#if p.unit}<span class="unit">{p.unit}</span>{/if}</span>
+                                                <span class="reset-space"></span>
+                                            </div>
+                                        {/each}
+                                    </div>
                                 {/if}
                                 {#if !flat}
                                     <button class="more" onclick={() => toggleDerived(g.name)}>{derivedShown.has(g.name) ? "Hide" : "Show"} {derived.length} calculated value{derived.length === 1 ? "" : "s"}</button>
@@ -503,7 +505,12 @@
 </div>
 
 <style>
+    button, .row, .ranges, .search, footer {
+        transition: background-color 150ms, color 150ms, opacity 150ms, box-shadow 150ms;
+    }
+    .reset :global(svg) { animation: state-in 160ms var(--ease); }
     .params {
+        --control-bg: var(--bg-2);
         position: absolute;
         top: 14px;
         right: 14px;
@@ -518,6 +525,11 @@
         border-radius: 18px;
         overflow: hidden;
         z-index: 3;
+    }
+    /* The raised panel and bg-2 are nearly identical in dark mode. */
+    :global([data-theme="dark"]) .params {
+        --control-bg: var(--accent-bg);
+        --focus-border: var(--muted);
     }
     header {
         display: flex;
@@ -548,7 +560,7 @@
         color: var(--muted);
     }
     .icon:hover:not(:disabled) {
-        background: var(--bg-2);
+        background: var(--control-bg);
         color: var(--text);
     }
     .icon:disabled {
@@ -563,7 +575,7 @@
         border-radius: 10px;
         font-size: 11.5px;
         color: var(--muted);
-        background: var(--bg-2);
+        background: var(--control-bg);
     }
     .filters {
         display: flex;
@@ -589,7 +601,7 @@
         padding: 0 8px 0 10px;
         height: 32px;
         border-radius: 10px;
-        background: var(--bg-2);
+        background: var(--control-bg);
         color: var(--muted);
     }
     .search input {
@@ -607,7 +619,7 @@
         place-items: center;
         color: var(--muted);
     }
-    .search:focus-within { box-shadow: 0 0 0 1px var(--line-2); }
+    .search:focus-within { box-shadow: 0 0 0 1px var(--focus-border, var(--line-2)); }
     .safe {
         margin: 0 10px 6px;
         font-size: 11.5px;
@@ -669,7 +681,7 @@
         text-align: left;
     }
     .ghead:hover:not(:disabled) {
-        background: var(--bg-2);
+        background: var(--control-bg);
     }
     .ghead:disabled {
         color: var(--muted);
@@ -752,12 +764,12 @@
         height: 29px;
         padding: 0 8px;
         border-radius: 8px;
-        background: var(--bg-2);
+        background: var(--control-bg);
         border: 1px solid transparent;
         transition: border-color 0.15s, background 0.15s;
     }
     .field:focus-within {
-        border-color: var(--line-2);
+        border-color: var(--focus-border, var(--line-2));
         background: var(--surface, var(--bg));
     }
     .field.invalid {
@@ -796,7 +808,7 @@
         color: var(--muted);
     }
     .reset:hover {
-        background: var(--bg-2);
+        background: var(--control-bg);
         color: var(--text);
     }
     .track {
@@ -838,7 +850,9 @@
     }
     .fill {
         position: relative;
+        transition: width 100ms linear;
     }
+    .row:active .fill { transition: none; }
     .row.risky .field {
         border-color: color-mix(in srgb, var(--warn) 60%, transparent);
     }
@@ -859,7 +873,7 @@
         border-radius: 10px;
         font-size: 11.5px;
         color: var(--muted);
-        background: var(--bg-2);
+        background: var(--control-bg);
     }
     .ranges.bad {
         color: var(--warn);
@@ -937,7 +951,7 @@
         height: 24px;
         padding: 0 9px;
         border-radius: 999px;
-        background: var(--bg-2);
+        background: var(--control-bg);
         color: var(--text);
         font-size: 11.5px;
         font-weight: 600;
