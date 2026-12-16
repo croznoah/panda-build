@@ -1,9 +1,10 @@
 <script>
     // Placeholder for a design with no model yet: a simple isometric part drawing.
-    let { size = 96 } = $props();
+    let { size = 96, centered = false } = $props();
+    // The drawing spans y=34…116. Center it at y=75 in compact icons.
 </script>
 
-<svg width={size} height={size} viewBox="0 0 120 120" fill="none" aria-hidden="true">
+<svg width={size} height={size} viewBox={centered ? "0 15 120 120" : "0 0 120 120"} fill="none" aria-hidden="true">
     <!-- base plate -->
     <path d="M60 64 L104 86 L60 108 L16 86 Z" fill="var(--glyph-top)" />
     <path d="M16 86 L60 108 L60 116 L16 94 Z" fill="var(--glyph-left)" />

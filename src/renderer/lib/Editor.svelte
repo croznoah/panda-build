@@ -1,7 +1,7 @@
 <script>
     import { onMount, untrack } from "svelte";
-    import { ArrowLeft, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, SlidersHorizontal, DraftingCompass, LoaderCircle, Layers, Globe, Shapes, ListChecks } from "@lucide/svelte";
-    import { designTitle } from "../../design-title.js";
+    import { Plus, X, MessageSquare, History as HistoryIcon, Download, ChevronDown, Package, FileBox, FolderOpen, MoreHorizontal, Copy, Settings as SettingsIcon, SlidersHorizontal, DraftingCompass, LoaderCircle, Layers, Globe, Shapes, ListChecks } from "@lucide/svelte";
+    import ObjectGlyph from "./ObjectGlyph.svelte";
     import Chat from "./Chat.svelte";
     import ThreadBar from "./ThreadBar.svelte";
     import Composer from "./Composer.svelte";
@@ -12,7 +12,6 @@
     import Tabs from "./Tabs.svelte";
     import Menu from "./Menu.svelte";
     import { ui } from "./ui.svelte.js";
-    import { formatDuration } from "./duration.js";
     import WorkingDots from "./WorkingDots.svelte";
     import WindowControls from "./WindowControls.svelte";
 
@@ -20,6 +19,7 @@
     let {
         meta, timeline, info, usage, runStarted = null, modelVersion, filesVersion, view, progress = null, notify, running, draft = $bindable(null),
         chatList = $bindable(false), threads = [], threadId = null, runningThread = null, threadUnread = {}, context = null, onthread, onnewthread, ondeletethread,
+        design, tabs, projectsById, runningById, onactivate, onclose, side = $bindable(), tab = $bindable(),
         onhome, onsend, onstop, onrename, oncopy, onrestored, oncanvas, ontheme,
     } = $props();
     const liveHere = $derived(!!runningThread && runningThread === threadId);
@@ -27,21 +27,17 @@
 
     let sideOpen = $state(localStorage.getItem("chatOpen") !== "0");
     let sideWidth = $state(Number(localStorage.getItem("chatWidth")) || 420);
-    let side = $state("chat"); // chat | history | properties
     let edges = $state(true);
-    let tab = $state("model");
     let preview = $state(null); // a version being previewed
     let compare = $state("version"); // while previewing: version | current | overlay
     let chatFocus = $state(null); // a chat message to scroll to
-    let titleDraft = $state(untrack(() => meta.title));
+    let strip;
     let menu = $state(null);
     let versionsTick = $state(0);
     let unread = $state(false);
 
     $effect(() => localStorage.setItem("chatOpen", sideOpen ? "1" : "0"));
-    $effect(() => {
-        titleDraft = meta.title;
-    });
+    onMount(() => strip.querySelector(".active")?.scrollIntoView({ inline: "nearest", block: "nearest" }));
     // New agent output while the chat is out of view lights the Chat tab.
     let seen = untrack(() => timeline.length);
     $effect(() => {
@@ -59,7 +55,7 @@
         draft = { prompt };
     }
     const tool = $derived(liveHere ? timeline.at(-1) : null);
-    const action = $derived(busyTitle ? `Working in “${busyTitle}”` : tool?.kind === "tool" && tool.status === "running"
+    const action = $derived(tool?.kind === "tool" && tool.status === "running"
         ? (tool.id === view?.id ? view.action : "Inspecting design") : tool?.kind === "thinking" ? "Thinking" : "Working");
     // The Model tab stays in front while Panda works. A simulation that finished
     // during the turn opens once the turn is over; one run outside a turn opens at once.
@@ -120,21 +116,6 @@
         addEventListener("pointermove", move);
         addEventListener("pointerup", up);
     }
-
-    function commitTitle() {
-        titleDraft = designTitle(titleDraft) || meta.title;
-        if (titleDraft !== meta.title) onrename(titleDraft);
-    }
-
-    // The run's clock ticks every second, not only when Panda reports usage.
-    let now = $state(Date.now());
-    $effect(() => {
-        if (!running) return;
-        now = Date.now();
-        const timer = setInterval(() => (now = Date.now()), 1000);
-        return () => clearInterval(timer);
-    });
-    const elapsed = $derived(runStarted ? (now - runStarted) / 1000 : usage?.seconds ?? null);
 
     // Export: files go into a top-level folder of the design (stl/, drawings/…), and the
     // toast links to it, so the design folder is where people find what they made.
@@ -232,27 +213,32 @@
 
 <div class="editor" class:collapsed={!sideOpen} style:--side-width={sideWidth + "px"}>
     <header class="window-drag">
-        <div class="design-name">
-            <button class="icon-btn back" title="All designs" onclick={onhome}><ArrowLeft size={19} /></button>
-            <input
-                class="title"
-                bind:value={titleDraft}
-                spellcheck="false"
-                aria-label="Design name"
-                onblur={commitTitle}
-                onkeydown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                    if (e.key === "Escape") {
-                        titleDraft = meta.title;
-                        e.currentTarget.blur();
-                    }
-                }}
-            />
-        </div>
-        {#if running}
-            <span class="status live"><WorkingDots size={10} />{#if liveHere && action !== "Working"}<span class="step">Working</span>{/if}<span class="action">{action}</span>
-                {#if elapsed != null}<span class="metrics">{formatDuration(elapsed)}{#if usage} · ${usage.cost.toFixed(2)}{/if}</span>{/if}</span>
-        {/if}
+        <nav aria-label="Open designs">
+            <button class="icon-btn add" title="All designs" aria-label="Open another design" onclick={onhome}><Plus size={19} /></button>
+            <div class="strip" bind:this={strip} onwheel={(event) => {
+                if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) strip.scrollLeft += event.deltaY;
+            }}>
+                {#each tabs as item (item.key)}
+                    {@const project = projectsById[item.id]}
+                    {@const title = item.id === meta.id ? meta.title : project?.title ?? "Untitled"}
+                    <div class="design-tab" class:active={item === design}>
+                        <button class="select" {title} aria-current={item === design ? "page" : undefined} onclick={() => onactivate(item)}>
+                            <span class="favicon">
+                                {#if runningById[item.id]}
+                                    <WorkingDots size={14} label="Working" />
+                                {:else if project?.thumb}
+                                    <img src={project.thumb} alt="" draggable="false" />
+                                {:else}
+                                    <ObjectGlyph size={22} centered />
+                                {/if}
+                            </span>
+                            <span class="tab-title">{title}</span>
+                        </button>
+                        <button class="close" aria-label={`Close ${title}`} title="Close tab" onclick={() => onclose(item)}><X size={14} /></button>
+                    </div>
+                {/each}
+            </div>
+        </nav>
         <div class="actions">
             <button class="icon-btn sidebar-toggle" aria-label="Sidebar" aria-expanded={sideOpen} aria-controls="sidebar"
                 title={sideOpen ? "Hide panel (Ctrl+B)" : "Show panel (Ctrl+B)"} onclick={() => (sideOpen = !sideOpen)}>
@@ -281,7 +267,7 @@
                 <div class="side-body">
                     <div class="pane" class:shown={side === "chat"}>
                         <div class="chat-col" class:overview={chatList}>
-                            <ThreadBar bind:chatList {threads} {threadId} {runningThread} unread={threadUnread} onselect={onthread} onnew={onnewthread} ondelete={ondeletethread} />
+                            <ThreadBar {action} {runStarted} {usage} bind:chatList {threads} {threadId} {runningThread} unread={threadUnread} onselect={onthread} onnew={onnewthread} ondelete={ondeletethread} />
                             {#if !chatList}
                                 <Chat {meta} {timeline} running={liveHere} {info} {onsend} {onstop} bind:draft bind:focus={chatFocus} />
                             {/if}
@@ -303,7 +289,7 @@
                         />
                     </div>
                     <div class="pane" class:shown={side === "properties"}>
-                        <Properties bind:edges {meta} {oncanvas} {ontheme} {modelVersion} />
+                        <Properties {onrename} bind:edges {meta} {oncanvas} {ontheme} {modelVersion} />
                     </div>
                 </div>
                 </div>
@@ -311,6 +297,7 @@
                 <div class="composer-slot" inert={chatList || side !== "chat"}>
                     <div class="composer-card">
                         <Composer
+                            bind:text={design.text} bind:images={design.images} bind:files={design.files}
                             floating
                             {onstop}
                             running={liveHere}
@@ -372,17 +359,71 @@
         gap: var(--gap);
         padding: 0 14px 0 var(--inset);
     }
-    .design-name {
+    nav {
         display: flex;
         align-items: center;
         gap: 8px;
-        flex: none;
+        min-width: 0;
+        flex: 0 1 auto;
     }
-    /* macOS draws its traffic lights at the header's left; the title still lines up with the panel below. */
-    :global(.mac-lights) .design-name { padding-left: calc(var(--lights) - var(--inset)); }
-    .collapsed .design-name { width: min(466px, 40vw); }
+    :global(.mac-lights) nav { padding-left: calc(var(--lights) - var(--inset)); }
+    .strip {
+        display: flex;
+        gap: 4px;
+        overflow-x: auto;
+        scrollbar-width: none;
+        app-region: no-drag;
+        padding: 3px;
+    }
+    .design-tab {
+        display: flex;
+        align-items: center;
+        flex: none;
+        max-width: 280px;
+        height: 38px;
+        border: 1px solid transparent;
+        border-radius: 12px;
+        padding-right: 6px;
+        color: var(--muted);
+    }
+    .design-tab:hover, .close:hover { background: var(--bg-2); color: var(--text); }
+    .select {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 0 3px 0 10px;
+        height: 100%;
+        min-width: 0;
+    }
+    .favicon {
+        flex: none;
+        display: grid;
+        place-items: center;
+        width: 22px;
+        height: 22px;
+    }
+    .favicon img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+    }
+    .tab-title {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 13.5px;
+        font-weight: 560;
+    }
+    .close {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+    }
     .collapsed .side { width: 0; }
-    .design-name, .side, .side-inner {
+    .side, .side-inner {
         width: var(--side-width);
     }
     .sidebar-toggle .panel-fill {
@@ -393,78 +434,12 @@
         opacity: 1;
     }
     /* The side panel's colour, so it reads as part of the panel below. */
-    .back {
+    .add { flex: none; width: 38px; height: 38px; }
+    .add, .design-tab.active {
         background: var(--bg);
         border: 1px solid var(--line);
         box-shadow: var(--shadow-sm);
-        width: 38px;
-        height: 38px;
         color: var(--text);
-    }
-    .title {
-        height: 38px;
-        flex: 1;
-        min-width: 0;
-        padding: 0 16px;
-        border-radius: 999px;
-        border: 1px solid transparent;
-        background: transparent;
-        font-weight: 500;
-        font-size: 14.5px;
-        color: var(--text);
-        outline: none;
-        text-overflow: ellipsis;
-        user-select: text;
-        transition:
-            background 0.18s var(--ease),
-            border-color 0.18s var(--ease),
-            box-shadow 0.18s var(--ease);
-    }
-    .title:hover {
-        background: var(--bg-2);
-    }
-    .title:focus {
-        background: var(--surface);
-        border-color: var(--line-2);
-        box-shadow: 0 0 0 4px var(--accent-bg);
-    }
-    .title:focus-visible {
-        outline: none;
-    }
-    .status {
-        font-size: 12.5px;
-        color: var(--muted);
-        white-space: nowrap;
-    }
-    .live {
-        min-width: 0;
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        height: 28px;
-        padding: 0 12px;
-        border-radius: 999px;
-        background: var(--surface);
-        border: 1px solid var(--line-2);
-        color: var(--text);
-        font-weight: 540;
-        animation: pop 0.3s var(--spring);
-    }
-    .step {
-        padding-right: 9px;
-        border-right: 1px solid var(--line-2);
-        font-weight: 600;
-    }
-    .action {
-        max-width: 16vw;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    .metrics {
-        padding-left: 9px;
-        border-left: 1px solid var(--line-2);
-        color: var(--muted);
-        font-variant-numeric: tabular-nums;
     }
     .actions {
         flex: none;
@@ -488,13 +463,12 @@
         display: flex;
         justify-content: flex-end;
     }
-    .design-name, .side {
+    .side {
         transition: width 0.28s var(--ease);
     }
     @media (prefers-reduced-motion: reduce) {
-        .design-name, .side, .divider { transition: none; }
+        .side, .divider { transition: none; }
     }
-    :global(.app.dragging) .design-name,
     :global(.app.dragging) .side,
     :global(.app.dragging) .divider {
         transition: none;

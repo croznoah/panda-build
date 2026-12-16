@@ -1,5 +1,6 @@
 // Drives the built app with Playwright. Usage:
 //   node scripts/e2e.mjs smoke
+//   node scripts/e2e.mjs tabs
 //   node scripts/e2e.mjs run "<prompt>" [maxMinutes]
 import { _electron as electron } from "playwright-core";
 import fs from "node:fs";
@@ -10,8 +11,9 @@ const [mode = "smoke", prompt = "", minutes = "25"] = process.argv.slice(2);
 const out = path.resolve("test-output", new Date().toISOString().replace(/[:.]/g, "-"));
 fs.mkdirSync(out, { recursive: true });
 const bench = mode === "bench";
-const profile = bench ? path.join(out, "profile") : path.resolve("test-output/userdata");
-const projects = bench ? path.join(out, "projects") : process.env.PANDA_PROJECTS || path.resolve("test-output/projects");
+const isolated = bench || mode === "tabs";
+const profile = isolated ? path.join(out, "profile") : path.resolve("test-output/userdata");
+const projects = isolated ? path.join(out, "projects") : process.env.PANDA_PROJECTS || path.resolve("test-output/projects");
 if (bench) {
     if (!prompt || process.argv[5]) throw Error('Usage: node scripts/e2e.mjs bench "prompt" minutes');
     fs.mkdirSync(profile);
@@ -54,16 +56,93 @@ const tabBtn = (name) => win.locator(".panel .bar").getByRole("tab", { name, exa
 await win.waitForTimeout(800);
 await shot("drive");
 
-if (mode === "smoke") {
+async function rename(name) {
+    await win.getByRole("tab", { name: "Properties" }).click();
+    const field = win.getByLabel("Design name", { exact: true });
+    await field.fill(name);
+    await field.press("Enter");
+    await win.locator(".design-tab.active .select", { hasText: name }).waitFor();
+}
+
+if (mode === "tabs") {
+    win.setDefaultTimeout(6000);
+    const plus = win.getByRole("button", { name: "Open another design" });
+    const blank = win.getByRole("button", { name: /^New design/ });
+    const tabs = win.locator(".design-tab");
+    const draft = win.locator(".composer.floating textarea");
+    await blank.click();
+    await draft.fill("First draft");
+    await rename("Base");
+    await plus.click();
+    await blank.click();
+    await rename("Cover");
+    await win.waitForTimeout(350);
+    await shot("two-tabs");
+    await win.getByRole("tab", { name: "Chat", exact: true }).click();
+    // Exercise the real renderer event handlers without starting a paid run.
+    const state = await win.evaluate(async () => {
+        const project = (await window.panda.projects.list()).find(p => p.title === "Cover");
+        return { projectId: project.id, threadId: (await window.panda.projects.open(project.id)).threadId };
+    });
+    const emit = event => app.evaluate(({ BrowserWindow }, payload) => {
+        BrowserWindow.getAllWindows().find(w => w.isVisible()).webContents.send("agent:event", payload);
+    }, { ...state, ...event });
+    await emit({ kind: "thread", thread: { id: state.threadId, title: "What are the weak points on this design? Run a simulation." } });
+    await emit({ kind: "running", running: true, started: Date.now() - 42000 });
+    await emit({ kind: "usage", totals: { cost: 0.08 }, seconds: 42 });
+    await emit({ kind: "item", item: { kind: "tool", name: "render", label: "Rendering model", status: "running", id: "test" } });
+    const indicator = tabs.last().locator(".favicon .working-dots");
+    await indicator.waitFor();
+    await win.locator(".chat-col .live", { hasText: "Rendering model" }).waitFor();
+    await win.waitForTimeout(400);
+    await shot("working-thread");
+    await tabs.first().locator(".select").click();
+    await win.locator(".design-tab.active", { hasText: "Base" }).waitFor();
+    await indicator.waitFor();
+    await win.locator(".chat-col .live").waitFor({ state: "detached" });
+    await emit({ kind: "running", running: false });
+    await indicator.waitFor({ state: "detached" });
+    await tabs.last().locator(".favicon svg").waitFor();
+    await win.getByLabel("Design name", { exact: true }).waitFor({ state: "visible" });
+    await win.getByRole("tab", { name: "Chat", exact: true }).click();
+    if (await draft.inputValue() !== "First draft") throw Error("Lost draft");
+    await plus.click();
+    const coverCard = win.locator(".card", { hasText: "Cover" });
+    await coverCard.getByText("Open", { exact: true }).waitFor();
+    await win.waitForTimeout(600);
+    await emit({ kind: "running", running: true });
+    await coverCard.getByText("Working", { exact: true }).waitFor();
+    await coverCard.screenshot({ path: path.join(out, "open-working-grid.png") });
+    await win.locator('[title="List view"]').click();
+    const coverRow = win.locator(".row", { hasText: "Cover" });
+    await coverRow.getByText("Open", { exact: true }).waitFor();
+    await coverRow.getByText("Working", { exact: true }).waitFor();
+    await win.waitForTimeout(500);
+    await coverRow.screenshot({ path: path.join(out, "open-working-list.png") });
+    await emit({ kind: "running", running: false });
+    await coverRow.getByText("Working", { exact: true }).waitFor({ state: "detached" });
+    await win.locator('[title="Grid view"]').click();
+    await win.locator(".card", { hasText: "Base" }).first().click();
+    await tabs.nth(2).waitFor();
+    await tabs.first().locator(".close").click();
+    await tabs.nth(2).waitFor({ state: "detached" });
+    await win.locator(".design-tab.active", { hasText: "Base" }).waitFor();
+    await tabs.last().locator(".close").click();
+    await win.locator(".design-tab.active", { hasText: "Cover" }).waitFor();
+    await tabs.first().locator(".close").click();
+    await win.locator(".drive").waitFor();
+    if (await win.locator(".card .statuses").count()) throw Error("Closed designs still marked open");
+    if (await win.locator(".card").count() !== 2) throw Error("Expected two saved designs");
+} else if (mode === "smoke") {
     await setTheme(process.env.THEME === "dark" ? "light" : "dark");
     await shot("drive-other-theme");
     await setTheme(process.env.THEME || "light");
-    await win.locator("button.blank").click();
+    await win.getByRole("button", { name: /^New design/ }).click();
     await win.waitForSelector(".editor", { timeout: 10000 });
     await win.waitForTimeout(700);
     await shot("editor-empty");
-    await win.locator(".editor input.title").fill("Smoke test part");
-    await win.keyboard.press("Enter");
+    await rename("Smoke test part");
+    await win.getByRole("tab", { name: "Chat", exact: true }).click();
     await tabBtn("Terminal").click();
     const cmd = `python -c "from build123d import *; import panda; panda.export(Box(80,50,6) - Pos(25,0,0)*Cylinder(5,10) - Pos(-25,0,0)*Cylinder(5,10), 'base'); panda.export(Pos(0,0,23)*Cylinder(10,40) - Pos(0,0,23)*Cylinder(5,42), 'post')"`;
     const terminal = win.locator(".term .xterm-rows").first();
@@ -102,7 +181,7 @@ if (mode === "smoke") {
     await shot("chat-collapsed");
     await win.keyboard.press("Control+b");
     await win.waitForTimeout(700);
-    await win.locator("button.back").click();
+    await win.getByRole("button", { name: "Open another design" }).click();
     await win.waitForSelector(".drive", { timeout: 10000 });
     await win.waitForTimeout(2500);
     await shot("drive-with-thumb");
@@ -150,12 +229,12 @@ if (mode === "smoke") {
     await win.waitForTimeout(400);
     await shot("menu");
     await win.keyboard.press("Escape");
-    await win.locator("button.back").click();
+    await win.getByRole("button", { name: "Open another design" }).click();
     await win.waitForSelector(".drive", { timeout: 10000 });
-    await win.locator("button.blank").click();
+    await win.getByRole("button", { name: /^New design/ }).click();
     await win.waitForSelector(".editor", { timeout: 10000 });
     await win.waitForTimeout(800);
-    await win.locator("button.back").click();
+    await win.getByRole("button", { name: "Open another design" }).click();
     await win.waitForSelector(".drive", { timeout: 10000 });
     await win.waitForTimeout(1200);
     await shot("drive-blank-card");
@@ -168,7 +247,7 @@ if (bench || mode === "run" || mode === "followup") {
         await win.waitForTimeout(800);
         await win.locator(".chat textarea").fill(prompt);
     } else {
-        await win.locator("button.blank").click();
+        await win.getByRole("button", { name: /^New design/ }).click();
         await win.waitForSelector(".editor", { timeout: 20000 });
         await win.waitForTimeout(800);
         await win.locator(".chat textarea").fill(prompt);
@@ -224,7 +303,7 @@ if (bench || mode === "run" || mode === "followup") {
     const text = await win.locator(".chat .scroll").innerText();
     fs.writeFileSync(path.join(out, "chat.txt"), text);
     console.log("CHAT TAIL:\n" + text.slice(-3000));
-    await win.locator("button.back").click();
+    await win.getByRole("button", { name: "Open another design" }).click();
     await win.waitForTimeout(2500);
     await shot("final-drive");
 }

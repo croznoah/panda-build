@@ -88,6 +88,12 @@ test("designs keep separate chat threads, migrate the old single chat and never 
     assert.equal(store.load(id).thread.id, first.id);
     store.updateThread(id, second.id, { title: "  Fillet the top edge\nmore text" });
     assert.equal(store.threads(id).find(x => x.id === second.id).title, "Fillet the top edge");
+    const longTitle = "What are the weak points on this design? Run simulations and report the results.";
+    assert.equal(store.updateThread(id, second.id, { title: longTitle }).title, longTitle);
+    store.save(id, { timeline: [{ kind: "user", text: longTitle }] }, second.id);
+    store.updateThread(id, second.id, { title: "What are the weak points on this design? Run…" });
+    assert.equal(store.load(id, second.id).thread.title, longTitle);
+    assert.equal(store.threads(id).find(t => t.id === second.id).title, longTitle);
     store.deleteThread(id, second.id);
     assert.equal(store.threads(id).length, 1);
     assert.notEqual(store.deleteThread(id, first.id).id, first.id, "deleting the last chat leaves a fresh one");

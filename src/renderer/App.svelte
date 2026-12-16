@@ -11,7 +11,12 @@
 
     let info = $state(null);
     let projects = $state([]);
-    let currentId = $state(null);
+    let tabs = $state([]);
+    let activeTab = $state(null);
+    let currentId = $derived(activeTab?.id ?? null);
+    let nextKey = 0;
+    let navigation = 0;
+    const projectsById = $derived(Object.fromEntries(projects.map(p => [p.id, p])));
     let heroId = $state(null); // the card that morphs into the editor
     let meta = $state(null);
     let timeline = $state([]);
@@ -56,25 +61,31 @@
     const THUMB_STYLE = 3;
     const thumbStyle = (id) => Number(localStorage.getItem("thumbStyle:" + id)) || 1;
     let thumbing = false;
+    let refreshPending = false;
     async function refreshThumbs() {
-        if (thumbing) return;
+        if (thumbing) {
+            refreshPending = true;
+            return;
+        }
+        refreshPending = false;
         thumbing = true;
         try {
             for (const p of projects) {
                 if (!p.modelAt || running[p.id]) continue;
                 if (p.thumbAt >= p.modelAt && thumbStyle(p.id) >= THUMB_STYLE) continue;
-                const data = await makeThumb(p.id, p.theme).catch(() => null);
+                const { modelAt, theme } = p;
+                const data = await makeThumb(p.id, theme).catch(() => null);
                 localStorage.setItem("thumbStyle:" + p.id, THUMB_STYLE);
                 const card = projects.find((x) => x.id === p.id);
-                if (card) Object.assign(card, data ? { thumb: data, thumbAt: Date.now() } : { thumbAt: p.modelAt });
+                if (card && card.modelAt === modelAt && card.theme === theme) Object.assign(card, data ? { thumb: data, thumbAt: Date.now() } : { thumbAt: p.modelAt });
             }
         } finally {
             thumbing = false;
+            if (refreshPending) refreshThumbs();
         }
     }
 
-    async function load(id) {
-        const data = await window.panda.projects.open(id);
+    function applyDesign(id, data) {
         meta = data.meta;
         timeline = data.timeline;
         threads = data.threads;
@@ -89,40 +100,69 @@
         filesVersion++;
     }
 
-    async function open(id) {
-        if (id === currentId) return;
-        if (!id) {
-            heroId = currentId;
-            await transition(async () => {
-                currentId = null;
+    // Openings get separate tabs, even when they share a project on disk.
+    function open(id) {
+        return activate(id ? { key: ++nextKey, id, side: "chat", panel: "model", text: "", images: [], files: [] } : null);
+    }
+
+    async function activate(target, closing = null) {
+        const request = ++navigation;
+        if (target === activeTab) return;
+        const home = !target || !activeTab;
+        let data;
+        if (target) {
+            try {
+                data = await window.panda.projects.open(target.id);
+            } catch (error) {
+                if (request === navigation) notify(error.message);
+                return;
+            }
+        }
+        if (request !== navigation) return;
+        if (home) heroId = target?.id ?? currentId;
+        const update = async () => {
+            if (request !== navigation) return;
+            if (closing) tabs = tabs.filter(t => t !== closing);
+            if (target) {
+                if (!tabs.includes(target)) tabs.push(target);
+                activeTab = tabs.find(t => t.key === target.key);
+                applyDesign(target.id, data);
+            } else {
+                activeTab = null;
                 meta = null;
                 timeline = [];
                 threads = [];
                 threadId = null;
-                await tick();
-            });
-            heroId = null;
-            refreshProjects();
+            }
+            chatList = false;
+            await tick();
+        };
+        if (home) await transition(update);
+        else await update();
+        if (request === navigation) heroId = null;
+        if (!target) refreshProjects();
+    }
+
+    function closeTab(tab) {
+        if (tab !== activeTab) {
+            navigation++;
+            tabs = tabs.filter(t => t !== tab);
             return;
         }
-        heroId = id;
-        await load(id);
-        chatList = false;
-        await transition(async () => {
-            currentId = id;
-            await tick();
-        });
-        heroId = null;
+        const index = tabs.indexOf(tab);
+        activate(tabs[index + 1] ?? tabs[index - 1] ?? null, tab);
     }
 
     // ---- Chats within the open design
     async function openThread(tid) {
+        const origin = activeTab;
         if (!currentId || !tid) return;
         if (tid === threadId) {
             delete threadUnread[tid];
             return;
         }
         const data = await window.panda.threads.open(currentId, tid);
+        if (origin !== activeTab) return;
         threadId = data.thread.id;
         timeline = data.timeline;
         threads = data.threads;
@@ -130,11 +170,14 @@
         delete threadUnread[tid];
     }
     async function newThread() {
+        const origin = activeTab;
         if (!currentId) return;
         const data = await window.panda.threads.create(currentId);
+        if (origin !== activeTab) return;
         threads = data.threads;
         if (data.thread.id !== threadId) {
             const opened = await window.panda.threads.open(currentId, data.thread.id);
+            if (origin !== activeTab) return;
             threadId = opened.thread.id;
             timeline = opened.timeline;
             context = opened.context;
@@ -142,7 +185,9 @@
         requestAnimationFrame(() => document.querySelector(".composer.floating textarea")?.focus());
     }
     async function deleteThread(tid) {
+        const origin = activeTab;
         const r = await window.panda.threads.remove(currentId, tid);
+        if (origin !== activeTab) return;
         if (r?.error) return notify(r.error);
         if (r?.cancelled) return;
         threads = r.threads;
@@ -244,7 +289,7 @@
 
     async function changed(removedId) {
         await refreshProjects();
-        if (removedId && removedId === currentId) open(null);
+        if (removedId) tabs = tabs.filter(t => t.id !== removedId);
         else if (currentId) meta = { ...meta, ...projects.find((p) => p.id === currentId), path: meta?.path };
     }
 
@@ -262,6 +307,12 @@
             window.panda.on.agent(onAgent),
             window.panda.on.model((e) => {
                 if (e.projectId === currentId) modelVersion++;
+                const project = projectsById[e.projectId];
+                if (project && project.modelAt !== e.version) {
+                    project.modelAt = e.version;
+                    if (!e.parts.length) project.thumb = null;
+                    else refreshThumbs();
+                }
             }),
             window.panda.on.files((e) => {
                 if (e.projectId === currentId) filesVersion++;
@@ -295,8 +346,16 @@
 </script>
 
 <div class="app" class:dragging={ui.dragging}>
-    {#if currentId && meta}
+    {#each activeTab ? [activeTab] : [] as design (design.key)}
         <Editor
+            {tabs}
+            {design}
+            {projectsById}
+            runningById={running}
+            bind:side={design.side}
+            bind:tab={design.panel}
+            onactivate={activate}
+            onclose={closeTab}
             {meta}
             {timeline}
             {info}
@@ -322,8 +381,8 @@
             onsend={(text, images, files) => send(text, images, currentId, files)}
             onstop={() => window.panda.agent.stop(currentId)}
             onrename={async (title) => {
-                await window.panda.projects.rename(currentId, title);
-                meta = { ...meta, title };
+                await window.panda.projects.rename(design.id, title);
+                if (currentId === design.id) meta = { ...meta, title };
                 refreshProjects();
             }}
             oncopy={async (versionId) => {
@@ -333,20 +392,29 @@
             }}
             onrestored={async () => {
                 const tid = threadId;
-                await load(currentId);
+                const data = await window.panda.projects.open(design.id);
+                if (activeTab !== design) return;
+                applyDesign(design.id, data);
                 if (tid && tid !== threadId) await openThread(tid);
             }}
             ontheme={async (theme) => {
-                meta = { ...meta, theme };
-                await window.panda.projects.theme(currentId, theme);
+                if (currentId === design.id) meta = { ...meta, theme };
+                await window.panda.projects.theme(design.id, theme);
+                const project = projectsById[design.id];
+                if (project) {
+                    project.theme = theme;
+                    project.thumbAt = 0;
+                    refreshThumbs();
+                }
             }}
             oncanvas={async (canvas) => {
-                const next = await window.panda.projects.canvas(currentId, $state.snapshot(canvas));
-                meta = { ...meta, canvas: next };
+                const next = await window.panda.projects.canvas(design.id, $state.snapshot(canvas));
+                if (currentId === design.id) meta = { ...meta, canvas: next };
             }}
         />
     {:else}
         <Drive
+            openIds={new Set(tabs.map(tab => tab.id))}
             {projects}
             {running}
             {info}
@@ -367,7 +435,7 @@
             onchanged={changed}
             {notify}
         />
-    {/if}
+    {/each}
 </div>
 
 {#if ui.settings}

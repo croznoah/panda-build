@@ -1,14 +1,28 @@
 <script>
+    import { formatDuration } from "./duration.js";
     import WorkingDots from "./WorkingDots.svelte";
     import { ArrowLeft, SquarePen, Trash2, MessageSquareText, ChevronRight } from "@lucide/svelte";
 
-    let { chatList = $bindable(false), threads = [], threadId, runningThread = null, unread = {}, onselect, onnew, ondelete } = $props();
+    let { action, runStarted, usage, chatList = $bindable(false), threads = [], threadId, runningThread = null, unread = {}, onselect, onnew, ondelete } = $props();
     const stamp = t => t.updated || t.created;
 
     const current = $derived(threads.find((t) => t.id === threadId));
     const sorted = $derived(threads.filter(t => t.messages > 0).sort((a, b) => stamp(b) - stamp(a)));
     const othersUnread = $derived(threads.some((t) => t.id !== threadId && unread[t.id]));
     const othersRunning = $derived(runningThread && runningThread !== threadId);
+
+    const liveHere = $derived(!!runningThread && runningThread === threadId);
+    // The run's clock ticks every second, not only when Panda reports usage.
+    let now = $state(Date.now());
+    $effect(() => {
+        if (!liveHere || chatList) return;
+        now = Date.now();
+        const timer = setInterval(() => (now = Date.now()), 1000);
+        return () => clearInterval(timer);
+    });
+    const elapsed = $derived(runStarted ? (now - runStarted) / 1000 : usage?.seconds ?? null);
+
+    const metrics = $derived(elapsed == null ? "" : formatDuration(elapsed) + (usage ? ` · $${usage.cost.toFixed(2)}` : ""));
 
     const groups = $derived.by(() => {
         if (!chatList) return new Map();
@@ -53,8 +67,18 @@
         </button>
     {:else}
         <button class="icon-btn back" title="Back to chats" aria-label="Back to chats" onclick={() => chatList = true}><ArrowLeft size={17} /></button>
-        <span class="name" title={current?.title}>{current?.title || "Chat"}</span>
-        {#if othersRunning}<span class="thread-busy" title="Working in another chat"><WorkingDots size={11} label="Working in another chat" /></span>{:else if othersUnread}<span class="dot" aria-label="New replies in another chat"></span>{/if}
+        <span class="name" class:wrap={liveHere} title={current?.title}>{current?.title || "Chat"}</span>
+        {#if liveHere}
+            <span class="live" title={[action, metrics].filter(Boolean).join(" · ")}>
+                <WorkingDots size={10} label="Working" />
+                {#if action !== "Working"}<span class="step">Working</span>{/if}
+                <span class="action">{action}</span>
+                {#if metrics}<span class="metrics">{metrics}</span>{/if}
+            </span>
+        {:else if othersRunning}
+            <span class="thread-busy" title="Working in another chat"><WorkingDots size={11} label="Working in another chat" /></span>
+        {/if}
+        {#if !othersRunning && othersUnread}<span class="dot" aria-label="New replies in another chat"></span>{/if}
     {/if}
 </div>
 
@@ -93,6 +117,7 @@
 
 <style>
     .bar {
+        container-type: inline-size;
         transition: height 220ms var(--ease), padding 220ms var(--ease), border-color 160ms;
         flex: none;
         display: flex;
@@ -103,11 +128,21 @@
         border-bottom: 1px solid var(--line);
     }
     .name {
+        flex: 1;
+        min-width: 0;
         overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
         font-size: 13px;
         font-weight: 600;
+    }
+    .name.wrap {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.25;
     }
     .back, .new {
         flex: none;
@@ -137,6 +172,39 @@
         height: 7px;
         border-radius: 50%;
         background: var(--ok);
+    }
+    .live {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        max-width: 55%;
+        min-width: 0;
+        height: 28px;
+        padding: 0 10px;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--line-2);
+        font-size: 12px;
+        font-weight: 540;
+        white-space: nowrap;
+        animation: pop .3s var(--spring);
+    }
+    .action { overflow: hidden; text-overflow: ellipsis; }
+    .step, .metrics {
+        flex: none;
+    }
+    .step { font-weight: 600; padding-right: 7px; border-right: 1px solid var(--line-2); }
+    .metrics {
+        padding-left: 7px;
+        border-left: 1px solid var(--line-2);
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+    }
+    @container (max-width: 580px) {
+        .step { display: none; }
+    }
+    @container (max-width: 390px) {
+        .metrics { display: none; }
     }
     .thread-busy {
         display: inline-flex;

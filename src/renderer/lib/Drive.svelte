@@ -5,7 +5,7 @@
     import { prefersReducedMotion } from "svelte/motion";
     import WorkingDots from "./WorkingDots.svelte";
     import {
-        Settings, Plus, Search, Star, LayoutGrid, List, MoreHorizontal, Pencil, Copy, FolderOpen, Trash2,
+        Settings, Plus, Search, Star, PanelTop, LayoutGrid, List, MoreHorizontal, Pencil, Copy, FolderOpen, Trash2,
         Box, ExternalLink, X, ArrowUpRight, ChevronDown, Clock3, CalendarPlus, ArrowDownAZ, Upload,
     } from "@lucide/svelte";
     import Logo from "./Logo.svelte";
@@ -22,7 +22,7 @@
     import WindowControls from "./WindowControls.svelte";
     import RuntimeSetup from "./RuntimeSetup.svelte";
 
-    let { projects, running, info, heroId, onopen, oncreate, onimport, onnew, onchanged, notify } = $props();
+    let { projects, openIds, running, info, heroId, onopen, oncreate, onimport, onnew, onchanged, notify } = $props();
     // An installed build sets up Python and the CAD packages from here on first launch.
     const needsRuntime = $derived(!!info?.runtime?.installable && (info.runtime.installing || !info.runtime.installed || !info.runtime.current));
     let query = $state("");
@@ -231,6 +231,15 @@
     }
 </script>
 
+{#snippet statuses(id)}
+    {#if openIds.has(id) || running[id]}
+        <span class="statuses">
+            {#if openIds.has(id)}<span class="chip"><PanelTop size={13} /> Open</span>{/if}
+            {#if running[id]}<span class="chip"><WorkingDots size={10} /> Working</span>{/if}
+        </span>
+    {/if}
+{/snippet}
+
 {#snippet designs(list)}
     {#if view === "grid"}
         <div class="grid">
@@ -249,7 +258,7 @@
                     >
                         <div class="thumb" style={heroId === p.id ? "view-transition-name: design-hero" : ""}>
                             {#if p.thumb}<img src={p.thumb} alt="" />{:else}<ObjectGlyph size={150} />{/if}
-                            {#if running[p.id]}<span class="working"><WorkingDots size={10} /> Working</span>{/if}
+                            {@render statuses(p.id)}
                             <button class="star" class:on={p.starred} title={p.starred ? "Remove star" : "Add star"} onclick={(e) => (e.stopPropagation(), star(p))}>
                                 <Star size={16} fill={p.starred ? "currentColor" : "none"} />
                             </button>
@@ -288,7 +297,7 @@
                         <strong>{p.title}</strong>
                         <small>Edited {ago(p.updated)}</small>
                     </span>
-                    {#if running[p.id]}<span class="working inline"><WorkingDots size={10} /> Working</span>{/if}
+                    {@render statuses(p.id)}
                     <button class="ghost star-inline" class:on={p.starred} title={p.starred ? "Remove star" : "Add star"} onclick={(e) => (e.stopPropagation(), star(p))}>
                         <Star size={16} fill={p.starred ? "currentColor" : "none"} />
                     </button>
@@ -804,10 +813,17 @@
     .star-inline.on {
         color: var(--accent);
     }
-    .working {
+    .statuses {
+        display: inline-flex;
+        flex: none;
+        gap: 6px;
+    }
+    .thumb .statuses {
         position: absolute;
         left: -3px;
         top: -2px;
+    }
+    .chip {
         display: inline-flex;
         align-items: center;
         gap: 6px;
@@ -819,8 +835,7 @@
         font-size: 11.5px;
         font-weight: 600;
     }
-    .working.inline {
-        position: static;
+    .row .chip {
         background: var(--accent);
         color: var(--on-accent);
     }

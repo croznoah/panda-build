@@ -4,8 +4,15 @@
     import { Tween, prefersReducedMotion } from "svelte/motion";
     import { cubicOut } from "svelte/easing";
     import { untrack } from "svelte";
+    import { designTitle } from "../../design-title.js";
 
-    let { edges = $bindable(true), meta, oncanvas, ontheme, modelVersion = 0 } = $props();
+    let { onrename, edges = $bindable(true), meta, oncanvas, ontheme, modelVersion = 0 } = $props();
+    let titleDraft = $derived(meta.title);
+    function commitTitle() {
+        titleDraft = designTitle(titleDraft) || meta.title;
+        if (titleDraft !== meta.title) onrename(titleDraft);
+    }
+
     // What it takes to make this design: the printed parts and the hardware to buy.
     let bom = $state(null);
     $effect(() => {
@@ -114,6 +121,23 @@
 </script>
 
 <div class="props">
+    <section>
+        <h4><label for="design-title">Design name</label></h4>
+        <input
+            class="title"
+            bind:value={titleDraft}
+            spellcheck="false"
+            id="design-title"
+            onblur={commitTitle}
+            onkeydown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                if (e.key === "Escape") {
+                    titleDraft = meta.title;
+                    e.currentTarget.blur();
+                }
+            }}
+        />
+    </section>
     <section>
         <h4>Theme</h4>
         <p class="sub">Every part is drawn in a shade of this colour.</p>
@@ -309,6 +333,24 @@
     }
     section:last-child {
         border: 0;
+    }
+    .title {
+        width: 100%;
+        height: 38px;
+        margin-top: 4px;
+        padding: 0 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--bg-1);
+        color: var(--text);
+        font-size: 14px;
+        user-select: text;
+    }
+    .title:focus {
+        background: var(--surface);
+        border-color: var(--line-2);
+        box-shadow: 0 0 0 4px var(--accent-bg);
+        outline: none;
     }
     h4 {
         margin: 0 0 4px;

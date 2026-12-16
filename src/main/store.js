@@ -40,7 +40,7 @@ const readJson = (file) => {
 };
 const newThreadId = () => "t" + Date.now().toString(36) + randomUUID().slice(0, 4);
 
-/** A chat's name from its first message: the first line, links shortened, at most 48 characters. */
+/** A chat's name from its first message: the first line, with links shortened. The UI handles clipping. */
 export function threadTitle(text) {
     const line = String(text || "")
         .split("\n")
@@ -48,7 +48,7 @@ export function threadTitle(text) {
         .find(Boolean);
     if (!line) return "";
     const clean = line.replace(/https?:\/\/(?:www\.)?([^/\s]+)\S*/g, "$1").replace(/\s+/g, " ").trim();
-    return capitalize(clean.length > 48 ? clean.slice(0, 47).replace(/\s+\S*$/, "") + "…" : clean);
+    return capitalize(clean);
 }
 
 /** Chat names start with a capital letter, also ones saved before this rule. */
@@ -214,7 +214,16 @@ export class Store {
         const dir = this.dir(id);
         const thread = (tid && this.threads(id).find((t) => t.id === tid)) || this.activeThread(id);
         const folder = path.join(dir, ".panda", "threads", thread.id);
-        return { meta: this.meta(id), thread, history: readJson(path.join(folder, "history.json")), timeline: readJson(path.join(folder, "timeline.json")) };
+        const timeline = readJson(path.join(folder, "timeline.json"));
+        // Recover titles saved by the old 48-character formatter on first open.
+        if (thread.title.length <= 48 && thread.title.endsWith("…")) {
+            const first = timeline.find(item => item.kind === "user");
+            const title = threadTitle(first?.text);
+            if (title.length > 48 && thread.title === title.slice(0, 47).replace(/\s+\S*$/, "") + "…") {
+                thread.title = this.updateThread(id, thread.id, { title }).title;
+            }
+        }
+        return { meta: this.meta(id), thread, history: readJson(path.join(folder, "history.json")), timeline };
     }
 
     save(id, { history, timeline }, tid) {

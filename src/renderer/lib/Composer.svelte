@@ -12,16 +12,11 @@
     // running: the agent is working on this conversation. A message sent then
     // steers it (text and model selections; attachments wait for the next turn).
     // busyElsewhere: the title of another chat of this design the agent is working in.
-    let { onsend, onstop = null, running = false, placeholder = "Describe a part or paste a product link…", autofocus = false, large = false, draft = $bindable(null), projectId = null, floating = false, busyElsewhere = null, onshowbusy = null, context = undefined } = $props();
+    let { text = $bindable(""), images = $bindable([]), files = $bindable([]), onsend, onstop = null, running = false, placeholder = "Describe a part or paste a product link…", autofocus = false, large = false, draft = $bindable(null), projectId = null, floating = false, busyElsewhere = null, onshowbusy = null, context = undefined } = $props();
     const steering = $derived(running && !busyElsewhere);
     const picks = $derived(projectId && ui.picks.projectId === projectId ? ui.picks.items : []);
     // Selecting on the model is offered only when this design has one.
     const canSelect = $derived(!!projectId && ui.shown.projectId === projectId && ui.shown.parts > 0);
-    let text = $state("");
-    let images = $state([]);
-    // CAD and document attachments: solids (STEP, IGES, BREP, FreeCAD) to design around, meshes (STL, 3MF, OBJ, PLY, glTF),
-    // PDF datasheets and drawings, DXF and SVG outlines.
-    let files = $state([]);
     // Model selections, images and files share one row of same-size tiles.
     const SOLID = /\.(step|stp|iges|igs|brep|brp|fcstd|stl|3mf|obj|ply|glb|gltf|off)$/i;
     const tiles = $derived([
