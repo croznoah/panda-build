@@ -167,7 +167,7 @@
         color: var(--text-2);
         font-size: 12.5px;
         font-weight: 640;
-        margin: 7px 10px 2px;
+        margin: 7px 10px 6px;
     }
     h3::after {
         content: "";
