@@ -15,6 +15,7 @@ import time
 
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["OMP_NUM_THREADS"] = "1"
+_numpy_was_loaded = "numpy" in sys.modules  # by the script, or by the warm Python (warm.py)
 import gmsh
 import numpy as np
 from scipy import sparse
@@ -26,6 +27,27 @@ from skfem.models.elasticity import linear_elasticity, lame_parameters
 from standards import MATERIALS
 import sim_progress
 import sim_reference
+
+
+def _one_blas_thread():
+    """What OPENBLAS_NUM_THREADS=1 does, for an OpenBLAS that loaded before it was set."""
+    import ctypes
+    import scipy
+
+    for package in (np, scipy):
+        here = Path(package.__file__).parent
+        for lib in [*here.parent.glob(f"{package.__name__}.libs/*openblas*"), *here.glob(".dylibs/*openblas*")]:
+            try:
+                loaded = ctypes.CDLL(str(lib))
+            except OSError:
+                continue
+            for name in ("scipy_openblas_set_num_threads64_", "scipy_openblas_set_num_threads"):
+                if hasattr(loaded, name):
+                    getattr(loaded, name)(1)
+
+
+if _numpy_was_loaded:
+    _one_blas_thread()
 
 ROOT = Path("simulation")
 AXES = "XYZ"

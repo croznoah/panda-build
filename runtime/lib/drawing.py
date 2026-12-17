@@ -34,6 +34,8 @@ from matplotlib.textpath import TextToPath
 from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
 from build123d import Edge, GeomType, Vector, import_step  # noqa: E402
 
+import exact_box  # noqa: E402,F401  makes Shape.bounding_box quick on round and spline faces
+
 OUT = "out"
 SHEET_W, SHEET_H = 420.0, 297.0          # A3 landscape, mm
 MARGIN = 10.0

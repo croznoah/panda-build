@@ -8,7 +8,7 @@ import path from "node:path";
 /** Parameters as params_info reports them, or { error }. */
 export async function readParams(sandbox, dir, literalsOnly = false) {
     if (!fs.existsSync(path.join(dir, "params.py")) && !fs.existsSync(path.join(dir, "model.py"))) return { file: null, params: [], parts: {} };
-    const r = await sandbox.run(dir, "python -W ignore -m params_info" + (literalsOnly ? " --literals" : ""), { timeoutMs: 30000, echo: false, onOutput: () => {} });
+    const r = await sandbox.run(dir, "python -W ignore -m params_info" + (literalsOnly ? " --literals" : ""), { timeoutMs: 30000, echo: false, onOutput: () => {}, warm: false });
     const line = r.output.split("\n").reverse().find((l) => l.trim().startsWith("{"));
     if (!line) return { error: r.output.trim().split("\n").slice(-3).join(" ").slice(0, 300) || "Could not read the parameters." };
     try {

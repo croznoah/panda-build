@@ -59,6 +59,7 @@ import time
 
 from build123d import Location, Shape, export_step, export_stl
 
+import exact_box  # makes Shape.bounding_box quick on round and spline faces
 import exact_volume  # makes Shape.volume right on spline shapes
 
 
@@ -1714,16 +1715,10 @@ def _sane(res, base, measured=None):
             return False
         # A shape's box is the union of its faces' boxes, and the faces res shares
         # with base lie in base's box: only the faces the fillet made can grow it.
-        # (Boxing a fillet's spline faces is slow; boxing all of res took 0.08 s.)
         new = [f for f in res.faces() if f not in faces]
         if len(res.edges()) != len({e for f in res.faces() for e in f.edges()}):
             new = [res]  # free edges outside the faces: box all of it
-        for f in new:
-            a = f.bounding_box()
-            if (a.min.X < b.min.X - 0.01 or a.min.Y < b.min.Y - 0.01 or a.min.Z < b.min.Z - 0.01
-                    or a.max.X > b.max.X + 0.01 or a.max.Y > b.max.Y + 0.01 or a.max.Z > b.max.Z + 0.01):
-                return False
-        return True
+        return all(exact_box.inside(f.wrapped, (*b.min, *b.max), 0.01) for f in new)
     except Exception:
         return False
 

@@ -86,6 +86,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
     const tid = thread?.id;
     const dir = meta.dir;
     const started = Date.now();
+    ctx.sandbox?.prepare?.(dir); // the libraries load while the model writes its first command
     // Each user message gets a fresh simulation solving budget (runtime/lib/simulation.py reads it).
     try {
         fs.mkdirSync(path.join(dir, ".panda"), { recursive: true });

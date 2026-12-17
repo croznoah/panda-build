@@ -90,7 +90,7 @@ Requirements: `uv` for the Python runtime and Node 22. Linux also needs `bwrap` 
 
 - **Its own browser.** A Chromium view inside the window, on a separate persistent profile. The agent drives it with real input events: no remote-debugging protocol, no webdriver flag, and Chrome's normal user agent. You can take over at any time, for example to sign in or pass a bot check. Panda never does those itself.
 - **Downloads through the same browser session**, so image servers that refuse other clients still serve the product gallery and drawings.
-- **A sandboxed terminal.** Commands run in bubblewrap: the project folder is the only writable path, the system is read-only, and there is no network. The agent uses it to run its CAD script, render PDF pages, and measure drawings with OpenCV.
+- **A sandboxed terminal.** Commands run in bubblewrap: the project folder is the only writable path, the system is read-only, and there is no network. The agent uses it to run its CAD script, render PDF pages, and measure drawings with OpenCV. On Linux the next command's sandbox waits with the CAD libraries already loaded, so a command starts in about 0.1 s instead of 1 s.
 - **B-rep CAD instead of OpenSCAD.** Models are build123d (OpenCascade) Python scripts. That gives real fillets, chamfers, sweeps along bent paths and countersinks, plus exact STEP output. `runtime/lib/panda.py` exports each part (assembled STL, print-oriented STL, STEP) and checks it: size, volume, solid count, B-rep validity and a watertight mesh. It also offers `interference` and `clearance` checks for assemblies. For parts that should look like one piece, `sweep_morph` makes a single seamless solid whose cross-section changes along a path (a rod flattening into a tab), and `blend` unions features and rounds only the joint.
 - **Parts as files, rebuilt from cache.** A design is `params.py`, `parts/<name>.py` (one `build()` each) and a short `model.py`. `panda.parts` hashes each part's source, imported helpers, data files and the parameter values it reads, keeps built B-reps in the design's `.cache/`, and builds misses in parallel; exports and checks are cached by geometry. `runtime/lib/features.py` holds tested threads, screw holes, nut traps, insert bosses, snap hooks, knurls, gears and text; `panda.fillet`/`chamfer` fall back to smaller sizes instead of failing, and `panda.new_edges`/`edges_near` select edges by what made them.
 - **Skills.** Focused modeling guides in `runtime/skills/*.md` (front matter: `name`, `description`). The agent sees the list in its `skill` tool and loads one when the design needs it, so the system prompt stays short. Add a file to add a skill.
@@ -116,7 +116,7 @@ src/main/        Electron main process
 src/renderer/    Svelte 5 UI: Drive (home), Editor (chat, panels, history), theme tokens in app.css
 runtime/lib/     panda.py (export, checks, requirements, tolerances, STEP import), standards.py,
                  calcs.py, drawing.py, dfm.py, sweep.py (range checks), probe.py (face
-                 drag); mounted read-only in the sandbox
+                 drag), warm.py (the waiting Python); mounted read-only in the sandbox
 runtime/skills/  skill guides the agent loads on demand
 scripts/e2e.mjs  drives the built app with Playwright for end-to-end tests
 scripts/dist.mjs builds installers for this OS (bundles a pinned uv); release.sh tags a release

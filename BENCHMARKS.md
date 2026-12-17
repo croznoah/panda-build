@@ -181,3 +181,31 @@ build123d's `Shape.volume` samples each face a fixed number of times. `runtime/l
 `VolumeProperties` with a tolerance was tried first and rejected: on the five-lobe extrusion it was 53 % low at 1e-3 and 45 % high at 1e-5.
 
 Of 65 exported parts in the saved designs, two show a different volume: the gate latch striker (8.091 → 8.102 cm³) and a hinge leaf (24.871 → 24.872). Cold builds of all 20 designs take 66.2 s, from 67.8 s. The latch is slower, 4.8 s → 6.1 s, because each measurement of its striker takes about 0.16 s.
+
+### Round 5: bounding boxes and a warm Python · December 17, 2026
+
+Before is commit 867f983. All 20 saved designs, run through the app's sandbox, and three slow versions from the middle of agent sessions.
+
+| | Before | Boxes only | Boxes and warm Python |
+|---|---|---|---|
+| First build, all 20 designs | 69.9 s | 61.8 s | 38.5 s |
+| Build again with nothing changed, all 20 | 42.8 s | | 19.1 s |
+| `python -c 'from build123d import *; …'` | | 1.02 s | 0.09 s |
+| ef6b4e horn button, slow version | 28.3 s | | 15.6 s |
+| 686152 horn trigger, two slow versions | 60.5 s, 113.3 s | | 41.8 s, 86.0 s |
+| Parameter edit in the app, one filleted box | | 1.2 s | 0.23 s |
+
+**Boxes.** OpenCascade searches numerically for the extent of every sphere and torus patch, so of nearly every fillet. `runtime/lib/exact_box.py` computes those directly, skips a spline face whose control points already lie inside the rest of the box, and remembers each face's box, so a box after a cut or fillet measures only the new faces. On 38 exported parts: 2.10 s → 0.31 s, and 0.01 s the second time.
+- Every box is within 1e-7 mm of OpenCascade's, the tolerance of its own search. On 3 of 3,000 random patches OpenCascade stopped 0.009 to 0.028 mm short; sampled points confirm the new value. `scripts/test_exact_box.py` covers both.
+- Manifests, STEP files and assembled STLs are identical. Nine print STLs are triangulated differently, because the part is centred 1e-7 mm elsewhere: same volume, area and bounds, all watertight.
+- Keeping an export's mesh for the print STL would halve meshing. It is not done, because the print files would change.
+
+**Warm Python.** Importing build123d takes about a second, and every command paid it. On Linux the next command's sandbox now starts ahead of time with a Python that has the libraries loaded (`runtime/lib/warm.py`). `python` in the command hands itself over and a fork runs it. Each command still gets its own sandbox, which ends with it.
+- `scripts/warm.test.mjs` runs 51 commands both ways and compares output and exit codes: tracebacks, signals, stdin, `-m`, warnings, limits, pipes. It also covers timeouts, Stop, a killed warm process, replaced folders and isolation.
+- Python starts as usual for anything a fork cannot reproduce: other flags, changed environment variables or limits, extra open files, or a project file named like a library.
+- A waiting sandbox holds about 225 MB. At most two wait, each for up to 10 minutes, and none when less than 3 GB is free. `PANDA_WARM=0` turns it off.
+- Not on macOS or Windows: Windows cannot fork, and forking is untested on macOS.
+- `time python …` in a command reports no CPU time, as the work happens in another process. Elapsed time is right.
+- Simulations gain nothing: they load in 0.15 s without build123d. They now keep OpenBLAS to one thread even when numpy was loaded first; before that fix a warm study was no slower but differed in the last digit.
+
+**Open files.** Commands in the sandbox inherited about 90 files the app had open, among them the browser profile's databases and sockets. They are now closed before the sandbox starts (`scripts/sandbox.test.mjs`).

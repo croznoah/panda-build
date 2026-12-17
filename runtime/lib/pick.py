@@ -20,6 +20,8 @@ warnings.filterwarnings("ignore")
 
 from build123d import Edge, GeomType, Vector, Vertex, import_step  # noqa: E402
 
+import exact_box  # noqa: E402,F401  makes Shape.bounding_box quick on round and spline faces
+
 _cache = {}
 
 

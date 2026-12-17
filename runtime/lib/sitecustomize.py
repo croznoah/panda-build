@@ -1,11 +1,22 @@
 """Loaded by Python at startup (runtime/lib is on PYTHONPATH).
 
+In a sandbox with a warm Python waiting (PANDA_WARM=1, see warm.py) the program is
+handed to it here.
+
 On macOS the Seatbelt profile already cuts the network, and on Linux bubblewrap
 does. Windows has no sandbox, so when PANDA_BLOCK_NET=1 this refuses outgoing
 socket connections from Python, the tool the agent uses for everything. Local
 socketpairs (used by asyncio and multiprocessing) keep working.
 """
 import os
+
+if os.environ.get("PANDA_WARM") == "1":
+    try:
+        import warm_client
+
+        warm_client.hand_over()
+    except Exception:
+        pass  # not ready or gone: start as usual
 
 if os.environ.get("PANDA_BLOCK_NET") == "1":
     import socket

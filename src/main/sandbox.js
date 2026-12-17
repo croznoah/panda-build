@@ -12,6 +12,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// Chromium leaves its own files open in every process the app starts: about 90, with the
+// browser profile's databases, sockets and the GPU among them. A sandboxed command must
+// not get those, so they are closed before bwrap starts.
+const CLOSE_FILES = 'for f in /proc/$$/fd/*; do f=${f##*/}; if [ "$f" -gt 2 ]; then eval "exec $f>&-"; fi; done; exec "$@"';
+
+// Importing the CAD libraries takes about a second, so on Linux the sandbox for the
+// next command is started ahead of time with a Python that has them imported
+// (runtime/lib/warm.py). It reads its command from stdin up to a NUL, then is a
+// sandbox like any other and ends with that one command.
+const SPARE = 'python "$PANDA_LIB/warm.py" $$ </dev/null >/dev/null 2>&1 & IFS= read -r -d "" command || exit 0; export PANDA_WARM=1; unset SHLVL; exec /usr/bin/bash -lc "$command" </dev/null';
+const SPARES = 2; // designs with one waiting: about 225 MB each
+const SPARE_MS = 10 * 60000; // unused for this long, it is closed
+const SPARE_FREE = 3e9; // bytes of free memory below which none is started
+
 const WIN_BASH = [
     process.env.PANDA_BASH,
     "C:\\Program Files\\Git\\bin\\bash.exe",
@@ -34,6 +48,7 @@ export class Sandbox {
         this.onOutput = onOutput;
         this.platform = platform;
         this.running = new Set();
+        this.spares = new Map(); // workspace -> a started sandbox waiting for its command
         this.mode = platform === "linux" ? "bwrap" : platform === "darwin" ? "seatbelt" : "direct";
     }
 
@@ -203,7 +218,7 @@ export class Sandbox {
             return a;
         };
         const args = argv.map(map);
-        if (linux) return spawn("/usr/bin/bwrap", [...this.bwrapArgs(workspace, network), ...args], { stdio });
+        if (linux) return spawn(this.bash, ["-c", CLOSE_FILES, "bash", "/usr/bin/bwrap", ...this.bwrapArgs(workspace, network), ...args], { stdio });
         const tmp = this.tempDir(workspace);
         const env = this.hostEnv(workspace, tmp);
         if (network) delete env.PANDA_BLOCK_NET;
@@ -212,14 +227,81 @@ export class Sandbox {
         return spawn(args[0], args.slice(1), { cwd: workspace, env, stdio, windowsHide: true });
     }
 
-    /** Run a command; resolves with {code, output, timedOut}. Output streams to onOutput. */
-    run(workspace, command, { timeoutMs = 120000, network = false, signal, onOutput = this.onOutput, echo = true } = {}) {
+    // The folders a sandbox was started on, to notice one that was replaced since.
+    mounts(workspace) {
+        return [workspace, this.hostLib, this.pyDir].map((p) => {
+            const s = fs.statSync(p);
+            return `${s.dev}:${s.ino}`;
+        }).join(" ");
+    }
+
+    /** Start the sandbox for this project's next command, so its Python is warm by then. */
+    prepare(workspace) {
+        if (this.mode !== "bwrap" || process.env.PANDA_WARM === "0") return;
+        if (this.spares.has(workspace) || os.freemem() < SPARE_FREE || !this.available()) return;
+        try {
+            const mounts = this.mounts(workspace);
+            const child = this.spawn(workspace, ["bash", "-c", SPARE], { stdio: ["pipe", "pipe", "pipe"] });
+            const spare = { child, mounts, timer: setTimeout(() => this.discard(workspace), SPARE_MS) };
+            const gone = () => {
+                clearTimeout(spare.timer);
+                if (this.spares.get(workspace) === spare) this.spares.delete(workspace);
+            };
+            child.once("exit", gone);
+            child.once("error", gone);
+            child.stdin.on("error", () => {});
+            // Waiting must not keep the app (or a script) from quitting; the sandbox ends with it.
+            spare.timer.unref();
+            for (const h of [child, child.stdin, child.stdout, child.stderr]) h.unref();
+            this.spares.set(workspace, spare);
+            for (const old of [...this.spares.keys()].slice(0, -SPARES)) this.discard(old);
+        } catch {
+            // The next command starts its own.
+        }
+    }
+
+    discard(workspace) {
+        const spare = this.spares.get(workspace);
+        if (!spare) return;
+        clearTimeout(spare.timer);
+        this.spares.delete(workspace);
+        // The end of its input ends it. Killing bwrap in its first moments, before it has
+        // tied the sandbox to itself, would leave the sandbox running.
+        spare.child.stdin.end();
+    }
+
+    // The waiting sandbox with command running in it, or null when there is none to use.
+    takeSpare(workspace, command) {
+        const spare = this.spares.get(workspace);
+        if (!spare) return null;
+        let same = false;
+        try {
+            same = spare.mounts === this.mounts(workspace);
+        } catch {}
+        if (!same || spare.child.exitCode !== null || spare.child.signalCode !== null || command.includes("\0")) {
+            this.discard(workspace);
+            return null;
+        }
+        clearTimeout(spare.timer);
+        this.spares.delete(workspace);
+        for (const h of [spare.child, spare.child.stdin, spare.child.stdout, spare.child.stderr]) h.ref();
+        spare.child.stdin.end(command + "\0");
+        return spare.child;
+    }
+
+    /**
+     * Run a command; resolves with {code, output, timedOut}. Output streams to onOutput.
+     * warm: false is for helpers that need no CAD libraries: they leave the warm Python
+     * for a command that does.
+     */
+    run(workspace, command, { timeoutMs = 120000, network = false, signal, onOutput = this.onOutput, echo = true, warm = true } = {}) {
+        warm &&= !network;
         return new Promise((resolve) => {
             if (echo) onOutput?.(`\x1b[38;5;208m$\x1b[0m ${command.replace(/\n/g, "\r\n  ")}\r\n`);
             let child;
             try {
                 // Login shells on macOS rerun path_helper, which puts system Pythons first.
-                child = this.spawn(workspace, ["bash", this.mode === "bwrap" ? "-lc" : "-c", command], { network });
+                child = (warm && this.takeSpare(workspace, command)) || this.spawn(workspace, ["bash", this.mode === "bwrap" ? "-lc" : "-c", command], { network });
             } catch (error) {
                 return resolve({ code: -1, output: String(error), timedOut: false });
             }
@@ -244,6 +326,7 @@ export class Sandbox {
                 clearTimeout(timer);
                 signal?.removeEventListener("abort", kill);
                 this.running.delete(child);
+                if (warm) this.prepare(workspace);
                 const status = timedOut ? `timed out after ${timeoutMs / 1000}s` : `exit ${code}`;
                 onOutput?.(`\x1b[2m[${status}]\x1b[0m\r\n\r\n`);
                 resolve({ code, output, timedOut });
