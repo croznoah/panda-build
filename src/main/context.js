@@ -13,7 +13,7 @@ export function contextParts(messages, tools = null) {
     if (tools) parts.tools = tokens(JSON.stringify(tools));
     for (const m of messages) {
         let key = { system: "system", user: "user", assistant: "assistant", tool: "results" }[m.role] || "user";
-        // Render and screenshot images reach the model as a user message after the tool results.
+        // In older chats, render and screenshot images are in a user message after the tool results.
         if (m.role === "user" && Array.isArray(m.content) && /^Images from the tool results/.test(m.content[0]?.text || "")) key = "results";
         if (Array.isArray(m.content)) {
             for (const p of m.content) {
@@ -22,6 +22,7 @@ export function contextParts(messages, tools = null) {
             }
         } else parts[key] += tokens(m.content);
         parts[key] += 4; // role and message framing
+        parts.assistant += m.thought?.tokens || 0; // reasoning sent back with the message
         if (m.tool_calls?.length) parts.assistant += tokens(JSON.stringify(m.tool_calls.map((c) => c.function)));
     }
     return parts;

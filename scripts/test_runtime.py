@@ -121,6 +121,23 @@ class PartCacheTests(unittest.TestCase):
 
 
 class DetailTests(unittest.TestCase):
+    def test_helper_in_the_parts_folder_rebuilds_its_users(self):
+        """Also when only the helper changed, or a parameter only the helper reads."""
+        for line, call in (("from parts._common import thick", "thick()"), ("from parts import _common", "_common.thick()"), ("import parts._common as c", "c.thick()")):
+            with self.subTest(line), TemporaryDirectory() as root:
+                write(root, {
+                    "params.py": "T = 3.0  # [mm] Thickness\n",
+                    "parts/_common.py": "from params import T\ndef thick():\n    return T + 1\n",
+                    "parts/plate.py": f"from build123d import Box\nimport panda\n{line}\n@panda.feature\ndef body():\n    return Box(20, 20, {call})\ndef build():\n    return panda.chain(body)\n",
+                    "model.py": "import panda\npanda.export(panda.part('plate'), 'plate')\n",
+                })
+                self.assertIn("20.0 x 20.0 x 4.0 mm", run(root))
+                self.assertIn("[part] plate: cached", run(root))
+                Path(root, "params.py").write_text("T = 5.0  # [mm] Thickness\n")
+                self.assertIn("20.0 x 20.0 x 6.0 mm", run(root))
+                Path(root, "parts/_common.py").write_text("from params import T\ndef thick():\n    return T + 4\n")
+                self.assertIn("20.0 x 20.0 x 9.0 mm", run(root))
+
     def test_fillet_falls_back_instead_of_failing(self):
         with TemporaryDirectory() as d:
             write(d, {"model.py": """

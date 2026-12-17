@@ -77,6 +77,7 @@
                         <span class="lbl">{m.label}</span>
                         {#if m.provider}<span class="sub">{m.provider}</span>{/if}
                     </span>
+                    {#if m.note}<span class="pill">{m.note}</span>{/if}
                     <span class="end">{#if m.id === model?.id}<Check size={16} class="check" />{/if}</span>
                 </button>
             {/each}

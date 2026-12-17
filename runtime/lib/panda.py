@@ -490,11 +490,17 @@ def patched_params(overrides, path="params.py"):
     return module
 
 
-def _local_module(name):
-    for candidate in (f"{name}.py", os.path.join("parts", f"{name}.py"), os.path.join(name, "__init__.py")):
-        if os.path.isfile(candidate):
-            return candidate
-    return None
+def _local_modules(name):
+    """The project's files that importing a dotted name runs: helpers, parts/_common."""
+    found = []
+    steps = name.split(".")
+    for n in range(1, len(steps) + 1):
+        base = os.path.join(*steps[:n])
+        for candidate in (f"{base}.py", os.path.join("parts", f"{base}.py"), os.path.join(base, "__init__.py")):
+            if os.path.isfile(candidate):
+                found.append(candidate)
+                break
+    return found
 
 
 def _scan(path, seen):
@@ -521,12 +527,13 @@ def _scan(path, seen):
                 if os.path.isfile(node.value):
                     entry["files"].add(node.value)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            if isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            else:  # from parts._common import x, or from parts import _common
+                mods = [f"{node.module}.{a.name}" for a in node.names] if node.module else []
             for mod in mods:
-                top = mod.split(".")[0]
-                if top and top != "params":
-                    local = _local_module(top)
-                    if local:
+                if mod.split(".")[0] != "params":
+                    for local in _local_modules(mod):
                         _scan(local, seen)
 
 

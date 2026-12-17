@@ -103,7 +103,8 @@ Designs are saved in `~/Documents/Panda Build/<date-id>/`: `model.py`, `notes.md
 ```
 src/main/        Electron main process
   main.js          window, browser view, IPC, file watching
-  agent.js         agent loop (steps, tools, context trimming, cost limit)
+  agent.js         agent loop (steps, tools, cost limit)
+  history.js       what older messages become when a chat is resent, and when that pays
   llm.js           OpenRouter streaming client with prompt caching
   prompt.js        system prompt: research → measure → plan → model → verify
   tools.js         tool definitions and implementations

@@ -7,8 +7,11 @@ On macOS the Seatbelt profile already cuts the network, and on Linux bubblewrap
 does. Windows has no sandbox, so when PANDA_BLOCK_NET=1 this refuses outgoing
 socket connections from Python, the tool the agent uses for everything. Local
 socketpairs (used by asyncio and multiprocessing) keep working.
+
+An error with a known fix gets a line saying so under its traceback (error_hints.py).
 """
 import os
+import sys
 
 if os.environ.get("PANDA_WARM") == "1":
     try:
@@ -17,6 +20,21 @@ if os.environ.get("PANDA_WARM") == "1":
         warm_client.hand_over()
     except Exception:
         pass  # not ready or gone: start as usual
+
+
+def _with_hint(kind, error, trace):
+    sys.__excepthook__(kind, error, trace)
+    if not isinstance(error, Exception):
+        return  # an interrupt: importing here would change the exit status
+    try:
+        import error_hints
+
+        error_hints.show(error, trace)
+    except Exception:
+        pass  # the traceback is already printed
+
+
+sys.excepthook = _with_hint
 
 if os.environ.get("PANDA_BLOCK_NET") == "1":
     import socket

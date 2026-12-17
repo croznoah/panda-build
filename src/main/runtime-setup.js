@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 
 export const PYTHON = "3.13";
-export const PACKAGES = ["build123d", "trimesh", "numpy", "scipy", "pillow", "opencv-python-headless", "matplotlib", "manifold3d", "pymupdf", "pypdf", "ezdxf", "gmsh==4.15.2", "scikit-fem==12.0.2", "pyamg==5.4.1", "mujoco==4.1.0", "rainflow==3.3.0", "bd-materials==0.2.6",
+export const PACKAGES = ["build123d", "trimesh", "numpy", "scipy", "pillow", "opencv-python-headless", "matplotlib", "manifold3d", "pymupdf", "pypdf", "ezdxf", "gmsh==4.15.2", "scikit-fem==12.0.2", "pyamg==5.4.1", "mujoco==4.1.0", "rainflow==3.3.0", "bd-materials==0.2.6", "rtree==1.4.1",
     // Intel MKL PARDISO: ~10x faster sparse solves. No MKL build for ARM, so those fall back to SuperLU.
     "pypardiso==0.4.7; platform_machine == 'x86_64' or platform_machine == 'AMD64'"];
 

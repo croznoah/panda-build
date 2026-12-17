@@ -16,9 +16,11 @@ export const DEFAULT_MODEL = "openai/gpt-6.2-sol";
 // `context` is the fallback window in tokens; the provider's model list
 // replaces it when it can be read (see loadContextWindows).
 export const MODELS = [
-    { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "OpenAI", context: 400000 },
-    { id: "google/gemini-4-neon", label: "Gemini Neon", provider: "Google", context: 1000000 },
+    { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "OpenAI", context: 400000, cacheMinutes: 30, note: "Recommended" },
+    { id: "google/gemini-4-neon", label: "Gemini Neon", provider: "Google", context: 1000000, cacheMinutes: 3 },
 ];
+/** How long after a reply the chat so far can usually be resent at the cached price. */
+export const cacheMinutes = (id) => MODELS.find((m) => m.id === id)?.cacheMinutes ?? 0;
 const windows = new Map();
 /** The model's context window in tokens. */
 export const contextWindow = (id) => windows.get(id) || MODELS.find((m) => m.id === id)?.context || 200000;
@@ -45,14 +47,70 @@ export const EFFORTS = [
     { id: "xhigh", label: "Extra" },
 ];
 
+// A model's reasoning goes back with its tool calls, so it carries on from where it
+// was instead of working things out again. It is mostly encrypted: only the model
+// and gateway that produced it can read it, and its parts must go back unchanged.
+// Gemini's cache depends on it too: without it, a user message anywhere after a tool
+// call made everything since the system prompt full price again (measured Dec 2026).
+const reasoningSource = (model) => model + " " + apiBase;
+
+function withReasoning(messages, model, include) {
+    return messages.map((m) => {
+        if (!m.thought) return m;
+        const { thought, ...rest } = m;
+        return include && thought.from === reasoningSource(model) ? { ...rest, reasoning_details: thought.details } : rest;
+    });
+}
+
+// The standard chat format allows only text in tool results. OpenRouter takes images
+// there too; other gateways get them in a user message after the results.
+function imagesAfterResults(messages) {
+    const out = [];
+    let images = [];
+    const flush = () => {
+        if (images.length) out.push({ role: "user", content: [{ type: "text", text: "Images from the tool results above:" }, ...images] });
+        images = [];
+    };
+    for (const m of messages) {
+        if (m.role !== "tool") flush();
+        if (m.role === "tool" && Array.isArray(m.content)) {
+            const [first, ...rest] = m.content;
+            out.push({ ...m, content: first.text });
+            images.push(...rest);
+        } else out.push(m);
+    }
+    flush();
+    return out;
+}
+
+/** Add streamed reasoning parts to a list, joining the pieces of one text or summary. */
+export function addReasoning(details, parts) {
+    for (const part of parts) {
+        const last = details.at(-1);
+        const key = { "reasoning.text": "text", "reasoning.summary": "summary" }[part?.type];
+        if (key && last?.type === part.type && last.index === part.index && !last.signature) {
+            const joined = (last[key] || "") + (part[key] || "");
+            for (const [k, v] of Object.entries(part)) if (v != null) last[k] = v;
+            last[key] = joined;
+        } else if (part?.type) details.push({ ...part });
+    }
+    return details;
+}
+
 export async function chat({ apiKey, messages, tools, signal, onText, onReasoning, onRetry, onToolStart, reasoning = "medium", model = DEFAULT_MODEL }) {
     let lastError;
+    let sendReasoning = true;
     for (let attempt = 0; attempt < 3; attempt++) {
         try {
             if (attempt) onRetry?.();
             return await once();
         } catch (error) {
             lastError = error;
+            // A provider that cannot read earlier reasoning (another one answered that step) does without it.
+            if (error.status === 400 && sendReasoning && messages.some((m) => m.thought?.from === reasoningSource(model))) {
+                sendReasoning = false;
+                continue;
+            }
             if (signal?.aborted || !error.retryable) throw error;
             await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
         }
@@ -71,7 +129,7 @@ export async function chat({ apiKey, messages, tools, signal, onText, onReasonin
             },
             body: JSON.stringify({
                 model,
-                messages,
+                messages: withReasoning(usingOpenRouter() ? messages : imagesAfterResults(messages), model, sendReasoning),
                 ...(tools ? { tools, tool_choice: "auto" } : {}),
                 stream: true,
                 usage: { include: true },
@@ -97,6 +155,7 @@ export async function chat({ apiKey, messages, tools, signal, onText, onReasonin
                           : "The model gateway rejected your key or token. Check it in Settings."
                       : `Model request failed (${response.status}): ${message}`,
             );
+            error.status = response.status;
             error.retryable = response.status === 429 || response.status >= 500;
             throw error;
         }
@@ -106,6 +165,7 @@ export async function chat({ apiKey, messages, tools, signal, onText, onReasonin
             content = "",
             usage = null;
         const calls = [];
+        const details = [];
         for (;;) {
             const { value, done } = await reader.read();
             if (done) break;
@@ -131,6 +191,7 @@ export async function chat({ apiKey, messages, tools, signal, onText, onReasonin
                 if (chunk.usage) usage = chunk.usage;
                 const delta = chunk.choices?.[0]?.delta;
                 if (!delta) continue;
+                if (Array.isArray(delta.reasoning_details)) addReasoning(details, delta.reasoning_details);
                 // Reasoning arrives as `reasoning` (OpenRouter), `reasoning_content`
                 // (some OpenAI-compatible gateways) or only as `reasoning_details`.
                 // Encrypted reasoning has no readable text and is skipped.
@@ -161,8 +222,10 @@ export async function chat({ apiKey, messages, tools, signal, onText, onReasonin
         const tool_calls = calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${Date.now()}_${i}` }));
         const message = { role: "assistant", content };
         if (tool_calls.length) message.tool_calls = tool_calls;
+        if (details.length) message.thought = { from: reasoningSource(model), tokens: usage?.completion_tokens_details?.reasoning_tokens || 0, details };
         return {
             message,
+            reasoningRefused: !sendReasoning,
             usage: {
                 cost: usage?.cost || 0,
                 prompt: usage?.prompt_tokens || 0,

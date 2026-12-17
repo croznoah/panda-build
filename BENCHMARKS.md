@@ -209,3 +209,26 @@ Before is commit 867f983. All 20 saved designs, run through the app's sandbox, a
 - Simulations gain nothing: they load in 0.15 s without build123d. They now keep OpenBLAS to one thread even when numpy was loaded first; before that fix a warm study was no slower but differed in the last digit.
 
 **Open files.** Commands in the sandbox inherited about 90 files the app had open, among them the browser profile's databases and sockets. They are now closed before the sandbox starts (`scripts/sandbox.test.mjs`).
+
+### Round 6: model time and cost · December 17, 2026
+
+Commands are now a small part of a turn, so this round is about what goes to and from the model. Before is commit 518831b (Sol's before figures are the runs of December 16, averaged where there were two). Medium effort, one run each, so expect noise of tens of percent. Every run passed its geometry check.
+
+| Edit | Model | Before | After |
+|---|---|---|---|
+| Lid lip 1 mm deeper | Sol | $0.112, 50 s | $0.036, 15 s |
+| Bolt in the middle of each short flange side | Sol | $0.240, 128 s | $0.047, 35 s |
+| Drain plug to the back wall | Sol | $0.104, 42 s | $0.028, 18 s |
+| Tiny lid top fillet to 1 mm | Sol | $0.272, 105 s | $0.090, 61 s |
+| Bolt in the middle of each short flange side | Neon | $0.300, 136 s | $0.209, 96 s |
+
+The bolt and drain runs on Sol came before the last two changes below (the cache fix and the narrower split rule), and the Neon run before the last one. New designs were not measured.
+
+- **Reasoning goes back to the model** with its tool calls (`reasoning_details`). Without it, any user message after a tool call made Gemini charge full price for everything since the system prompt.
+- **Images are part of the tool result.** They used to follow in a user message, so on Neon every render reset the cache: in a scripted conversation 55% of input was cached, and steps with an image fell back to the system prompt. Now each step reuses the whole previous request, apart from an occasional miss on Google's side (one of nine requests). A `session_id` made no difference and is not sent.
+- **One edit call carries the whole change**: several files, then `run`, then `render`. Sol batches reads but sends each edit, build and render as its own request whatever the prompt says.
+- **New chats on an existing design start with** notes.md, design_map.md and params.py.
+- **Follow-ups shorten the old history** when resending it would cost more (`src/main/history.js`). Replayed over the 21 saved chats, the next message would send 633k tokens instead of 1,273k. The latest text of every file and the user's images are kept.
+- **Known errors print their fix** (`runtime/lib/error_hints.py`): a function's arguments, the right module, what to use instead of a fillet that does not fit.
+- **A size change no longer splits a part into features first** when a parameter alone does it. That rule had made the lid lip edit take 14 to 18 steps.
+- **Stale parts, fixed.** Editing a helper imported as `from parts._common import …`, or a parameter only that helper reads, did not rebuild the parts using it. The benchmark showed Neon clearing the cache by hand to get around it.

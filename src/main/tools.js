@@ -4,6 +4,7 @@ import path from "node:path";
 import sharp from "sharp";
 import { fileURLToPath } from "node:url";
 import { resolveIn } from "./store.js";
+import { OMITTED } from "./history.js";
 
 // Skills: focused how-to guides in runtime/skills/<name>.md, loaded on demand so
 // the system prompt stays short. Front matter gives name and description.
@@ -29,6 +30,37 @@ const fn = (name, description, properties = {}, required = []) => ({
     type: "function",
     function: { name, description, parameters: { type: "object", properties, required } },
 });
+
+// An edit, the build and a look at the result belong together, but some models send
+// every change as its own request. One call can carry the whole chain (see chain()).
+const EDITS = {
+    type: "array",
+    items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } }, required: ["find", "replace"] },
+};
+const point = { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 };
+const THEN_RENDER = {
+    type: "object",
+    description: "Render when everything before it succeeded, with the render tool's arguments ({} for its default views).",
+    properties: {
+        views: { type: "array", items: { type: "string" }, maxItems: 4 },
+        layout: { type: "string" },
+        parts: { type: "array", items: { type: "string" } },
+        section: { type: "object", properties: { axis: { type: "string" }, at: { type: "number" } }, required: ["axis", "at"] },
+        focus: { type: "object", properties: { at: point, size: { type: "number" } }, required: ["at"] },
+        reference: { type: "string" },
+    },
+};
+const THEN_RUN = { type: "string", description: "Command to run next if every edit in this response applied, normally: python model.py" };
+
+/** The single actions one tool call stands for, in order. */
+export function chain(name, args) {
+    const { also, run, render, ...own } = args;
+    const steps = [{ name, args: own }];
+    if (name === "edit_file") for (const e of Array.isArray(also) ? also : []) steps.push({ name, args: { path: e?.path, edits: e?.edits } });
+    if (["edit_file", "write_file"].includes(name) && run) steps.push({ name: "bash", args: { command: String(run) } });
+    if (["edit_file", "write_file", "bash"].includes(name) && render && typeof render === "object") steps.push({ name: "render", args: render });
+    return steps;
+}
 
 export const TOOLS = [
     fn("web_search", "Search the web in your browser. Returns titles, URLs and snippets.", { query: { type: "string" } }, ["query"]),
@@ -70,19 +102,19 @@ export const TOOLS = [
     fn(
         "bash",
         "Run a bash command in the sandboxed project folder. No internet. Python 3.13 with build123d, numpy, scipy, cv2, pillow, trimesh, fitz, ezdxf and the panda, standards, calcs and drawing modules. Returns combined output.",
-        { command: { type: "string" }, timeout: { type: "integer", description: "Seconds, default 120, max 600." } },
+        { command: { type: "string" }, timeout: { type: "integer", description: "Seconds, default 120, max 600." }, render: THEN_RENDER },
         ["command"],
     ),
-    fn("write_file", "Create or overwrite a text file in the project.", { path: { type: "string" }, content: { type: "string" } }, ["path", "content"]),
+    fn("write_file", "Create a text file in the project, or replace one whose lines mostly change. For anything less use edit_file.", { path: { type: "string" }, content: { type: "string" }, run: THEN_RUN, render: THEN_RENDER }, ["path", "content"]),
     fn(
         "edit_file",
-        "Apply exact find/replace edits to a text file. Each find must match exactly once.",
+        "Apply exact find/replace edits to a text file, in order. Each find must match exactly once: include enough surrounding text. If one does not match, none are applied to that file. Do a whole change in one call: the other files it touches in also, then run and render.",
         {
             path: { type: "string" },
-            edits: {
-                type: "array",
-                items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } }, required: ["find", "replace"] },
-            },
+            edits: EDITS,
+            also: { type: "array", description: "Other files to edit in the same step.", items: { type: "object", properties: { path: { type: "string" }, edits: EDITS }, required: ["path", "edits"] } },
+            run: THEN_RUN,
+            render: THEN_RENDER,
         },
         ["path", "edits"],
     ),
@@ -309,9 +341,57 @@ export function describe(name, args) {
     }
 }
 
+// ---- File edits
+
+/** Where an edit's text nearly is, so it can be corrected without reading the file again. */
+function nearest(text, find) {
+    const lines = text.split("\n");
+    const wanted = find.split("\n").map((l) => l.trim());
+    const words = (l) => new Set(l.match(/\w+/g) || []);
+    const wantedWords = wanted.map(words);
+    const likeness = (i, j) => {
+        if (lines[i].trim() === wanted[j]) return 1;
+        const a = words(lines[i]), b = wantedWords[j];
+        const both = [...a].filter((w) => b.has(w)).length;
+        return both / Math.max(1, a.size + b.size - both);
+    };
+    let best = { score: 0, at: 0 };
+    for (let at = 0; at < lines.length; at++) {
+        let score = 0;
+        for (let j = 0; j < wanted.length && at + j < lines.length; j++) if (wanted[j]) score += likeness(at + j, j);
+        if (score > best.score) best = { score, at };
+    }
+    const size = wanted.filter(Boolean).length || 1;
+    if (best.score / size < 0.5) return "";
+    const shown = lines.slice(best.at, best.at + Math.min(wanted.length, 40));
+    return ` The closest text, from line ${best.at + 1}, is:\n${shown.join("\n")}`;
+}
+
+const linesOf = (text, find) => {
+    const out = [];
+    for (let i = text.indexOf(find); i >= 0 && out.length < 8; i = text.indexOf(find, i + 1)) out.push(text.slice(0, i).split("\n").length);
+    return out;
+};
+
+/** The share of a file's new lines it already had. */
+function keptLines(before, after) {
+    const had = new Map();
+    for (const l of before.split("\n")) had.set(l, (had.get(l) || 0) + 1);
+    const lines = after.split("\n").filter((l) => l.trim());
+    let kept = 0;
+    for (const l of lines)
+        if (had.get(l) > 0) {
+            had.set(l, had.get(l) - 1);
+            kept++;
+        }
+    return lines.length ? kept / lines.length : 0;
+}
+
 /** Execute one tool. Returns { text, images: [{buffer, caption}], ok }. */
 export async function runTool(name, args, ctx) {
     const { dir, browser, sandbox, signal } = ctx;
+    if (["write_file", "edit_file", "bash"].includes(name) && JSON.stringify(args).includes(OMITTED))
+        return { text: `"${OMITTED}..." stands for text left out of this chat's history; it is not file content. Read the file, then send the real text.`, ok: false };
     switch (name) {
         case "web_search": {
             const r = await browser.search(String(args.query || ""));
@@ -387,22 +467,29 @@ export async function runTool(name, args, ctx) {
         case "write_file": {
             const file = resolveIn(dir, args.path);
             if (/(^|\/)\.panda(\/|$)/.test(path.relative(dir, file))) return { text: "That folder is reserved.", ok: false };
+            const content = String(args.content ?? "");
+            const size = content.split("\n").length;
+            const kept = size > 40 && fs.existsSync(file) ? keptLines(fs.readFileSync(file, "utf8"), content) : 0;
             fs.mkdirSync(path.dirname(file), { recursive: true });
-            fs.writeFileSync(file, String(args.content ?? ""));
-            return { text: `Wrote ${args.path} (${String(args.content ?? "").split("\n").length} lines).`, ok: true };
+            fs.writeFileSync(file, content);
+            return { text: `Wrote ${args.path} (${size} lines).` + (kept > 0.6 ? ` ${Math.round(kept * 100)}% of the lines were already there: change this file with edit_file from now on.` : ""), ok: true };
         }
         case "edit_file": {
             const file = resolveIn(dir, args.path);
             if (!fs.existsSync(file)) return { text: `No such file: ${args.path}`, ok: false };
             let text = fs.readFileSync(file, "utf8");
             for (const [i, e] of (args.edits || []).entries()) {
-                const count = text.split(e.find).length - 1;
+                const find = String(e.find ?? "");
+                const count = find ? text.split(find).length - 1 : 0;
                 if (count !== 1)
-                    return { text: `Edit ${i + 1}: find text matched ${count} times (must be exactly 1). No edits applied.`, ok: false };
+                    return {
+                        text: `Edit ${i + 1}: find text matched ${count} times (must be exactly 1). No edits applied.` + (count ? ` It is at lines ${linesOf(text, find).join(", ")}: include more of the text around the one you mean.` : find ? nearest(text, find) : ""),
+                        ok: false,
+                    };
                 text = text.replace(e.find, () => e.replace);
             }
             fs.writeFileSync(file, text);
-            return { text: `Applied ${args.edits.length} edit(s) to ${args.path}.`, ok: true };
+            return { text: `Applied ${(args.edits || []).length} edit(s) to ${args.path}.`, ok: true };
         }
         case "read_file": {
             const file = resolveIn(dir, args.path);

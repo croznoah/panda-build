@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { materialize, runTurn } from "../src/main/agent.js";
+import { runTurn } from "../src/main/agent.js";
+import { materialize, trimPoint, OMITTED } from "../src/main/history.js";
 import { chatBlocks } from "../src/renderer/lib/chat-blocks.js";
 import { DEFAULT_MODEL, validModel } from "../src/main/llm.js";
 import fs from "node:fs";
@@ -213,4 +214,159 @@ test("context parts are calibrated to the provider's prompt count", async () => 
     assert.equal(ratio, 2);
     assert.equal(totalOf(scaleParts(parts, ratio)), totalOf(parts) * 2);
     assert.equal(calibrate(0, 100, 1.3), 1.3);
+});
+
+const calls = (id, name, args) => ({ role: "assistant", content: "", tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }], thought: { from: "m", tokens: 50, details: [{ type: "reasoning.encrypted", data: "abc" }] } });
+const result = (id, content) => ({ role: "tool", tool_call_id: id, content });
+
+test("older messages are shortened without losing what still holds", () => {
+    const long = (word) => Array.from({ length: 300 }, (_, i) => `${word} = ${i}`).join("\n");
+    const picture = (text, n) => ({ role: "user", content: [{ type: "text", text }, ...Array.from({ length: n }, (_, i) => ({ type: "image_url", image_url: { url: `panda:${text.slice(0, 3)}${i}.jpg` } }))] });
+    const history = [
+        picture("Copy this hook", 2),
+        calls("a", "skill", { name: "structure" }), result("a", long("guide")),
+        calls("b", "write_file", { path: "model.py", content: long("old") }), result("b", "Wrote model.py"),
+        calls("c", "edit_file", { path: "./model.py", edits: [{ find: long("old"), replace: "x" }] }), result("c", "Applied"),
+        calls("d", "write_file", { path: "model.py", content: long("new") }), result("d", "Wrote model.py"),
+        calls("e", "edit_file", { path: "model.py", edits: [{ find: long("new"), replace: "y" }] }), result("e", "Applied"),
+        calls("f", "bash", { command: "python model.py" }), result("f", long("log") + "\nvolume 42 cm3\n[exit 0]"),
+        calls("r", "render", {}), { ...result("r"), content: picture("Render: iso", 9).content },
+        calls("g", "bash", { command: "ls" }), result("g", long("recent")),
+    ];
+    const whole = JSON.stringify(history);
+    const sent = materialize(".", history, 15, false);
+    assert.equal(JSON.stringify(history), whole, "the saved history is untouched");
+    const args = (i) => JSON.parse(sent[i].tool_calls[0].function.arguments);
+    assert.match(sent[2].content, /structure skill .* Load it again/);
+    assert.ok(args(3).content.startsWith(OMITTED) && args(5).edits[0].find.startsWith(OMITTED), "a file's replaced text goes");
+    assert.equal(args(7).content, long("new"), "its latest text stays");
+    assert.equal(args(9).edits[0].find, long("new"));
+    assert.ok(sent[12].content.length < 1600 && sent[12].content.endsWith("volume 42 cm3\n[exit 0]"));
+    assert.equal(sent[0].content.filter((p) => p.type === "image_url").length, 2, "the user's own images stay");
+    assert.equal(sent[14].content.filter((p) => p.type === "image_url").length, 6);
+    assert.ok(sent.slice(0, 15).every((m) => !m.thought));
+    assert.deepEqual(sent.slice(15), history.slice(15));
+    // Later messages never change how the older ones are sent.
+    const more = [...history, calls("h", "write_file", { path: "model.py", content: long("third") }), result("h", "Wrote")];
+    assert.deepEqual(materialize(".", more, 15, false).slice(0, 17), sent);
+});
+
+test("a follow-up shortens the history when resending it whole would cost more", () => {
+    const turn = (n, size) => Array.from({ length: n }, (_, i) => [calls("c" + i, "bash", { command: "ls" }), result("c" + i, "y".repeat(size))]).flat();
+    const big = turn(40, 8000);
+    assert.equal(trimPoint(big), 70, "nothing is cached any more: shorten all but the latest");
+    assert.equal(trimPoint(big, { warm: true }), 70, "cached, but the saving is larger than the cost");
+    const medium = [...turn(20, 1700), ...turn(20, 3500)];
+    assert.equal(trimPoint(medium), 70);
+    assert.equal(trimPoint(medium, { warm: true }), 0, "cached: repeating it is cheaper");
+    assert.equal(trimPoint(medium, { warm: true, boundary: 12 }), 12, "the earlier point stays in use");
+    assert.equal(trimPoint(turn(6, 3000)), 0, "a short chat is left alone");
+    assert.equal(trimPoint([], { boundary: 30 }), 0);
+});
+
+test("the model gets its own reasoning back, and only its own", async t => {
+    const { addReasoning, chat } = await import("../src/main/llm.js");
+    assert.deepEqual(
+        addReasoning([], [
+            { type: "reasoning.text", text: "Work ", index: 0, format: "f" }, { type: "reasoning.text", text: "it out", index: 0, signature: "s" },
+            { type: "reasoning.encrypted", data: "one", index: 0, id: "c1" }, { type: "reasoning.encrypted", data: "two", index: 0, id: "c2" },
+            { type: "reasoning.summary", summary: "A", index: 1 }, { type: "reasoning.summary", summary: "B", index: 2 },
+        ]),
+        [
+            { type: "reasoning.text", text: "Work it out", index: 0, format: "f", signature: "s" },
+            { type: "reasoning.encrypted", data: "one", index: 0, id: "c1" }, { type: "reasoning.encrypted", data: "two", index: 0, id: "c2" },
+            { type: "reasoning.summary", summary: "A", index: 1 }, { type: "reasoning.summary", summary: "B", index: 2 },
+        ],
+    );
+    const bodies = [];
+    const reply = (delta) => new Response("data: " + JSON.stringify({ choices: [{ delta }], usage: { completion_tokens_details: { reasoning_tokens: 7 } } }) + "\n");
+    let refuse = false;
+    t.mock.method(globalThis, "fetch", async (_, options) => {
+        bodies.push(JSON.parse(options.body));
+        if (refuse && JSON.stringify(bodies.at(-1)).includes("reasoning_details")) return new Response('{"error":{"message":"invalid_encrypted_content"}}', { status: 400 });
+        return reply({ content: "ok", reasoning_details: [{ type: "reasoning.encrypted", data: "xyz", id: "r1", index: 0 }] });
+    });
+    const ask = (model, messages) => chat({ apiKey: "k", model, messages });
+    const { message } = await ask("one", [{ role: "user", content: "hi" }]);
+    assert.equal(message.thought.tokens, 7);
+    await ask("one", [message]);
+    assert.deepEqual(bodies.at(-1).messages, [{ role: "assistant", content: "ok", reasoning_details: [{ type: "reasoning.encrypted", data: "xyz", id: "r1", index: 0 }] }]);
+    await ask("two", [message]);
+    assert.deepEqual(bodies.at(-1).messages, [{ role: "assistant", content: "ok" }]);
+    refuse = true;
+    const retried = await ask("one", [message]);
+    assert.equal(retried.reasoningRefused, true);
+    assert.deepEqual(bodies.at(-1).messages, [{ role: "assistant", content: "ok" }]);
+    assert.equal((await ask("two", [message])).reasoningRefused, false);
+});
+
+test("images travel inside tool results, or after them through a plain gateway", async t => {
+    const { chat, setApiBase } = await import("../src/main/llm.js");
+    t.after(() => setApiBase(""));
+    const image = (n) => [{ type: "text", text: "view " + n }, { type: "image_url", image_url: { url: "data:" + n } }];
+    const messages = [
+        { role: "user", content: "go" }, { role: "assistant", content: "", tool_calls: [] },
+        { role: "tool", tool_call_id: "1", content: [{ type: "text", text: "one" }, ...image(1)] }, { role: "tool", tool_call_id: "2", content: "two" },
+        { role: "tool", tool_call_id: "3", content: [{ type: "text", text: "three" }, ...image(3)] }, { role: "assistant", content: "done" },
+    ];
+    let body;
+    t.mock.method(globalThis, "fetch", async (_, options) => ((body = JSON.parse(options.body)), new Response("")));
+    await chat({ apiKey: "k", messages });
+    assert.deepEqual(body.messages, messages);
+    setApiBase("https://gateway.example/v1");
+    await chat({ apiKey: "k", messages });
+    assert.deepEqual(body.messages.map((m) => m.role), ["user", "assistant", "tool", "tool", "tool", "user", "assistant"]);
+    assert.deepEqual(body.messages.filter((m) => m.role === "tool").map((m) => m.content), ["one", "two", "three"]);
+    assert.deepEqual(body.messages[5].content, [{ type: "text", text: "Images from the tool results above:" }, ...image(1), ...image(3)]);
+});
+
+test("file tools help the next edit along and refuse placeholder text", async t => {
+    const { runTool } = await import("../src/main/tools.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "panda-edit-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const run = (name, args) => runTool(name, { path: "model.py", ...args }, { dir });
+    const lines = Array.from({ length: 80 }, (_, i) => `hole_${i} = Pos(${i}, 0) * Cylinder(2, 10)`);
+    assert.equal((await run("write_file", { content: lines.join("\n") })).text, "Wrote model.py (80 lines).");
+    lines[5] = "hole_5 = None";
+    assert.match((await run("write_file", { content: lines.join("\n") })).text, /99% of the lines were already there/);
+    const missed = await run("edit_file", { edits: [{ find: "hole_7 = Pos(7, 0)*Cylinder(2.5, 10)\nhole_8 = Pos(8, 0) * Cylinder(2, 10)", replace: "" }] });
+    assert.equal(missed.ok, false);
+    assert.match(missed.text, /from line 8, is:\nhole_7 = Pos\(7, 0\) \* Cylinder\(2, 10\)\nhole_8/);
+    assert.doesNotMatch((await run("edit_file", { edits: [{ find: "def bracket(width):", replace: "" }] })).text, /closest/);
+    assert.match((await run("edit_file", { edits: [{ find: "hole_1", replace: "" }] })).text, /matched 11 times.* at lines 2, 11, 12/);
+    const copied = await run("write_file", { content: `${OMITTED}: 300 lines. The file was rewritten later.]` });
+    assert.equal(copied.ok, false);
+    assert.equal(fs.readFileSync(path.join(dir, "model.py"), "utf8"), lines.join("\n"));
+});
+
+test("one call edits several files, builds and renders, and stops at the first failure", async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "panda-chain-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dir, "out"));
+    fs.writeFileSync(path.join(dir, "out/manifest.json"), "[]");
+    const files = { "params.py": "W = 3\n", "model.py": "import params\n", "notes.md": "# Plan\nA plate.", "out/design_map.md": "plate: 1-9" };
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+    const state = { meta: { dir, title: "Plate" }, timeline: [], history: [] };
+    let saved = 0;
+    const store = { load: () => state, meta: () => state.meta, save() {}, update() {}, saveImage: () => `${++saved}.jpg` };
+    const edit = (id, find, extra) => ({ tool_calls: [{ index: 0, id, function: { name: "edit_file", arguments: JSON.stringify({ path: "params.py", edits: [{ find, replace: "W = 4" }], also: [{ path: "model.py", edits: [{ find: "import params", replace: "import params as p" }] }], run: "python model.py", render: { views: ["top"] }, ...extra }) } }] });
+    const replies = [edit("1", "W = 3"), edit("2", "W = 9", { also: undefined }), { content: "Done" }];
+    const bodies = [];
+    t.mock.method(globalThis, "fetch", async (_, options) => (bodies.push(JSON.parse(options.body)), new Response("data: " + JSON.stringify({ choices: [{ delta: replies.shift() }] }) + "\n")));
+    const ran = [], renders = [];
+    const ctx = {
+        dir, sandbox: { run: async (_, command) => (ran.push(command), { code: 0, output: "[features] plate" }) },
+        render: async (o) => (renders.push(o.views), { text: "views", caption: "top", buffer: Buffer.from("jpg") }),
+    };
+    await runTurn({ store, ctx, text: "Wider", emit() {}, signal: new AbortController().signal });
+    const first = bodies[0].messages[1].content;
+    assert.ok(first.includes("--- notes.md ---\n# Plan\nA plate.") && first.includes("plate: 1-9") && first.includes("W = 3") && first.endsWith("The user's message ---\n\nWider"));
+    assert.equal(fs.readFileSync(path.join(dir, "params.py"), "utf8"), "W = 4\n");
+    assert.equal(fs.readFileSync(path.join(dir, "model.py"), "utf8"), "import params as p\n");
+    assert.deepEqual([ran, renders], [["python model.py"], [["top"]]], "the failed edit neither built nor rendered");
+    const [one, two] = state.history.filter((m) => m.role === "tool");
+    assert.equal(one.content[0].text, "[Editing params.py]\nApplied 1 edit(s) to params.py.\n\n[Editing model.py]\nApplied 1 edit(s) to model.py.\n\n[Running python model.py]\n[features] plate\n[exit 0]\n\n[Rendering]\nviews");
+    assert.deepEqual(one.content.slice(1).map((p) => p.type), ["text", "image_url"]);
+    assert.equal(two.content.match(/Skipped because/g).length, 2);
+    assert.deepEqual(state.timeline.filter((i) => i.kind === "tool").map((i) => i.name + " " + i.status), ["edit_file done", "edit_file done", "bash done", "render done", "edit_file failed"]);
 });

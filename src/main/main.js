@@ -854,7 +854,7 @@ function registerIpc() {
             threads: store.threads(id),
             threadId: thread.id,
             timeline,
-            context: estimateContext(store, id, thread.id),
+            context: estimateContext(store, id, thread.id, loadSettings().model),
             running: runs.get(id)?.threadId || false,
             runStarted: runs.get(id)?.started || null,
             model: modelInfo(meta.dir),
@@ -867,12 +867,12 @@ function registerIpc() {
     ipcMain.handle("threads:open", (_e, id, tid) => {
         store.setActiveThread(id, tid);
         const { thread, timeline } = store.load(id, tid);
-        return { thread, timeline, context: estimateContext(store, id, thread.id), threads: store.threads(id) };
+        return { thread, timeline, context: estimateContext(store, id, thread.id, loadSettings().model), threads: store.threads(id) };
     });
     ipcMain.handle("threads:create", (_e, id) => {
         const thread = store.createThread(id);
         store.setActiveThread(id, thread.id);
-        return { thread, threads: store.threads(id), context: estimateContext(store, id, thread.id) };
+        return { thread, threads: store.threads(id), context: estimateContext(store, id, thread.id, loadSettings().model) };
     });
     ipcMain.handle("threads:delete", async (_e, id, tid) => {
         if (runs.get(id)?.threadId === tid) return { error: "Stop the agent before deleting this chat." };

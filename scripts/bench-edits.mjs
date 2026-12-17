@@ -187,6 +187,7 @@ for (const c of cases) {
     const result = {
         model: model || "default", case: c.name, ok: check === true, check: check === true ? "pass" : check, error,
         cost: totals?.cost ?? null, seconds: Math.round((Date.now() - started) / 1000), steps: totals?.steps ?? null,
+        prompt: totals?.prompt ?? null, cached: totals?.prompt ? +(totals.cached / totals.prompt).toFixed(2) : null, completion: totals?.completion ?? null,
         changedFiles, changedParts, tools,
     };
     results.push(result);

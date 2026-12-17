@@ -4,13 +4,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
-import { chat, DEFAULT_MODEL, designName } from "./llm.js";
+import { chat, DEFAULT_MODEL, designName, cacheMinutes } from "./llm.js";
 import { SYSTEM_PROMPT } from "./prompt.js";
-import { TOOLS, runTool, describe } from "./tools.js";
+import { TOOLS, chain, runTool, describe } from "./tools.js";
+import { materialize, trimPoint } from "./history.js";
 import { contextParts, addParts, scaleParts, totalOf, calibrate } from "./context.js";
 import { readRequirements, readWarnings, readManifest, replyMismatches, correction, planDeviation } from "./checks.js";
 
 const MAX_STEPS = 150;
+// A turn past this many tokens has its older messages shortened, all but the latest ones.
+// Cached tokens are so cheap that this takes some twenty requests to pay for itself.
+const LONG_TURN = 160000;
+const KEEP_IN_TURN = 24;
 
 // The design's canvas is the user's build volume.
 function canvasNote(meta) {
@@ -20,47 +25,45 @@ function canvasNote(meta) {
 
 const uid = () => randomUUID().slice(0, 8);
 
-// Anchor trimming to a snapshot. Rewriting early browser results during a
-// build invalidates the provider's cache for every message that follows.
-// inline: false keeps stored images as references (for estimating size).
-export function materialize(dir, history, boundary = 0, inline = true) {
-    const imageSlots = [];
-    history.slice(0, boundary).forEach((m, i) => {
-        if (Array.isArray(m.content)) m.content.forEach((p, j) => p.type === "image_url" && imageSlots.push([i, j]));
-    });
-    const total = imageSlots.length;
-    const drop = total > 18 ? Math.floor((total - 10) / 8) * 8 : 0;
-    const dropped = new Set(imageSlots.slice(0, drop).map(([i, j]) => i + ":" + j));
-    const toolBoundary = Math.max(0, Math.floor(boundary / 24) * 24 - 24);
-    return history.map((m, i) => {
-        if (m.role === "tool" && i < toolBoundary && m.content.length > 1800)
-            return { ...m, content: m.content.slice(0, 1200) + "\n... [older output trimmed]" };
-        if (!Array.isArray(m.content)) return m;
-        return {
-            ...m,
-            content: m.content.map((p, j) => {
-                if (p.type !== "image_url") return p;
-                if (dropped.has(i + ":" + j)) return { type: "text", text: "[older image omitted]" };
-                const url = p.image_url.url;
-                if (!url.startsWith("panda:") || !inline) return p;
-                try {
-                    const data = fs.readFileSync(path.join(dir, url.slice(6)));
-                    return { type: "image_url", image_url: { url: "data:image/jpeg;base64," + data.toString("base64") } };
-                } catch {
-                    return { type: "text", text: "[image missing]" };
-                }
-            }),
-        };
-    });
-}
-
 const systemPrompt = (meta) => SYSTEM_PROMPT + canvasNote(meta);
 
+// Each turn's closing entry records how far the history was shortened and when the
+// model was last asked, so the next message can repeat that request exactly.
+function trimFor(history, timeline, { model, ratio }) {
+    const last = timeline.findLast((i) => i.kind === "turn");
+    const warm = !!last && last.model === model && Date.now() - last.time < cacheMinutes(model) * 60000;
+    return trimPoint(history, { boundary: last?.trimmed || 0, warm, ratio });
+}
+
 /** Estimated context use of a thread's next request, by part. */
-export function estimateContext(store, projectId, threadId) {
-    const { meta, thread, history } = store.load(projectId, threadId);
-    const sent = [{ role: "system", content: systemPrompt(meta) }, ...materialize(meta.dir, history, history.length, false)];
+export function estimateContext(store, projectId, threadId, model = DEFAULT_MODEL) {
+    const { meta, thread, history, timeline } = store.load(projectId, threadId);
+    const boundary = trimFor(history, timeline, { model, ratio: thread?.ratio || 1 });
+    const sent = [{ role: "system", content: systemPrompt(meta) }, ...materialize(meta.dir, history, boundary, false)];
     return { parts: scaleParts(contextParts(sent, TOOLS), thread?.ratio || 1), exact: !!thread?.ratio };
+}
+
+// What a new chat on an existing design is told. The files it needs first come along, unless they are long.
+function newChatPreface(dir) {
+    const read = (name) => {
+        try {
+            return fs.readFileSync(path.join(dir, name), "utf8").trim();
+        } catch {
+            return "";
+        }
+    };
+    const files = ["notes.md", "out/design_map.md", "params.py"].map((name) => ({ name, text: read(name) })).filter((f) => f.text);
+    const shown = files.filter((f) => f.text.length <= 9000);
+    const rest = files.filter((f) => f.text.length > 9000).map((f) => f.name);
+    if (!files.some((f) => f.name === "out/design_map.md")) rest.push("model.py");
+    return (
+        `[This is a new chat on an existing design. Earlier chats are not visible to you. ` +
+        (shown.length ? `The design's ${shown.map((f) => f.name).join(", ")} ${shown.length > 1 ? "are" : "is"} below as of now. ` : "") +
+        (rest.length ? `Read ${rest.join(" and ")} before changing anything. ` : "") +
+        `Then open only the parts you need.]` +
+        shown.map((f) => `\n\n--- ${f.name} ---\n${f.text}`).join("") +
+        (shown.length ? "\n\n--- The user's message ---" : "")
+    );
 }
 
 /** Text the agent reads with a steering message (sent while it was working). */
@@ -120,6 +123,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
     };
     const save = () => store.save(projectId, { history, timeline }, tid);
     let ratio = thread?.ratio || 1;
+    let boundary = trimFor(history, timeline, { model, ratio });
 
     // User message: text plus any attached images (stored in the project).
     const stored = [];
@@ -147,7 +151,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
         filesHash = store.hashFiles?.(dir) ?? null;
     } catch {}
     if (!history.length && fs.existsSync(path.join(dir, "model.py")))
-        preface = `[This is a new chat on an existing design. Earlier chats are not visible to you: read notes.md${fs.existsSync(path.join(dir, "out", "design_map.md")) ? " and out/design_map.md (each part's features with their lines)" : " and model.py"} before changing anything, then open only the parts you need.]`;
+        preface = newChatPreface(dir);
     else if (history.length && thread?.files && filesHash && thread.files !== filesHash)
         preface = "[The design files changed since your last turn in this chat (in another chat, by restoring a version, or by hand). Run model.py and read out/design_map.md and notes.md again, then reread the parts you will edit before editing them.]";
     // What the user selected on the model, shown on their message as tiles.
@@ -215,7 +219,6 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
         for (const msg of inbox.queue.splice(0)) deliver(msg);
     }
 
-    let boundary = history.length - 1;
     const announced = new Set();
     // What Panda last said it was about to do: the caption of the next model it builds.
     let intent = "";
@@ -263,7 +266,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                 emit({ kind: "remove", id: item.id });
             };
             const sent = [{ role: "system", content: systemPrompt(store.meta(projectId)) }, ...materialize(dir, history, boundary)];
-            const { message, usage } = await chat({
+            const { message, usage, reasoningRefused } = await chat({
                 apiKey,
                 messages: sent,
                 tools: TOOLS,
@@ -281,12 +284,13 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                 },
             });
             endThinking();
+            if (reasoningRefused) for (const m of history) delete m.thought;
             // Context use: this request, calibrated to the provider's count, plus the reply.
             const parts = contextParts(sent, TOOLS);
             ratio = calibrate(usage.prompt, totalOf(parts), ratio);
             emit({ kind: "context", context: { parts: scaleParts(addParts(parts, contextParts([message])), ratio), exact: usage.prompt > 0 } });
-            // Bound large sessions while keeping ordinary builds append-only.
-            if (usage.prompt > 96000 && history.length - boundary >= 24) boundary = history.length;
+            // Bound very long turns while keeping ordinary builds append-only.
+            if (usage.prompt > LONG_TURN && history.length - KEEP_IN_TURN - boundary >= KEEP_IN_TURN) boundary = history.length - KEEP_IN_TURN;
             totals.steps++;
             for (const k of ["cost", "prompt", "completion", "cached"]) totals[k] += usage[k];
             emit({ kind: "usage", totals: { ...totals }, seconds: (Date.now() - started) / 1000 });
@@ -316,7 +320,6 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
 
             pendingCalls = message.tool_calls.map((c) => c.id);
             if (message.content?.trim()) intent = message.content;
-            const images = [];
             let failedEdit = false;
             let failedBuild = false;
             for (const call of message.tool_calls) {
@@ -330,63 +333,67 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                     pendingCalls = pendingCalls.filter((id) => id !== call.id);
                     continue;
                 }
-                const name = call.function.name;
-                // A batched render must never present stale exports as the new build.
-                const building = name === "bash" && /\bmodel\.py\b/.test(args.command);
-                if ((failedEdit && building) || ((failedEdit || failedBuild) && name === "render")) {
-                    history.push({ role: "tool", tool_call_id: call.id, content: "Skipped because the preceding edit or build failed. Fix it and retry." });
-                    pendingCalls = pendingCalls.filter((id) => id !== call.id);
-                    continue;
+                // One call can carry several actions; each runs and shows as its own.
+                const steps = chain(call.function.name, args);
+                const texts = [];
+                const pictures = [];
+                for (const [n, { name, args }] of steps.entries()) {
+                    const say = (text) => texts.push(steps.length > 1 ? `[${describe(name, args).label} ${name === "render" ? "" : describe(name, args).detail}]\n`.replace(" ]", "]") + text : text);
+                    // A batched render must never present stale exports as the new build.
+                    const building = name === "bash" && /\bmodel\.py\b/.test(args.command);
+                    if ((failedEdit && (building || (n && name === "bash"))) || ((failedEdit || failedBuild) && name === "render")) {
+                        say("Skipped because the preceding edit or build failed. Fix it and retry.");
+                        continue;
+                    }
+                    const phase = phaseFor(name, args);
+                    if (message.content?.trim()) announced.add(phase);
+                    else announce(phase);
+                    const info = describe(name, args);
+                    const item = push({ id: uid(), kind: "tool", name, label: info.label, detail: info.detail, status: "running", args: summarizeArgs(name, args) });
+                    ctx.onTool?.(name, args);
+                    let result;
+                    try {
+                        // Live simulation progress (polled about twice a second by the bash tool).
+                        const onProgress = (progress) => patch(item, { progress });
+                        result = await runTool(name, args, name === "bash" ? { ...ctx, onProgress } : ctx);
+                    } catch (error) {
+                        if (signal.aborted) throw error;
+                        result = { text: `Tool error: ${error.message}`, ok: false };
+                    }
+                    if (["write_file", "edit_file"].includes(name) && !result.ok) failedEdit = true;
+                    if (building || (name === "bash" && steps.length > 1)) failedBuild = !result.ok;
+                    const shown = [];
+                    for (const im of result.images || []) {
+                        const rel = store.saveImage(projectId, im.buffer);
+                        shown.push(rel);
+                        pictures.push({ type: "text", text: im.caption }, { type: "image_url", image_url: { url: "panda:" + rel } });
+                    }
+                    // A build whose parts came out far from the plan says so, so the drift is a decision, not an accident.
+                    if (building && result.ok) {
+                        builtThisTurn = true;
+                        const drift = planDeviation(ctx.currentPlan?.(), readManifest(dir));
+                        if (drift.length) result = { ...result, text: result.text + `\n\nPlan check: ${drift.join("; ")}. If that is intended, call plan_parts again with the new sizes; otherwise fix the model.` };
+                    }
+                    patch(item, { status: result.ok ? "done" : "failed", output: result.text.slice(0, 6000), images: shown });
+                    if (shown.length) ctx.onImage?.(name, shown.at(-1), [info.label, info.detail].filter(Boolean).join(" "));
+                    if (building && result.ok) {
+                        ctx.onBuild?.(intent);
+                        // Each caption belongs to one build; a later rebuild without new words shows only what changed.
+                        intent = "";
+                    }
+                    say(result.text);
+                    if (name === "browser_open" && store.meta(projectId).title.match(/^[\w.-]+\.\w+$/) && ctx.browser.lastDigest?.title) {
+                        store.update(projectId, { title: ctx.browser.lastDigest.title.replace(/\s*[-|–].*$/, "").slice(0, 60) || ctx.browser.lastDigest.title.slice(0, 60) });
+                        emit({ kind: "meta", meta: store.meta(projectId) });
+                    }
                 }
-                const phase = phaseFor(name, args);
-                if (message.content?.trim()) announced.add(phase);
-                else announce(phase);
-                const info = describe(name, args);
-                const item = push({ id: uid(), kind: "tool", name, label: info.label, detail: info.detail, status: "running", args: summarizeArgs(name, args) });
-                ctx.onTool?.(name, args);
-                let result;
-                try {
-                    // Live simulation progress (polled about twice a second by the bash tool).
-                    const onProgress = (progress) => patch(item, { progress });
-                    result = await runTool(name, args, name === "bash" ? { ...ctx, onProgress } : ctx);
-                } catch (error) {
-                    if (signal.aborted) throw error;
-                    result = { text: `Tool error: ${error.message}`, ok: false };
-                }
-                if (["write_file", "edit_file"].includes(name) && !result.ok) failedEdit = true;
-                if (building) failedBuild = !result.ok;
-                const shown = [];
-                for (const im of result.images || []) {
-                    const rel = store.saveImage(projectId, im.buffer);
-                    shown.push(rel);
-                    images.push({ rel, caption: im.caption });
-                }
-                // A build whose parts came out far from the plan says so, so the drift is a decision, not an accident.
-                if (building && result.ok) {
-                    builtThisTurn = true;
-                    const drift = planDeviation(ctx.currentPlan?.(), readManifest(dir));
-                    if (drift.length) result = { ...result, text: result.text + `\n\nPlan check: ${drift.join("; ")}. If that is intended, call plan_parts again with the new sizes; otherwise fix the model.` };
-                }
-                patch(item, { status: result.ok ? "done" : "failed", output: result.text.slice(0, 6000), images: shown });
-                if (shown.length) ctx.onImage?.(name, shown.at(-1), [info.label, info.detail].filter(Boolean).join(" "));
-                if (building && result.ok) {
-                    ctx.onBuild?.(intent);
-                    // Each caption belongs to one build; a later rebuild without new words shows only what changed.
-                    intent = "";
-                }
-                history.push({ role: "tool", tool_call_id: call.id, content: result.text });
+                // Images stay inside the result: a user message in the middle of a turn can cost
+                // Gemini's cache (see withReasoning in llm.js).
+                const text = texts.join("\n\n");
+                history.push({ role: "tool", tool_call_id: call.id, content: pictures.length ? [{ type: "text", text }, ...pictures] : text });
                 pendingCalls = pendingCalls.filter((id) => id !== call.id);
-                if (name === "browser_open" && store.meta(projectId).title.match(/^[\w.-]+\.\w+$/) && ctx.browser.lastDigest?.title) {
-                    store.update(projectId, { title: ctx.browser.lastDigest.title.replace(/\s*[-|–].*$/, "").slice(0, 60) || ctx.browser.lastDigest.title.slice(0, 60) });
-                    emit({ kind: "meta", meta: store.meta(projectId) });
-                }
             }
             pendingCalls = null;
-            if (images.length) {
-                const content = [{ type: "text", text: "Images from the tool results above:" }];
-                for (const im of images) content.push({ type: "text", text: im.caption }, { type: "image_url", image_url: { url: "panda:" + im.rel } });
-                history.push({ role: "user", content });
-            }
             persistCost();
             save();
         }
@@ -425,6 +432,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
         id: uid(), kind: "turn", time: Date.now(), effort,
         model, builder: model,
         ...totals, seconds: Math.round((Date.now() - started) / 1000),
+        trimmed: boundary,
     });
     store.update(projectId, {});
     save();
