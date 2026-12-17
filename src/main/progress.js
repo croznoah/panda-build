@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { checkSummary } from "../check-summary.js";
+import { writeJson } from "./files.js";
 
 export const STAGES = ["research", "measure", "plan", "model", "verify"];
 const MAX_BUILDS = 40;
@@ -141,7 +142,7 @@ export class Progress {
 
     save(id, state) {
         fs.mkdirSync(path.dirname(this.file(id)), { recursive: true });
-        fs.writeFileSync(this.file(id), JSON.stringify(state, null, 1));
+        writeJson(this.file(id), state);
         this.send("progress:changed", { projectId: id, progress: state });
         return state;
     }

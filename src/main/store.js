@@ -6,6 +6,8 @@ import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { summarize, turnsOf, kindOf, simVerdict } from "./versions.js";
 import { updateRevisions } from "./revisions.js";
+import { readState, writeJson, isObject } from "./files.js";
+import { addThread, listThreads, newThreadId, patchThread, readChat, removeThread, saveChat, threadTitle } from "./chats.js";
 
 /** Default canvas: the build volume of a common 220 mm printer. */
 export const DEFAULT_CANVAS = { w: 220, d: 220, h: 250 };
@@ -31,29 +33,6 @@ function walkFiles(dir, rel = "", out = []) {
     return out;
 }
 
-const readJson = (file) => {
-    try {
-        return JSON.parse(fs.readFileSync(file, "utf8"));
-    } catch {
-        return [];
-    }
-};
-const newThreadId = () => "t" + Date.now().toString(36) + randomUUID().slice(0, 4);
-
-/** A chat's name from its first message: the first line, with links shortened. The UI handles clipping. */
-export function threadTitle(text) {
-    const line = String(text || "")
-        .split("\n")
-        .map((l) => l.trim())
-        .find(Boolean);
-    if (!line) return "";
-    const clean = line.replace(/https?:\/\/(?:www\.)?([^/\s]+)\S*/g, "$1").replace(/\s+/g, " ").trim();
-    return capitalize(clean);
-}
-
-/** Chat names start with a capital letter, also ones saved before this rule. */
-const capitalize = (text) => String(text || "").replace(/^\p{Ll}/u, (c) => c.toUpperCase());
-
 export class Store {
     constructor(root) {
         this.root = root;
@@ -69,13 +48,26 @@ export class Store {
     list() {
         const out = [];
         for (const name of fs.readdirSync(this.root)) {
-            const file = path.join(this.root, name, ".panda", "project.json");
+            const dir = path.join(this.root, name);
             try {
-                const meta = JSON.parse(fs.readFileSync(file, "utf8"));
-                out.push({ ...meta, dir: path.join(this.root, name) });
-            } catch {}
+                const meta = readState(path.join(dir, ".panda", "project.json"), (m) => isObject(m) && typeof m.id === "string", () => this.recoverMeta(dir));
+                if (meta) out.push({ ...meta, dir });
+            } catch (error) {
+                console.error(`Design ${name}:`, error.message);
+            }
         }
         return out.sort((a, b) => b.updated - a.updated);
+    }
+
+    /** Details for a design whose project.json was damaged, so it stays in Drive with its files, chats and versions. */
+    recoverMeta(dir) {
+        let title = "";
+        try {
+            title = listThreads(dir).find((t) => t.messages)?.title || "";
+        } catch {}
+        const st = fs.statSync(dir);
+        const created = Math.round(st.birthtimeMs || st.mtimeMs);
+        return { id: randomUUID(), title: designTitle(title.slice(0, 60)) || "Recovered design", created, updated: Math.max(created, Math.round(st.mtimeMs)), cost: 0, canvas: { ...DEFAULT_CANVAS } };
     }
 
     create(title = "New design") {
@@ -94,7 +86,7 @@ export class Store {
 
     writeMeta(dir, meta) {
         const { dir: _omit, ...data } = meta;
-        fs.writeFileSync(path.join(dir, ".panda", "project.json"), JSON.stringify(data, null, 1));
+        writeJson(path.join(dir, ".panda", "project.json"), data);
     }
 
     meta(id) {
@@ -111,48 +103,18 @@ export class Store {
         return next;
     }
 
-    // ---- Chat threads: each design holds any number of separate conversations
-    // in .panda/threads/<thread>/ (history.json for the model, timeline.json for
-    // the UI), listed in .panda/threads/index.json. They share the design's files.
+    // ---- Chat threads: each design holds any number of separate conversations, kept in
+    // its .panda/chats.db (see chats.js). They share the design's files.
 
-    threadsFile(dir) {
-        return path.join(dir, ".panda", "threads", "index.json");
-    }
-
-    /** The design's threads, oldest first. Designs from before threads get one, holding their chat. */
+    /** The design's threads, oldest first. There is always at least one. */
     threads(id) {
         const dir = this.dir(id);
-        try {
-            const list = JSON.parse(fs.readFileSync(this.threadsFile(dir), "utf8"));
-            if (Array.isArray(list) && list.length) {
-                for (const t of list) if (t.title) t.title = capitalize(t.title);
-                return list;
-            }
-        } catch {}
-        const tid = newThreadId();
-        const folder = path.join(dir, ".panda", "threads", tid);
-        fs.mkdirSync(folder, { recursive: true });
-        let count = 0;
-        for (const name of ["history.json", "timeline.json"]) {
-            const legacy = path.join(dir, ".panda", name);
-            if (fs.existsSync(legacy)) fs.renameSync(legacy, path.join(folder, name));
-            else fs.writeFileSync(path.join(folder, name), "[]");
-        }
-        try {
-            count = JSON.parse(fs.readFileSync(path.join(folder, "timeline.json"), "utf8")).filter((i) => i.kind === "user").length;
-        } catch {}
-        const first = readJson(path.join(folder, "timeline.json")).find((i) => i.kind === "user");
+        const list = listThreads(dir);
+        if (list.length) return list;
         const meta = this.meta(id);
-        const thread = { id: tid, title: threadTitle(first?.text) || (count ? "Chat" : "New chat"), created: meta.created || Date.now(), updated: meta.updated || Date.now(), messages: count };
-        this.writeThreads(dir, [thread]);
+        const thread = { id: newThreadId(), title: "New chat", created: meta.created || Date.now(), updated: meta.updated || Date.now(), messages: 0 };
+        addThread(dir, thread);
         return [thread];
-    }
-
-    writeThreads(dir, list) {
-        const file = this.threadsFile(dir);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file + ".tmp", JSON.stringify(list, null, 1));
-        fs.renameSync(file + ".tmp", file);
     }
 
     /** The thread a design opens on: the last one viewed, else the newest. */
@@ -175,46 +137,31 @@ export class Store {
         const empty = list.find((t) => !t.messages);
         if (empty) return empty;
         const thread = { id: newThreadId(), title: "New chat", created: Date.now(), updated: Date.now(), messages: 0 };
-        const folder = path.join(dir, ".panda", "threads", thread.id);
-        fs.mkdirSync(folder, { recursive: true });
-        fs.writeFileSync(path.join(folder, "history.json"), "[]");
-        fs.writeFileSync(path.join(folder, "timeline.json"), "[]");
-        this.writeThreads(dir, [...list, thread]);
+        addThread(dir, thread);
         return thread;
     }
 
     /** Change a thread's index entry (title, counts, context usage). */
     updateThread(id, tid, patch) {
-        const dir = this.dir(id);
-        const list = this.threads(id);
-        const thread = list.find((t) => t.id === tid);
-        if (!thread) throw Error("Chat not found");
         if ("title" in patch) {
-            const title = threadTitle(patch.title);
-            if (!title) delete patch.title;
-            else patch.title = title;
+            const { title, ...rest } = patch;
+            const clean = threadTitle(title);
+            patch = clean ? { ...rest, title: clean } : rest;
         }
-        Object.assign(thread, patch);
-        this.writeThreads(dir, list);
+        const thread = patchThread(this.dir(id), tid, patch);
+        if (!thread) throw Error("Chat not found");
         return thread;
     }
 
     /** Delete a thread. The design always keeps at least one, so deleting the last leaves a fresh one. */
     deleteThread(id, tid) {
-        const dir = this.dir(id);
-        const list = this.threads(id).filter((t) => t.id !== tid);
-        if (!/^[\w-]+$/.test(tid)) throw Error("Chat not found");
-        fs.rmSync(path.join(dir, ".panda", "threads", tid), { recursive: true, force: true });
-        this.writeThreads(dir, list);
-        if (!list.length) return this.createThread(id);
-        return list.at(-1);
+        removeThread(this.dir(id), tid);
+        return this.threads(id).at(-1);
     }
 
     load(id, tid) {
-        const dir = this.dir(id);
         const thread = (tid && this.threads(id).find((t) => t.id === tid)) || this.activeThread(id);
-        const folder = path.join(dir, ".panda", "threads", thread.id);
-        const timeline = readJson(path.join(folder, "timeline.json"));
+        const { history, timeline } = readChat(this.dir(id), thread.id);
         // Recover titles saved by the old 48-character formatter on first open.
         if (thread.title.length <= 48 && thread.title.endsWith("…")) {
             const first = timeline.find(item => item.kind === "user");
@@ -223,42 +170,38 @@ export class Store {
                 thread.title = this.updateThread(id, thread.id, { title }).title;
             }
         }
-        return { meta: this.meta(id), thread, history: readJson(path.join(folder, "history.json")), timeline };
+        return { meta: this.meta(id), thread, history, timeline };
     }
 
     save(id, { history, timeline }, tid) {
-        const dir = this.dir(id);
-        tid ||= this.activeThread(id).id;
-        const folder = path.join(dir, ".panda", "threads", tid);
-        // A thread deleted while its run was stopping is not brought back.
-        if (!fs.existsSync(folder)) return;
-        const write = (name, value) => {
-            const file = path.join(folder, name);
-            fs.writeFileSync(file + ".tmp", JSON.stringify(value));
-            fs.renameSync(file + ".tmp", file);
-        };
-        if (history) write("history.json", history);
-        if (timeline) {
-            write("timeline.json", timeline);
-            const list = this.threads(id);
-            const thread = list.find((t) => t.id === tid);
-            const messages = timeline.filter((i) => i.kind === "user").length;
-            if (thread && thread.messages !== messages) {
-                thread.messages = messages;
-                thread.updated = Date.now();
-                this.writeThreads(dir, list);
-            }
-        }
+        saveChat(this.dir(id), tid || this.activeThread(id).id, { history, timeline });
     }
 
     // ---- Versions: a snapshot of the working files after each agent turn.
 
+    versionsFile(dir) {
+        return path.join(dir, ".panda", "versions", "index.json");
+    }
+
     versions(id) {
-        try {
-            return JSON.parse(fs.readFileSync(path.join(this.dir(id), ".panda", "versions", "index.json"), "utf8"));
-        } catch {
-            return [];
-        }
+        const dir = this.dir(id);
+        return readState(this.versionsFile(dir), Array.isArray, () => this.recoverVersions(dir)) || [];
+    }
+
+    /** The list of versions from their folders, for when the saved list was damaged. */
+    recoverVersions(dir) {
+        const root = path.join(dir, ".panda", "versions");
+        return fs
+            .readdirSync(root)
+            .filter((vid) => /^\d+$/.test(vid) && fs.existsSync(path.join(root, vid, "files")))
+            .sort((a, b) => a - b)
+            .map((vid) => {
+                let parts = 0;
+                try {
+                    parts = JSON.parse(fs.readFileSync(path.join(root, vid, "files", "out/manifest.json"), "utf8")).length;
+                } catch {}
+                return { id: vid, createdAt: Number(vid), label: "Recovered version", hash: this.hashFiles(path.join(root, vid, "files")), parts, kind: "turn", backfilled: 1 };
+            });
     }
 
     hashFiles(dir) {
@@ -291,7 +234,7 @@ export class Store {
         const version = { id: vid, createdAt: Date.now(), label: String(label || "Design updated").slice(0, 140), hash, parts, kind: extra.kind || "turn" };
         for (const key of ["prompt", "summary", "threadId", "turnId", "from"]) if (extra[key]) version[key] = String(extra[key]);
         list.push(version);
-        fs.writeFileSync(path.join(dir, ".panda", "versions", "index.json"), JSON.stringify(list, null, 1));
+        writeJson(this.versionsFile(dir), list);
         try {
             updateRevisions(dir, this.meta(id)?.title, vid);
         } catch (error) {
@@ -309,7 +252,7 @@ export class Store {
         const dir = this.dir(id);
         const root = path.join(dir, ".panda", "versions");
         const list = this.versions(id);
-        if (this.backfillVersions(id, list)) fs.writeFileSync(path.join(root, "index.json"), JSON.stringify(list, null, 1));
+        if (this.backfillVersions(id, list)) writeJson(this.versionsFile(dir), list);
         const json = (vid, rel) => {
             try {
                 return JSON.parse(fs.readFileSync(path.join(root, vid, "files", rel), "utf8"));
@@ -339,7 +282,7 @@ export class Store {
         if (!todo.length) return false;
         const turns = [];
         for (const t of this.threads(id)) {
-            const timeline = readJson(path.join(this.dir(id), ".panda", "threads", t.id, "timeline.json"));
+            const { timeline } = readChat(this.dir(id), t.id);
             for (const turn of turnsOf(timeline)) turns.push({ ...turn, threadId: t.id });
         }
         for (const v of todo) {
@@ -390,7 +333,7 @@ export class Store {
         const from = this.meta(id);
         const created = this.create("Copy of " + from.title);
         // The copy takes the source's chats in place of its own blank one.
-        fs.rmSync(path.join(created.dir, ".panda", "threads"), { recursive: true, force: true });
+        fs.rmSync(path.join(created.dir, ".panda", "chats.db"), { force: true });
         fs.cpSync(from.dir, created.dir, {
             recursive: true,
             filter: (src) => !src.startsWith(path.join(from.dir, ".cache")) && !["versions", "builds"].some((d) => src.startsWith(path.join(from.dir, ".panda", d))) && !["project.json", "progress.json"].some((f) => src.endsWith(path.join(".panda", f))) && !src.endsWith("thumb.png"),

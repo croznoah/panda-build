@@ -4,6 +4,7 @@
 // goes back to an earlier letter when the geometry returns to that revision's.
 import fs from "node:fs";
 import path from "node:path";
+import { readState, writeJson, isObject } from "./files.js";
 
 const LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 export const revLetter = (i) => (i < LETTERS.length ? LETTERS[i] : revLetter(Math.floor(i / LETTERS.length) - 1) + LETTERS[i % LETTERS.length]);
@@ -25,12 +26,22 @@ export function prefixOf(title) {
 const file = (dir) => path.join(dir, ".panda", "revisions.json");
 
 export function readRevisions(dir) {
+    return readState(file(dir), (data) => isObject(data) && isObject(data.parts), () => recoverRevisions(dir)) || null;
+}
+
+/** Number the parts again from the saved versions, oldest first, for when revisions.json was damaged. */
+function recoverRevisions(dir) {
+    const root = path.join(dir, ".panda", "versions");
+    let title = "";
     try {
-        const data = JSON.parse(fs.readFileSync(file(dir), "utf8"));
-        return data && typeof data === "object" && data.parts ? data : null;
-    } catch {
-        return null;
-    }
+        title = JSON.parse(fs.readFileSync(path.join(dir, ".panda", "project.json"), "utf8")).title;
+    } catch {}
+    const data = { prefix: prefixOf(title), next: 1, parts: {} };
+    for (const version of fs.existsSync(root) ? fs.readdirSync(root).filter((v) => /^\d+$/.test(v)).sort((a, b) => a - b) : [])
+        try {
+            applyVersion(data, JSON.parse(fs.readFileSync(path.join(root, version, "files", "out", "manifest.json"), "utf8")), version);
+        } catch {}
+    return Object.keys(data.parts).length ? data : undefined;
 }
 
 /** part name -> { number, rev } for the BOM and the drawings' title blocks. */
@@ -55,6 +66,15 @@ export function updateRevisions(dir, title, version) {
         return null;
     }
     const data = readRevisions(dir) || { prefix: prefixOf(title), next: 1, parts: {} };
+    if (applyVersion(data, manifest, version)) {
+        fs.mkdirSync(path.dirname(file(dir)), { recursive: true });
+        writeJson(file(dir), data);
+    }
+    return data;
+}
+
+/** Number new parts and move on the revisions of changed ones. Returns whether anything did. */
+function applyVersion(data, manifest, version) {
     let changed = false;
     for (const p of Array.isArray(manifest) ? manifest : []) {
         if (!p?.name || p.reference || p.instance_of) continue;
@@ -88,9 +108,5 @@ export function updateRevisions(dir, title, version) {
             changed = true;
         }
     }
-    if (changed) {
-        fs.mkdirSync(path.dirname(file(dir)), { recursive: true });
-        fs.writeFileSync(file(dir), JSON.stringify(data, null, 1));
-    }
-    return data;
+    return changed;
 }

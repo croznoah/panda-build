@@ -96,7 +96,7 @@ Requirements: `uv` for the Python runtime and Node 22. Linux also needs `bwrap` 
 - **Skills.** Focused modeling guides in `runtime/skills/*.md` (front matter: `name`, `description`). The agent sees the list in its `skill` tool and loads one when the design needs it, so the system prompt stays short. Add a file to add a skill.
 - **Visual self-checks.** The `render` tool draws labeled orthographic views (with a 10 mm grid, scale bar, optional section cut, optional zoom onto one region and the reference photo alongside), so the agent compares its model to the source and fixes mismatches.
 
-Designs are saved in `~/Documents/Panda Build/<date-id>/`: `model.py`, `notes.md` (research and plan), `refs/` (downloads) and `out/` (build outputs). The Export menu saves into top-level folders of the design (`stl/`, `step/`, `drawings/`, `bom/`, `reports/`…) and the toast links to the file; version snapshots leave those folders alone. Chats (`.panda/threads/`), version snapshots and the Drive thumbnail live in each folder's `.panda/` subfolder.
+Designs are saved in `~/Documents/Panda Build/<date-id>/`: `model.py`, `notes.md` (research and plan), `refs/` (downloads) and `out/` (build outputs). The Export menu saves into top-level folders of the design (`stl/`, `step/`, `drawings/`, `bom/`, `reports/`…) and the toast links to the file; version snapshots leave those folders alone. Chats (a SQLite database, `.panda/chats.db`), version snapshots and the Drive thumbnail live in each folder's `.panda/` subfolder, so copying a design's folder takes its chats along. If one of the app's own files is ever damaged, it is kept as `<name>.damaged-<time>` and the app rebuilds what it can.
 
 ## Layout
 
@@ -111,6 +111,8 @@ src/main/        Electron main process
   sandbox.js       command runner: bubblewrap (Linux), Seatbelt (macOS), Git Bash (Windows)
   runtime-setup.js installs Python and the CAD packages with uv (dev setup and first launch)
   store.js         projects on disk, version snapshots, copies, thumbnails
+  chats.js         each design's chats in SQLite
+  files.js         crash-safe saves of the app's state files, and setting damaged ones aside
 src/renderer/    Svelte 5 UI: Drive (home), Editor (chat, panels, history), theme tokens in app.css
 runtime/lib/     panda.py (export, checks, requirements, tolerances, STEP import), standards.py,
                  calcs.py, drawing.py, dfm.py, sweep.py (range checks), probe.py (face
@@ -123,7 +125,7 @@ scripts/dist.mjs builds installers for this OS (bundles a pinned uv); release.sh
 ## Tests
 
 ```bash
-npm test                                      # unit tests (params, sandbox, editor, agent)
+npm test                                      # unit tests (params, sandbox, editor, agent, storage)
 npm run build
 node scripts/e2e.mjs smoke                    # builds a model in the design folder, screenshots every view
 node scripts/e2e.mjs run "<prompt or link>" 25  # a full agent run, screenshots in test-output/

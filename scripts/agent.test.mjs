@@ -69,12 +69,12 @@ test("design names trim outside whitespace and preserve casing after the first l
     assert.equal(store.meta(project.id).title, "Étau M5");
 });
 
-test("designs keep separate chat threads, migrate the old single chat and never pile up empty ones", async t => {
+test("designs keep separate chat threads and never pile up empty ones", async t => {
     const { Store } = await import("../src/main/store.js");
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "panda-threads-"));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const store = new Store(root);
-    const { id, dir } = store.create("Bracket");
+    const { id } = store.create("Bracket");
     const [first] = store.threads(id);
     assert.equal(first.title, "New chat");
     assert.equal(store.createThread(id).id, first.id, "an empty chat is reused");
@@ -97,15 +97,6 @@ test("designs keep separate chat threads, migrate the old single chat and never 
     store.deleteThread(id, second.id);
     assert.equal(store.threads(id).length, 1);
     assert.notEqual(store.deleteThread(id, first.id).id, first.id, "deleting the last chat leaves a fresh one");
-
-    // A design saved before threads existed.
-    fs.rmSync(path.join(dir, ".panda", "threads"), { recursive: true });
-    fs.writeFileSync(path.join(dir, ".panda", "timeline.json"), JSON.stringify([{ id: "a", kind: "user", text: "https://www.example.com/p/latch make this" }]));
-    fs.writeFileSync(path.join(dir, ".panda", "history.json"), JSON.stringify([{ role: "user", content: "old" }]));
-    const [migrated] = store.threads(id);
-    assert.equal(migrated.title, "Example.com make this");
-    assert.equal(store.load(id).history[0].content, "old");
-    assert.equal(fs.existsSync(path.join(dir, ".panda", "history.json")), false);
 });
 
 test("reasoning streams into its own timeline item and a steering message keeps the turn going", async t => {

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { shades, themeOf } from "../renderer/lib/theme-color.js";
+import { readState, writeJson, isObject } from "./files.js";
 import { Store, resolveIn, DEFAULT_CANVAS, EXPORT_FOLDERS } from "./store.js";
 import { Sandbox } from "./sandbox.js";
 import { AgentBrowser } from "./agent-browser.js";
@@ -36,6 +37,20 @@ app.setName("Panda Build");
 // Wayland ignores BrowserWindow icon; the shell takes it from this desktop entry
 // (installed by npm run setup:desktop), matched by app id.
 if (process.platform === "linux") app.setDesktopName("panda-build.desktop");
+
+// One copy of the app per profile: two would overwrite each other's designs and settings.
+// Opening it again brings the running window forward.
+const isFirst = app.requestSingleInstanceLock();
+if (!isFirst) {
+    console.log("Panda Build is already open.");
+    app.quit();
+}
+app.on("second-instance", () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+});
 
 // One-time move from the app's earlier name, Panda Studio.
 function migrate() {
@@ -99,13 +114,15 @@ const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
 function loadSettings() {
     let s = {};
     try {
-        s = JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
-    } catch {}
+        s = readState(settingsFile(), isObject) || {};
+    } catch (error) {
+        console.error("Settings:", error.message);
+    }
     return { effort: "medium", budget: 8, apiKey: "", apiBase: "", theme: "system", adblock: true, ...s, model: validModel(s.model) };
 }
 function saveSettings(s) {
     fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
-    fs.writeFileSync(settingsFile(), JSON.stringify({ ...s, model: validModel(s.model) }, null, 1), { mode: 0o600 });
+    writeJson(settingsFile(), { ...s, model: validModel(s.model) }, { mode: 0o600 });
 }
 const envKey = () => process.env.PANDA_API_KEY?.trim() || process.env.OPENROUTER_API_KEY?.trim() || "";
 const apiKey = () => loadSettings().apiKey?.trim() || envKey();
@@ -1145,6 +1162,7 @@ function registerIpc() {
 }
 
 app.whenReady().then(() => {
+    if (!isFirst) return;
     try {
         migrate();
     } catch (error) {

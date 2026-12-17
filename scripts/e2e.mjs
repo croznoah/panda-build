@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { appWindow } from "./app-window.mjs";
+import { listThreads, readChat } from "../src/main/chats.js";
 
 const [mode = "smoke", prompt = "", minutes = "25"] = process.argv.slice(2);
 const out = path.resolve("test-output", new Date().toISOString().replace(/[:.]/g, "-"));
@@ -342,10 +343,9 @@ if (bench || mode === "run" || mode === "followup") {
     }
     if (bench) {
         await shot("complete");
-        const project = fs.readdirSync(projects).find(d => fs.existsSync(path.join(projects, d, ".panda/threads/index.json")));
-        const threads = path.join(projects, project, ".panda/threads");
-        const [thread] = JSON.parse(fs.readFileSync(path.join(threads, "index.json")));
-        const timeline = JSON.parse(fs.readFileSync(path.join(threads, thread.id, "timeline.json")));
+        const project = fs.readdirSync(projects).find(d => fs.existsSync(path.join(projects, d, ".panda/chats.db")));
+        const [thread] = listThreads(path.join(projects, project));
+        const { timeline } = readChat(path.join(projects, project), thread.id);
         const hardwareTab = await tabBtn("Hardware").count();
         if (hardwareTab) {
             await tabBtn("Hardware").click();

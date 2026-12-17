@@ -33,7 +33,7 @@ src = Path(args.design).expanduser().resolve()
 work = ROOT / "test-output" / "bench-sim" / src.name
 if work.exists():
     shutil.rmtree(work)
-shutil.copytree(src, work, ignore=lambda d, names: [n for n in names if n in ("versions", "builds", "threads", "cache", "runs")])
+shutil.copytree(src, work, ignore=lambda d, names: [n for n in names if n in ("versions", "builds", "chats.db", "cache", "runs")])
 os.chdir(work)
 sys.path.insert(0, str(ROOT / "runtime" / "lib"))
 sys.argv = ["simulation"]
