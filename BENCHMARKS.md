@@ -166,3 +166,18 @@ Before is commit d8ba9f8. Only the gate latch uses `sweep_morph`; the other 19 d
 `sweep_morph` fitted each section with its own point spacing, so OpenCascade's loft merged the knots of every section into one very heavy face, and each boolean, distance and export on the part paid for it. The sections now share one spacing, and Panda fits an exact cubic through them instead of calling the loft.
 
 OpenCascade's loft also only approximates its sections. On a rod much like the striker it missed the intended shape by 0.83 mm, with no error; the new surface is within 0.013 mm there. On the striker itself both are within about 0.02 mm of the intended shape, the two clearances are the same (0.435 and 0.197 mm, confirmed on fine meshes), and its reported volume goes from 8.092 to 8.091 cm³. `scripts/test_sweep_morph.py` checks eight morphs against the ideal shape.
+
+### Volume accuracy · December 17, 2026
+
+build123d's `Shape.volume` samples each face a fixed number of times. `runtime/lib/exact_volume.py` replaces it with OpenCascade's Gauss-Kronrod integration at 1e-4, which samples until the result settles. Errors against known volumes:
+
+| Shape | Before | After |
+|---|---|---|
+| Box, sphere, torus | 0 % | 0 % |
+| Extruded five-lobe spline | +3.96 % | +0.003 % |
+| `sweep_morph`, round to 24 x 3 blade | +1.18 % | -0.0001 % |
+| `sweep_morph`, round to square | -0.27 % | 0.0000 % |
+
+`VolumeProperties` with a tolerance was tried first and rejected: on the five-lobe extrusion it was 53 % low at 1e-3 and 45 % high at 1e-5.
+
+Of 65 exported parts in the saved designs, two show a different volume: the gate latch striker (8.091 → 8.102 cm³) and a hinge leaf (24.871 → 24.872). Cold builds of all 20 designs take 66.2 s, from 67.8 s. The latch is slower, 4.8 s → 6.1 s, because each measurement of its striker takes about 0.16 s.

@@ -59,6 +59,8 @@ import time
 
 from build123d import Location, Shape, export_step, export_stl
 
+import exact_volume  # makes Shape.volume right on spline shapes
+
 
 class _LazyModule:
     """Imports a module on first use. trimesh costs about 0.3 s to import and a fully
@@ -946,6 +948,7 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
         "print_size": pb,
         "volume_cm3": geom["volume_cm3"],
         "solids": solids,
+        **({"volume_was_cm3": geom["volume_was_cm3"]} if geom["volume_was_cm3"] is not None else {}),
         "valid": geom["valid"],
         **mesh,
         "color": color,
@@ -1097,10 +1100,13 @@ def _export_files(shape, print_pose, files):
     export_step(shape, files["step"])
     size = shape.bounding_box().size
     pb = printed.bounding_box().size
+    volume, before = round(shape.volume / 1000, 3), round(exact_volume.fixed_sample_volume(shape) / 1000, 3)
     return {
         "size": [round(size.X, 2), round(size.Y, 2), round(size.Z, 2)],
         "print_size": [round(pb.X, 2), round(pb.Y, 2), round(pb.Z, 2)],
-        "volume_cm3": round(shape.volume / 1000, 3),
+        "volume_cm3": volume,
+        # What older versions reported, so a part's revision does not move on for a better number.
+        "volume_was_cm3": before if before != volume else None,
         "solids": len(shape.solids()),
         "valid": bool(shape.is_valid),
         "mesh": _mesh_report(files["stl"]),
@@ -1576,6 +1582,7 @@ def _skin(sections, ts):
         edge = Edge.make_spline([tuple(p) for p in pts], periodic=True, parameters=around)
         curve = BRep_Tool.Curve_s(edge.wrapped, 0.0, 1.0)
         curve.SetNotPeriodic()
+        curve.Segment(0.0, 1.0)  # drop the knots that run past the ends
         rows.append([(q.X(), q.Y(), q.Z()) for q in (curve.Pole(i) for i in range(1, curve.NbPoles() + 1))])
     along = make_interp_spline(np.asarray(ts, float), np.array(rows), k=3)
 

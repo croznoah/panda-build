@@ -60,6 +60,16 @@ export function updateRevisions(dir, title, version) {
         if (!p?.name || p.reference || p.instance_of) continue;
         const fp = fingerprint(p);
         const entry = data.parts[p.name];
+        // Volumes are measured more accurately than they were: a part saved under the
+        // old number is still the same revision.
+        if (entry && p.volume_was_cm3 != null) {
+            const was = fingerprint({ ...p, volume_cm3: p.volume_was_cm3 });
+            for (const e of [entry, ...entry.history]) {
+                if (e.fingerprint !== was) continue;
+                e.fingerprint = fp;
+                changed = true;
+            }
+        }
         if (!entry) {
             data.parts[p.name] = { number: `${data.prefix}-${String(data.next++).padStart(3, "0")}`, rev: "A", fingerprint: fp, history: [{ rev: "A", fingerprint: fp, version, at: Date.now() }] };
             changed = true;

@@ -81,11 +81,11 @@ def mass_properties(shape, material):
     """Mass (g), volume (cm3) and centre of mass (mm) of a build123d shape."""
     m = _mat(material)
     shape = getattr(shape, "part", shape)
+    import exact_volume  # makes shape.volume right on spline shapes
+
     vol = shape.volume / 1000.0
     try:
-        from build123d import Solid  # noqa: F401
-        com = shape.center(center_of=__import__("build123d").CenterOf.MASS)
-        com = [round(com.X, 2), round(com.Y, 2), round(com.Z, 2)]
+        com = [round(c, 2) for c in exact_volume.center_of_mass(shape)]
     except Exception:
         com = None
     out = {"material": m.name, "volume_cm3": round(vol, 3), "mass_g": round(vol * m.density, 1), "center_of_mass": com}

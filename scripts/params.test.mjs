@@ -142,6 +142,21 @@ test("revisions move on when a part's geometry changes and come back with it", (
     fs.rmSync(dir, { recursive: true });
 });
 
+test("a better volume measurement keeps the revision, a real change does not", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rev-"));
+    fs.mkdirSync(path.join(dir, "out"));
+    const save = (part, version) => {
+        fs.writeFileSync(path.join(dir, "out/manifest.json"), JSON.stringify([{ name: "leaf", size: [50, 40, 3], solids: 1, ...part }]));
+        updateRevisions(dir, "Hinge", version);
+        return identities(dir).leaf.rev;
+    };
+    assert.equal(save({ volume_cm3: 24.871 }, "1"), "A");
+    assert.equal(save({ volume_cm3: 24.872, volume_was_cm3: 24.871 }, "2"), "A");
+    assert.equal(save({ volume_cm3: 24.9, volume_was_cm3: 24.899 }, "3"), "B");
+    assert.equal(save({ volume_cm3: 24.872, volume_was_cm3: 24.871 }, "4"), "A");
+    fs.rmSync(dir, { recursive: true });
+});
+
 test("narrowing a range rounds inward and keeps the rest of the comment", () => {
     const text = "WALL = 2.4  # [mm] Wall thickness (1.2..4) design\nKN = 3  # [count] Knuckles (2..7)\n";
     const info = { params: [{ name: "WALL", line: 1, end_col: 11 }, { name: "KN", line: 2, end_col: 6, integer: true }] };
