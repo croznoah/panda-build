@@ -47,7 +47,11 @@ Download the installer for your system from the [latest release](https://github.
 | Fedora, RHEL | `Panda-Build-…-linux-x86_64.rpm` | `sudo dnf install ./Panda-Build-…-linux-x86_64.rpm` |
 | Other Linux | `Panda-Build-…-linux-x86_64.AppImage` | Needs `bwrap` (bubblewrap) and the GLU library from your package manager. `chmod +x` it, then run it. |
 
-On first launch the home screen offers to **set up the CAD engine**: a one-time download of Python and the CAD libraries (about 1 GB, a few minutes). Then open Settings and paste your [OpenRouter API key](https://openrouter.ai/keys). The key is stored only on your computer, in the app's settings file.
+On first launch, the tour lets you explore a roller arm, pull apart its mounting hardware and turn a pair of linked gears. Compare the arm’s 8 mm and 12 mm revisions under the same 100 N load. The examples run offline with precomputed simulation data, so you can try them without spending credits.
+
+If you haven’t set `OPENROUTER_API_KEY`, `PANDA_API_KEY` or a key in Settings, the last step asks for an [OpenRouter API key](https://openrouter.ai/keys) or your configured gateway’s token. You can save it in the app’s local settings file or choose **Set up later**. Replay the tour with the question mark beside Settings on the home screen.
+
+Before your first build, select **Install** under **Set up the CAD engine** on the home screen. This downloads Python and the CAD libraries once (about 1 GB, a few minutes).
 
 ## Release it
 

@@ -35,6 +35,9 @@ win.on("pageerror", (e) => errors.push(String(e)));
 await win.setViewportSize?.({ width: 1560, height: 980 }).catch(() => {});
 try {
     await win.waitForSelector(".drive, .editor", { timeout: 40000 });
+    // Fresh profiles start in the tour, covered separately by tutorial-e2e.mjs.
+    await win.waitForFunction(() => localStorage.getItem("tutorialSeen") || document.querySelector("#tutorial-title"));
+    if (await win.locator("#tutorial-title").count()) await win.keyboard.press("Escape");
 } catch (error) {
     console.log("UI DID NOT LOAD. url:", win.url(), "\nerrors:", errors.join("\n"));
     console.log((await win.content().catch(() => "")).slice(0, 1500));

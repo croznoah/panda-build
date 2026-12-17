@@ -5,7 +5,7 @@
     import { prefersReducedMotion } from "svelte/motion";
     import WorkingDots from "./WorkingDots.svelte";
     import {
-        Settings, Plus, Search, Star, PanelTop, LayoutGrid, List, MoreHorizontal, Pencil, Copy, FolderOpen, Trash2,
+        CircleHelp, Settings, Plus, Search, Star, PanelTop, LayoutGrid, List, MoreHorizontal, Pencil, Copy, FolderOpen, Trash2,
         Box, ExternalLink, X, ArrowUpRight, ChevronDown, Clock3, CalendarPlus, ArrowDownAZ, Upload,
     } from "@lucide/svelte";
     import Logo from "./Logo.svelte";
@@ -22,7 +22,7 @@
     import WindowControls from "./WindowControls.svelte";
     import RuntimeSetup from "./RuntimeSetup.svelte";
 
-    let { projects, openIds, running, info, heroId, onopen, oncreate, onimport, onnew, onchanged, notify } = $props();
+    let { projects, openIds, running, info, heroId, ontutorial, onopen, oncreate, onimport, onnew, onchanged, notify } = $props();
     // An installed build sets up Python and the CAD packages from here on first launch.
     const needsRuntime = $derived(!!info?.runtime?.installable && (info.runtime.installing || !info.runtime.installed || !info.runtime.current));
     let query = $state("");
@@ -317,6 +317,7 @@
             {#if query}<button class="clear" title="Clear" onclick={() => (query = "")}><X size={15} /></button>{/if}
         </label>
         <div class="actions">
+            <button class="ghost" title="Replay tutorial" aria-label="Replay tutorial" disabled={!info} onclick={ontutorial}><CircleHelp size={18} /></button>
             <button class="ghost" title="Settings (Ctrl+,)" aria-label="Settings" onclick={() => (ui.settings = true)}><Settings size={18} /></button>
             <WindowControls />
         </div>
@@ -328,7 +329,7 @@
         {#if needsRuntime}<RuntimeSetup runtime={info.runtime} />{/if}
         {#if info && (!info.hasKey || (!info.sandbox && !needsRuntime))}
             <div class="notice">
-                {#if !info.hasKey}<button onclick={() => (ui.settings = true)}>Add an OpenRouter API key</button> to start building with Panda.{/if}
+                {#if !info.hasKey}<button onclick={() => (ui.settings = true)}>{info.openRouter ? "Add an OpenRouter API key" : "Add a gateway token"}</button> to start building with Panda.{/if}
                 {#if !info.sandbox && !needsRuntime}{info.sandboxInfo?.problem || "The CAD runtime is missing."}{/if}
             </div>
         {/if}

@@ -10,6 +10,12 @@
     import { startRenderService, makeThumb } from "./lib/render-service.js";
     import { ui, transition, clearPicks } from "./lib/ui.svelte.js";
 
+    let tutorial = $state(false);
+    function dismissTutorial() {
+        localStorage.setItem("tutorialSeen", "1");
+        tutorial = false;
+    }
+
     let info = $state(null);
     let projects = $state([]);
     let tabs = $state([]);
@@ -331,7 +337,11 @@
             ui.models = i.models || [];
             ui.model = i.model || "";
         });
-        refreshProjects();
+        refreshProjects().then(() => {
+            if (localStorage.getItem("tutorialSeen")) return;
+            if (projects.length) localStorage.setItem("tutorialSeen", "1");
+            else if (!activeTab && !ui.settings) tutorial = true;
+        });
         const offs = [
             startRenderService(),
             window.panda.on.agent(onAgent),
@@ -357,7 +367,7 @@
             window.panda.on.editMenu(showEditMenu),
         ];
         const keys = (ev) => {
-            if (ui.settings) return;
+            if (ui.settings || tutorial) return;
             const mod = ev.ctrlKey || ev.metaKey;
             if (mod && ev.key === "n") {
                 ev.preventDefault();
@@ -445,6 +455,7 @@
         />
     {:else}
         <Drive
+            ontutorial={() => (tutorial = true)}
             openIds={new Set(tabs.map(tab => tab.id))}
             {projects}
             {running}
@@ -469,6 +480,16 @@
     {/each}
 </div>
 
+{#if tutorial && info}
+    {#await import("./lib/Tutorial.svelte") then module}
+        <module.default {info} onclose={dismissTutorial} onsaved={() => {
+            info.hasKey = true;
+            notify("Key saved in Settings");
+        }} />
+    {:catch}
+        <button class="toast" onclick={dismissTutorial}>Couldn’t load the tour. Dismiss</button>
+    {/await}
+{/if}
 {#if ui.settings}
     <Settings
         {info}

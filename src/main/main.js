@@ -16,7 +16,7 @@ import { readParams, applyEdits, parseBuild, readSweep, narrowRanges, sweepBasis
 import { identities } from "./revisions.js";
 import { bomOf, bomCsv } from "./bom.js";
 import { installRuntime, runtimeState } from "./runtime-setup.js";
-import { EFFORTS, MODELS, validModel, setApiBase, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
+import { EFFORTS, MODELS, validModel, setApiBase, usingOpenRouter, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
 
 const IS_MAC = process.platform === "darwin";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -107,7 +107,8 @@ function saveSettings(s) {
     fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
     fs.writeFileSync(settingsFile(), JSON.stringify({ ...s, model: validModel(s.model) }, null, 1), { mode: 0o600 });
 }
-const apiKey = () => loadSettings().apiKey || process.env.PANDA_API_KEY || process.env.OPENROUTER_API_KEY || "";
+const envKey = () => process.env.PANDA_API_KEY?.trim() || process.env.OPENROUTER_API_KEY?.trim() || "";
+const apiKey = () => loadSettings().apiKey?.trim() || envKey();
 // A gateway URL from Settings, else PANDA_API_BASE (set when packaging a build for a class or club).
 const applyApiBase = () => setApiBase(loadSettings().apiBase || process.env.PANDA_API_BASE || DEFAULT_API_BASE);
 
@@ -710,6 +711,7 @@ function registerIpc() {
         runtime: runtimeInfo(),
         platform: process.platform,
         hasKey: !!apiKey(),
+        openRouter: usingOpenRouter(),
         models: MODELS.map((m) => ({ ...m, context: contextWindow(m.id) })),
         model: loadSettings().model,
         root: store.root,
@@ -720,7 +722,7 @@ function registerIpc() {
         return {
             ...s,
             apiKey: s.apiKey ? "•".repeat(8) + s.apiKey.slice(-4) : "",
-            envKey: !!(process.env.PANDA_API_KEY || process.env.OPENROUTER_API_KEY),
+            envKey: !!envKey(),
             envBase: process.env.PANDA_API_BASE || "",
             defaultBase: DEFAULT_API_BASE,
         };
