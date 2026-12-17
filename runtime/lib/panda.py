@@ -1550,6 +1550,60 @@ def _frame(path, t, up):
     return o, y.cross(z), y
 
 
+def _skin(sections, ts):
+    """A solid through closed sections: sections[i] is the (n, 3) points of the section
+    at ts[i], all starting at the same place and evenly spaced around their outline.
+
+    Every section is a periodic cubic with the same parameters, so one set of knots
+    serves them all, and an interpolating cubic along ts passes through each one.
+    OpenCascade's loft does neither: it merges the knots of separately fitted sections
+    (1555 x 76 control points for a rod that needs 67 x 74, which made every later
+    boolean and distance slow), and it only approximates the sections, sometimes
+    missing by most of a millimetre without saying so."""
+    import numpy as np
+    from build123d import Edge, Face, Shell, Solid, Wire
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.collections import Array1_double, Array1_int, Array2_gp_Pnt
+    from OCP.Geom import Geom_BSplineSurface
+    from OCP.gp import gp_Pnt
+    from scipy.interpolate import make_interp_spline
+
+    n = len(sections[0])
+    around = [i / n for i in range(n + 1)]
+    rows = []
+    for pts in sections:
+        edge = Edge.make_spline([tuple(p) for p in pts], periodic=True, parameters=around)
+        curve = BRep_Tool.Curve_s(edge.wrapped, 0.0, 1.0)
+        curve.SetNotPeriodic()
+        rows.append([(q.X(), q.Y(), q.Z()) for q in (curve.Pole(i) for i in range(1, curve.NbPoles() + 1))])
+    along = make_interp_spline(np.asarray(ts, float), np.array(rows), k=3)
+
+    def array(kind, values):
+        out = kind(1, len(values))
+        for i, v in enumerate(values, 1):
+            out.SetValue(i, v)
+        return out
+
+    poles = Array2_gp_Pnt(1, along.c.shape[1], 1, along.c.shape[0])
+    for v, row in enumerate(along.c, 1):
+        for u, xyz in enumerate(row, 1):
+            poles.SetValue(u, v, gp_Pnt(*map(float, xyz)))
+    knots, mults = np.unique(along.t, return_counts=True)
+    around_n = range(1, curve.NbKnots() + 1)
+    surface = Geom_BSplineSurface(
+        poles,
+        array(Array1_double, [curve.Knot(i) for i in around_n]), array(Array1_double, [float(k) for k in knots]),
+        array(Array1_int, [curve.Multiplicity(i) for i in around_n]), array(Array1_int, [int(m) for m in mults]),
+        curve.Degree(), 3)
+    side = Face(BRepBuilderAPI_MakeFace(surface, 1e-6).Face())
+    ends = [e for e in side.edges() if e.is_closed]
+    solid = Solid(Shell([side, *(Face(Wire([e])) for e in ends)]))
+    if solid.volume < 0:
+        solid = Solid(solid.wrapped.Reversed())
+    return solid
+
+
 def sweep_morph(path, profiles, up=(0, 0, 1), step=1.5, samples=64):
     """One seamless solid along a path whose cross-section changes shape.
 
@@ -1569,14 +1623,16 @@ def sweep_morph(path, profiles, up=(0, 0, 1), step=1.5, samples=64):
     """
     import math
 
-    from build123d import Solid, Spline, Wire
+    import numpy as np
 
     keys = sorted(((float(t), p) for t, p in profiles), key=lambda k: k[0])
     if len(keys) < 1:
         raise ValueError("sweep_morph: give at least one (t, profile)")
     rings = [(t, _ring(p, samples)) for t, p in keys]
     n = max(4, int(math.ceil(path.length / step)))
-    ts = sorted({round(i / n, 6) for i in range(n + 1)} | {t for t, _ in rings if 0 <= t <= 1})
+    fixed = {0.0, 1.0} | {t for t, _ in rings if 0 <= t <= 1}
+    # A regular section right beside a key adds nothing, and fitting through both can ripple.
+    ts = sorted(fixed | {i / n for i in range(1, n) if min(abs(i / n - t) for t in fixed) > 0.1 / n})
     changing = []
     sections = []
     for t in ts:
@@ -1594,13 +1650,14 @@ def sweep_morph(path, profiles, up=(0, 0, 1), step=1.5, samples=64):
                         changing.append(t)
                     break
         o, x, y = _frame(path, t, up)
-        sections.append(Wire([Spline(*[o + x * px + y * py for px, py in pts], periodic=True)]))
+        o, x, y = (np.array(tuple(v)) for v in (o, x, y))
+        sections.append(o + pts[:, :1] * x + pts[:, 1:] * y)
     if changing:
         bent = [t for t in changing if (path % max(0.0, t - 0.002) - path % min(1.0, t + 0.002)).length > 0.005]
         if bent:
             print(f"[sweep_morph] warning: section changes shape on a bend (t {min(bent):.2f}-{max(bent):.2f}); "
                   "move that key onto a straight run to avoid a dent")
-    solid = Solid.make_loft(sections, ruled=False) if hasattr(Solid, "make_loft") else Solid.loft(sections)
+    solid = _skin(sections, ts)
     if not solid.is_valid:
         print("[sweep_morph] warning: result is not a valid solid; lengthen the transition or raise step")
     return solid

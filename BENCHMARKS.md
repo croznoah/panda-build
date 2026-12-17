@@ -150,3 +150,19 @@ What changed:
 - OpenCascade's multithreaded distance was 5x faster still, but it is not used. Once build123d's parallel meshing has started OpenCascade's thread pool, any forked child that uses threads hangs, and Panda forks for part builds and fillet attempts.
 
 All 48 distance checks, 3 seam searches and 42 fillet checks across the 20 designs gave the same results as before, the build output matched except for timing lines, and the exported meshes were byte-identical. `scripts/test_shape_distance.py` holds the new code to the old on solids, spline lofts, contained parts, points, edges and gaps near the 1e-3 mm tolerance.
+
+### Round 4: `sweep_morph` surfaces · December 17, 2026
+
+Before is commit d8ba9f8. Only the gate latch uses `sweep_morph`; the other 19 designs build the same output in the same time.
+
+| 12bd78 gate latch | Before | After |
+|---|---|---|
+| Cold build | 26.6 s | 4.9 s |
+| Peak memory | 2542 MB | 529 MB |
+| Striker BREP file | 8.8 MB | 0.5 MB |
+| Control points on the striker's main face | 1555 x 76 | 67 x 73 |
+| All 20 designs | 89.2 s | 67.7 s |
+
+`sweep_morph` fitted each section with its own point spacing, so OpenCascade's loft merged the knots of every section into one very heavy face, and each boolean, distance and export on the part paid for it. The sections now share one spacing, and Panda fits an exact cubic through them instead of calling the loft.
+
+OpenCascade's loft also only approximates its sections. On a rod much like the striker it missed the intended shape by 0.83 mm, with no error; the new surface is within 0.013 mm there. On the striker itself both are within about 0.02 mm of the intended shape, the two clearances are the same (0.435 and 0.197 mm, confirmed on fine meshes), and its reported volume goes from 8.092 to 8.091 cm³. `scripts/test_sweep_morph.py` checks eight morphs against the ideal shape.
