@@ -22,7 +22,7 @@
     });
     const elapsed = $derived(runStarted ? (now - runStarted) / 1000 : usage?.seconds ?? null);
 
-    const metrics = $derived(elapsed == null ? "" : formatDuration(elapsed) + (usage ? ` · $${usage.cost.toFixed(2)}` : ""));
+    const metrics = $derived(elapsed == null ? "" : formatDuration(elapsed));
 
     const groups = $derived.by(() => {
         if (!chatList) return new Map();

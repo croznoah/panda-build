@@ -232,7 +232,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
         for (let step = 0; step < MAX_STEPS; step++) {
             signal.throwIfAborted();
             if (totals.cost > budget) {
-                push({ id: uid(), kind: "error", text: `Stopped at the $${budget.toFixed(2)} per-message budget. Send "continue" to keep going.` });
+                push({ id: uid(), kind: "error", text: 'Stopped at the per-message spending limit. Send "continue" to keep going.' });
                 break;
             }
             drainSteering();
