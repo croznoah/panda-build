@@ -6,6 +6,7 @@ and depth allow an actual solid intersection test over the entire cut.
 
 import math
 import catalog
+import shape_distance
 
 
 def _entrances(shape, points, dimensions):
@@ -158,7 +159,7 @@ def checks(
             if volume is None or volume > 1e-6:
                 results["cut clear"] = False
                 print(f"[fit] {code} seat {index}: overlap {volume} mm³")
-            gap = shape.distance_to(placed)
+            gap = shape_distance.distance(shape, placed)
             limit = max_gap if max_gap is not None else 0.5
             if not math.isfinite(gap) or gap > limit + 1e-6:
                 results["seat proximity"] = False

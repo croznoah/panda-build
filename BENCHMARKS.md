@@ -129,3 +129,24 @@ What changed:
 - Element stiffness assembly and the airflow Navier-Stokes element terms run in Rust and are summed straight into a cached CSR pattern.
 
 Studies match the previous version to round-off: at most 7e-12 relative on all metrics. The one exception is the horn trigger static study, at 1.6e-10. That study's stiffness matrix is poorly conditioned, and the LU and symmetric factorizations differ at that level. Both pass the same residual check.
+
+### Round 3: clearance, blend and fillet checks · December 17, 2026
+
+Profiling cold builds of all 20 saved designs put 48% of build time in exact distance checks (`clearance()` and `blend()`'s seam search). Booleans were 17% and fillets 1%. Before is commit 4523c1b. Each design was built cold twice; the table shows the faster run.
+
+| Design | Before | After | Gain |
+|---|---|---|---|
+| 12bd78 gate latch | 71.1 s | 27.0 s | 2.6x |
+| ef6b4e horn button | 15.6 s | 8.9 s | 1.8x |
+| The other 18 | 53.7 s | 54.0 s | same |
+| All 20 | 140.4 s | 89.9 s | 1.6x |
+
+Peak memory is unchanged.
+
+What changed:
+- `shape_distance.distance` replaces `Shape.distance_to`. OpenCascade checks every vertex of one shape against the other solid (to return 0 for a part inside another), at 0.25 s a vertex against a large spline face. The new code measures face to face, then checks one vertex per connected piece, or every vertex when the gap is within 2e-3 mm. On the latch's two slowest clearance checks: 32.0 s → 3.5 s and 14.8 s → 2.5 s.
+- `blend()`'s seam search checks only faces whose bounding box holds the point, and asks the cheaper of the two parts first: 7.0 s → 0.8 s on the latch.
+- Fillet retries in `blend()`, `fillet()` and `chamfer()` measure the base shape once, check volume before the box, and box only the faces the fillet made. A shape's box is the union of its faces' boxes, so the result is the same.
+- OpenCascade's multithreaded distance was 5x faster still, but it is not used. Once build123d's parallel meshing has started OpenCascade's thread pool, any forked child that uses threads hangs, and Panda forks for part builds and fillet attempts.
+
+All 48 distance checks, 3 seam searches and 42 fillet checks across the 20 designs gave the same results as before, the build output matched except for timing lines, and the exported meshes were byte-identical. `scripts/test_shape_distance.py` holds the new code to the old on solids, spline lofts, contained parts, points, edges and gaps near the 1e-3 mm tolerance.

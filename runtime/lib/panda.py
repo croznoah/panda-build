@@ -1498,7 +1498,9 @@ def clearance(a, b, name_a="a", name_b="b"):
     """Minimum distance (mm) between two parts in their assembled positions."""
     a = getattr(a, "part", a)
     b = getattr(b, "part", b)
-    d = _memo("distance", _digest(*sorted([shape_key(a), shape_key(b)])), lambda: a.distance_to(b))
+    import shape_distance
+
+    d = _memo("distance", _digest(*sorted([shape_key(a), shape_key(b)])), lambda: shape_distance.distance(a, b))
     print(f"[clearance] {name_a} / {name_b}: {d:.3f} mm")
     return d
 
@@ -1605,41 +1607,70 @@ def sweep_morph(path, profiles, up=(0, 0, 1), step=1.5, samples=64):
 
 
 def _seam_edges(a, b, u, tol=1e-3):
-    from build123d import Vertex
+    """The edges of u = a + b whose midpoints lie on the surfaces of both a and b."""
+    import shape_distance
 
+    # Ask the quicker surface first: most edges are on only one of them.
+    first, second = sorted((shape_distance.Surface(a, tol), shape_distance.Surface(b, tol)), key=lambda s: s.cost)
     out = []
     for e in u.edges():
-        c = e.center()
-        p = Vertex(c.X, c.Y, c.Z)
         try:
-            if a.distance_to(p) < tol and b.distance_to(p) < tol:
+            c = e.center()
+            p = (c.X, c.Y, c.Z)
+            if first.near(p) and second.near(p):
                 out.append(e)
         except Exception:
             pass
     return out
 
 
-def _sane(res, base):
-    """A fillet result we trust: valid, same solid count, no growth outside the
-    original bounds and a small volume change (OCC sometimes returns junk)."""
+def _measure(base):
+    """What _sane compares a result against: base's solid count, bounding box,
+    volume and faces (None when OCC cannot measure it). Measure once, check many
+    attempts."""
     try:
-        if res is None or not res.is_valid or len(res.solids()) != len(base.solids()):
+        return len(base.solids()), base.bounding_box(), base.volume, set(base.faces())
+    except Exception:
+        return None
+
+
+def _sane(res, base, measured=None):
+    """A fillet result we trust: valid, same solid count, a small volume change and
+    no growth outside the original bounds (OCC sometimes returns junk). measured is
+    _measure(base), when the caller checks several results against one base."""
+    try:
+        ref = measured if measured is not None else _measure(base)
+        if ref is None:
             return False
-        a, b = res.bounding_box(), base.bounding_box()
-        if (a.min.X < b.min.X - 0.01 or a.min.Y < b.min.Y - 0.01 or a.min.Z < b.min.Z - 0.01
-                or a.max.X > b.max.X + 0.01 or a.max.Y > b.max.Y + 0.01 or a.max.Z > b.max.Z + 0.01):
+        solids, b, volume, faces = ref
+        if res is None or not res.is_valid or len(res.solids()) != solids:
             return False
-        return abs(res.volume - base.volume) < 0.15 * base.volume
+        # The volume first: it is quicker than the box and rules out most junk.
+        if not abs(res.volume - volume) < 0.15 * volume:
+            return False
+        # A shape's box is the union of its faces' boxes, and the faces res shares
+        # with base lie in base's box: only the faces the fillet made can grow it.
+        # (Boxing a fillet's spline faces is slow; boxing all of res took 0.08 s.)
+        new = [f for f in res.faces() if f not in faces]
+        if len(res.edges()) != len({e for f in res.faces() for e in f.edges()}):
+            new = [res]  # free edges outside the faces: box all of it
+        for f in new:
+            a = f.bounding_box()
+            if (a.min.X < b.min.X - 0.01 or a.min.Y < b.min.Y - 0.01 or a.min.Z < b.min.Z - 0.01
+                    or a.max.X > b.max.X + 0.01 or a.max.Y > b.max.Y + 0.01 or a.max.Z > b.max.Z + 0.01):
+                return False
+        return True
     except Exception:
         return False
 
 
-def _try_fillet(base, edges, radius, min_radius):
+def _try_fillet(base, edges, radius, min_radius, measured=None):
     r = radius
+    measured = measured if measured is not None else _measure(base)
     while r >= min_radius - 1e-9:
         try:
             res = base.fillet(r, edges)
-            if _sane(res, base):
+            if _sane(res, base, measured):
                 return res, r
         except Exception:
             pass
@@ -1660,14 +1691,15 @@ def blend(a, b, radius=1.0, min_radius=0.3):
     if not seams:
         print("[blend] the parts do not touch: plain union. Overlap them by 0.5 mm or more")
         return u
-    res, r = _try_fillet(u, seams, radius, min_radius)
+    measured = _measure(u)
+    res, r = _try_fillet(u, seams, radius, min_radius, measured)
     if res is not None:
         print(f"[blend] rounded all {len(seams)} joint edges, r={r:g}")
         return res.clean()
     # Greedy: keep each edge that still rounds together with those already kept.
     kept, best, best_r = [], None, None
     for e in sorted(seams, key=lambda e: -e.length)[:40]:
-        res, r = _try_fillet(u, kept + [e], best_r or radius, min_radius)
+        res, r = _try_fillet(u, kept + [e], best_r or radius, min_radius, measured)
         if res is not None:
             kept, best, best_r = kept + [e], res, r
     if best is None:
@@ -1746,10 +1778,11 @@ def _round(shape, edges, size, minimum, what, op):
     minimum = size / 4 if minimum is None else minimum
     s = size
     crashed = 0
+    measured = _measure(shape)
     while s >= minimum - 1e-9:
         try:
             res = _guarded(lambda: op(shape, s, picked))
-            if _sane(res, shape):
+            if _sane(res, shape, measured):
                 if s < size - 1e-9:
                     warn(f"{what}: {size:g} mm did not fit, used {s:g} mm on {len(picked)} edge(s)")
                 return res
@@ -1761,7 +1794,7 @@ def _round(shape, edges, size, minimum, what, op):
     for e in sorted(picked, key=lambda e: -e.length)[:60]:
         try:
             res = _guarded(lambda: op(shape, minimum, kept + [e]))
-            if _sane(res, shape):
+            if _sane(res, shape, measured):
                 kept, best = kept + [e], res
         except Exception as exc:
             crashed += "crashed" in str(exc)
