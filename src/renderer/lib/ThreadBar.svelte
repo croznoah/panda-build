@@ -1,7 +1,7 @@
 <script>
     import { formatDuration } from "./duration.js";
     import WorkingDots from "./WorkingDots.svelte";
-    import { ArrowLeft, SquarePen, Trash2, MessageSquareText, ChevronRight } from "@lucide/svelte";
+    import { ArrowLeft, SquarePen, Trash2, MessageSquareText } from "@lucide/svelte";
 
     let { action, runStarted, usage, chatList = $bindable(false), threads = [], threadId, runningThread = null, unread = {}, onselect, onnew, ondelete } = $props();
     const stamp = t => t.updated || t.created;
@@ -86,29 +86,30 @@
     <nav class="list" aria-label="Chats in this design">
         {#each groups as [period, chats] (period)}
             <h3>{period}</h3>
-            {#each chats as t (t.id)}
-                <div class="row">
-                    <button class="pick" title={t.title} onclick={() => enter(t.id)}>
-                        <span class="symbol" class:working={runningThread === t.id}>
-                            {#if runningThread === t.id}<WorkingDots size={14} />
-                            {:else}<MessageSquareText size={18} />{/if}
-                            {#if unread[t.id]}<span class="dot" aria-label="Unread"></span>{/if}
-                        </span>
-                        <span class="summary">
-                            <span class="tname">{t.title}</span>
-                            <span class="meta">
-                                {#if runningThread === t.id}<strong>Working</strong><span aria-hidden="true">·</span>{/if}
-                                <time datetime={new Date(stamp(t)).toISOString()}>{lastUsed(stamp(t), period)}</time>
+            <div class="card">
+                {#each chats as t (t.id)}
+                    <div class="row">
+                        <button class="pick" title={t.title} onclick={() => enter(t.id)}>
+                            <span class="symbol" class:working={runningThread === t.id}>
+                                {#if runningThread === t.id}<WorkingDots size={14} />
+                                {:else}<MessageSquareText size={18} />{/if}
+                                {#if unread[t.id]}<span class="dot" aria-label="Unread"></span>{/if}
                             </span>
-                        </span>
-                        <ChevronRight class="arrow" size={16}/>
-                    </button>
-                    <button class="delete" title={runningThread === t.id ? "Stop Panda before deleting this chat" : "Delete"}
-                        aria-label="Delete {t.title}" disabled={runningThread === t.id} onclick={() => ondelete(t.id)}>
-                        <Trash2 size={15} />
-                    </button>
-                </div>
-            {/each}
+                            <span class="summary">
+                                <span class="tname">{t.title}</span>
+                                <span class="meta">
+                                    {#if runningThread === t.id}<strong>Working</strong><span aria-hidden="true">·</span>{/if}
+                                    <time datetime={new Date(stamp(t)).toISOString()}>{lastUsed(stamp(t), period)}</time>
+                                </span>
+                            </span>
+                        </button>
+                        <button class="delete" title={runningThread === t.id ? "Stop Panda before deleting this chat" : "Delete"}
+                            aria-label="Delete {t.title}" disabled={runningThread === t.id} onclick={() => ondelete(t.id)}>
+                            <Trash2 size={15} />
+                        </button>
+                    </div>
+                {/each}
+            </div>
         {:else}
             <p>Send a message to start your first chat.</p>
         {/each}
@@ -236,33 +237,34 @@
         align-items: center;
         gap: 10px;
         color: var(--text-2);
-        font-size: 12.5px;
-        font-weight: 640;
-        margin: 7px 10px 6px;
+        font-size: 14.5px;
+        font-weight: 540;
+        margin: 7px 10px 8px;
     }
-    h3::after {
-        content: "";
-        flex: 1;
-        height: 1px;
-        background: var(--line);
-    }
-    .row + h3 { margin-top: 14px; }
+    .card + h3 { margin-top: 16px; }
     h3:first-child { margin-top: 2px; }
+    /* One rounded card per day, a hairline between its chats. */
+    .card {
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        overflow: hidden;
+        background: var(--bg-1);
+    }
     .row {
         position: relative;
         display: flex;
         align-items: center;
-        border-radius: 14px;
         transition: background .16s;
     }
-    .row:hover, .row:focus-within { background: var(--bg-1); }
+    .row + .row { border-top: 1px solid var(--line-2); }
+    .row:hover, .row:focus-within { background: color-mix(in srgb, var(--text) 5%, var(--bg-1)); }
     .pick {
         width: 100%;
         min-width: 0;
         display: flex;
         align-items: center;
         gap: 9px;
-        padding: 8px 10px;
+        padding: 13px 12px;
         text-align: left;
         border-radius: inherit;
     }
@@ -282,7 +284,7 @@
         top: -2px;
         width: 8px;
         height: 8px;
-        box-shadow: 0 0 0 2px var(--bg);
+        box-shadow: 0 0 0 2px var(--bg-1);
     }
     .summary { flex: 1; min-width: 0; }
     .tname {
@@ -305,7 +307,6 @@
         font-weight: 480;
         color: var(--text-2);
     }
-    .pick :global(.arrow) { color: var(--muted); }
     .delete {
         position: absolute;
         right: 4px;
@@ -315,7 +316,7 @@
         height: 30px;
         border-radius: 50%;
         color: var(--text-2);
-        background: var(--bg-1);
+        background: var(--bg);
         pointer-events: none;
         opacity: 0;
         transition: opacity .15s, background .15s, color .15s;
@@ -324,8 +325,6 @@
         opacity: 1;
         pointer-events: auto;
     }
-    .row :global(.arrow) { transition: opacity 150ms; }
-    .row:hover :global(.arrow), .row:focus-within :global(.arrow) { opacity: 0; }
     .delete:hover:not(:disabled), .delete:focus-visible {
         background: var(--bad-bg);
         color: var(--bad);

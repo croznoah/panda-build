@@ -1,13 +1,8 @@
 <script>
     import { pickInk } from "./pick-color.js";
-    const examples = [
-        { icon: Link2, label: "Recreate from a link", text: "https://www.homedepot.com/p/Everbilt-Black-Gate-Latch-24416/327599434 make a printable version of this latch" },
-        { icon: DraftingCompass, label: "Bracket from a description", text: "A wall mount for a 2-inch PVC pipe with two #8 screw holes and a snap-in clip" },
-        { icon: Cog, label: "Precise mechanical part", text: "A 20-tooth spur gear, module 1.5, 8 mm bore with a 3 mm keyway, 10 mm face width" },
-    ];
     import { tick, untrack } from "svelte";
     import { md } from "./markdown.js";
-    import { Timer, CircleAlert, MessageCircleQuestion, ArrowDown, Link2, DraftingCompass, Cog, MousePointer2, CornerDownRight } from "@lucide/svelte";
+    import { Timer, CircleAlert, MessageCircleQuestion, ArrowDown, History, MousePointer2, CornerDownRight } from "@lucide/svelte";
     import Work from "./Work.svelte";
     import { chatBlocks, groupWork } from "./chat-blocks.js";
     import { formatDuration } from "./duration.js";
@@ -18,7 +13,8 @@
 
     // running: the agent is working in this chat (not another of the design's chats).
     // focus: the id of a message to scroll to and highlight, cleared once shown.
-    let { meta, timeline, running, info, onsend, onstop, draft = $bindable(null), focus = $bindable(null) } = $props();
+    // recent: how many earlier chats the design has; onrecent opens the list of them.
+    let { meta, timeline, running, info, onsend, onstop, recent = 0, onrecent, draft = $bindable(null), focus = $bindable(null) } = $props();
     let scroller, column;
     let pinned = $state(true);
 
@@ -100,15 +96,10 @@
             {#if !timeline.length}
                 <div class="empty">
                     <h3>What are we building?</h3>
-                    <p>Share a link, attach a photo, or describe a part. Panda will model it on the canvas.</p>
-                    <div class="chips">
-                        {#each examples as ex, i}
-                            <div class="chip" style="animation-delay:{80 + i * 60}ms" title={ex.text}>
-                                <ex.icon size={16} />
-                                <span>{ex.label}</span>
-                            </div>
-                        {/each}
-                    </div>
+                    <p>Describe a part, share a link, or attach a photo.</p>
+                    {#if recent && onrecent}
+                        <button class="recent" onclick={onrecent}><History size={15} />Recent chats</button>
+                    {/if}
                 </div>
             {/if}
             {#each rows as block (block.id)}
@@ -221,39 +212,33 @@
     .empty h3 {
         margin: 0;
         font-size: 20px;
-        font-weight: 720;
-        letter-spacing: -0.4px;
+        font-weight: 560;
+        letter-spacing: -0.3px;
         color: var(--text);
     }
     .empty p {
-        margin: 6px 0 22px;
+        margin: 6px 0 0;
         max-width: 310px;
         text-wrap: balance;
         color: var(--text-2);
-        font-size: 13.5px;
+        font-size: 14.5px;
     }
-    .chips {
-        display: grid;
-        width: min(100%, 270px);
-        gap: 8px;
-    }
-    .chip {
-        display: flex;
+    .recent {
+        display: inline-flex;
         align-items: center;
-        gap: 11px;
-        min-height: 42px;
-        padding: 0 13px;
-        border-radius: 13px;
-        border: 1px solid var(--line);
-        box-shadow: var(--shadow-sm);
+        gap: 7px;
+        height: 34px;
+        margin-top: 18px;
+        padding: 0 14px;
+        border-radius: 999px;
+        border: 1px solid var(--line-2);
         color: var(--text-2);
         font-size: 13px;
         font-weight: 560;
-        cursor: default;
-        animation: rise 0.45s var(--ease) both;
+        transition: background .15s, color .15s;
     }
-    .chip span {
-        margin-right: auto;
+    .recent:hover, .recent:focus-visible {
+        background: var(--bg-1);
         color: var(--text);
     }
     .chat {

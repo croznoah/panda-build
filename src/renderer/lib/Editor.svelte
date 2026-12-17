@@ -269,7 +269,9 @@
                         <div class="chat-col" class:overview={chatList}>
                             <ThreadBar {action} {runStarted} {usage} bind:chatList {threads} {threadId} {runningThread} unread={threadUnread} onselect={onthread} onnew={onnewthread} ondelete={ondeletethread} />
                             {#if !chatList}
-                                <Chat {meta} {timeline} running={liveHere} {info} {onsend} {onstop} bind:draft bind:focus={chatFocus} />
+                                <Chat {meta} {timeline} running={liveHere} {info} {onsend} {onstop}
+                                    recent={threads.filter((t) => t.messages > 0 && t.id !== threadId).length} onrecent={() => (chatList = true)}
+                                    bind:draft bind:focus={chatFocus} />
                             {/if}
                         </div>
                     </div>
