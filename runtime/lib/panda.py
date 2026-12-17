@@ -136,6 +136,33 @@ def _watch_run():
     atexit.register(_report_changes)
 
 
+def _report_printing():
+    """[print] lines for printed parts whose shape or pose is new: what the agent would
+    otherwise measure in a script of its own. Only in the agent's terminal: the app
+    rebuilds while the user drags a value and shows printability elsewhere."""
+    if os.environ.get("PANDA_AGENT") != "1":
+        return
+    for info in _manifest:
+        name = info["name"]
+        if info.get("reference") or info.get("copy_of") or not re.match(r"fdm|fff|3d|print|$", str(info.get("process") or "").lower()) or name not in _shapes:
+            continue
+        with open(os.path.join(OUT, "print", f"{name}.stl"), "rb") as f:
+            key = _digest("printing", name, f.read(), info.get("material"))
+        fresh = []
+
+        def measure():
+            import printing
+
+            fresh.append(name)
+            c = printing.check(name, material=info.get("material") or "PLA", bed=(1e9, 1e9, 1e9))
+            return {k: c[k] for k in ("bedContactMM2", "supportMM3", "minWallMM", "grams", "issues")}
+
+        c = _memo("printing", key, measure)
+        if fresh:
+            wall = f", thinnest wall {c['minWallMM']:.2f} mm" if c["minWallMM"] else ""
+            print(f"[print] {name}: {c['bedContactMM2']:.0f} mm2 on the bed, {c['supportMM3'] / 1000:.1f} cm3 of support{wall}, about {c['grams']:.0f} g at 20% infill" + "".join(f" | {i}" for i in c["issues"]))
+
+
 def _report_changes():
     import provenance
 
@@ -151,6 +178,10 @@ def _report_changes():
         _write_design_map()
     except Exception as error:
         print(f"[map] skipped ({type(error).__name__}: {error})")
+    try:
+        _report_printing()
+    except Exception as error:
+        print(f"[print] skipped ({type(error).__name__}: {error})")
     for item in _assembly["hardware"]:
         missing = set(item["parts"]) - {p["name"] for p in _manifest}
         if missing:
@@ -1008,7 +1039,7 @@ def export(shape, name, print_pose=None, color=None, reference=False, label=None
     print(
         f"[export] {name}: {info['size'][0]} x {info['size'][1]} x {info['size'][2]} mm, "
         f"{info['volume_cm3']} cm3, print {pb[0]:.1f} x {pb[1]:.1f} x {pb[2]:.1f}"
-        + (" | " + ", ".join(flags) if flags else " | ok")
+        + (" | " + ", ".join(flags) if flags else " | one valid solid, watertight mesh")
     )
     return info
 
@@ -1301,26 +1332,43 @@ def dfm(name, process="cnc", strict=False, **options):
     return report
 
 
-def requirement(name, value, op, target, unit="", source=""):
-    """Record and print one requirement check, such as
-    requirement("Fits printer bed X", size.X, "<=", 220, "mm", "user").
-    op is <=, <, >=, >, == or "between" (target=(lo, hi)). value=True/False with
-    op="is" records a yes/no check computed in the script. Returns whether it passed."""
+def _check(name, value, op, target, unit="", source=""):
+    """Record one requirement check. Returns whether it passed and the line to print."""
     _begin()
-    if op == "is":
-        ok = bool(value)
+    number = not isinstance(value, str) and type(value).__name__ not in ("bool", "bool_")
+    if op in ("is", "==") and (op == "is" or not number):
+        if not number and not isinstance(value, str):  # yes/no: a target in words just describes it
+            value = bool(value)
+            ok = value == bool(target) if type(target).__name__ in ("bool", "bool_") else value
+        elif number and not isinstance(target, (str, type(None), bool)):
+            ok = abs(float(value) - float(target)) <= 1e-6
+        elif target is None or isinstance(target, bool):
+            ok = bool(value) == (target is not False)
+        else:
+            ok = str(value) == str(target)
     else:
         if op not in _OPS:
             raise ValueError(f"op must be one of {list(_OPS)} or 'is'")
+        if isinstance(value, str):
+            raise ValueError(f"requirement({name!r}): {value!r} is text, so compare it with op 'is'")
         ok = bool(_OPS[op](float(value), target))
-    shown = value if isinstance(value, bool) else round(float(value), 3)
+    shown = value if isinstance(value, (str, bool)) else round(float(value), 3)
     entry = {"name": str(name)[:80], "value": shown, "op": op, "target": target, "unit": unit, "source": str(source)[:40], "passed": ok}
     _requirements[:] = [r for r in _requirements if r["name"] != entry["name"]] + [entry]
     with open(os.path.join(OUT, "requirements.json"), "w") as f:
         json.dump(_requirements, f, indent=1)
     tgt = f"{target[0]} to {target[1]}" if op == "between" else target
-    rule = "" if op == "is" else f" ({op} {tgt} {unit})".replace(" )", ")")
-    print(f"[requirement] {'PASS' if ok else 'FAIL'} {name}: {shown}{' ' + unit if unit and op != 'is' else ''}{rule}")
+    rule = (f" (== {target})" if isinstance(target, str) and not isinstance(shown, bool) else "") if op == "is" else f" ({op} {tgt} {unit})".replace(" )", ")")
+    return ok, (f"[requirement] {'PASS' if ok else 'FAIL'} {name}: {shown}{' ' + unit if unit and op != 'is' else ''}{rule}")
+
+
+def requirement(name, value, op, target, unit="", source=""):
+    """Record and print one requirement check, such as
+    requirement("Fits printer bed X", size.X, "<=", 220, "mm", "user").
+    op is <=, <, >=, >, == or "between" (target=(lo, hi)). value=True/False with
+    op="is" records a yes/no check; with text it compares names (material). Returns whether it passed."""
+    ok, line = _check(name, value, op, target, unit, source)
+    print(line)
     return ok
 
 
@@ -1483,9 +1531,28 @@ def holes(shape, min_d=0.5, max_d=200):
             same["length"] = max(same["length"], h["length"])
         else:
             merged.append(dict(h))
-    for h in merged:
-        print(f"[holes] {h['kind']} d{h['d']} axis {h['axis']} through {h['at']}")
+    _print_holes(merged)
     return merged
+
+
+_holes_shown = set()
+
+
+def _print_holes(found):
+    """One line per kind, size and direction. The caller has every entry; a model with
+    many rounded edges or a call per check would otherwise print hundreds of lines."""
+    groups = {}
+    for h in found:
+        axis = [abs(v) for v in h["axis"]]
+        way = "XYZ"[axis.index(max(axis))] if max(axis) > 0.9999 else str(h["axis"])
+        groups.setdefault((h["kind"] != "hole", h["d"], way), []).append(h["at"])
+    for (boss, d, way), at in sorted(groups.items(), key=lambda g: (g[0][0], g[0][1], g[0][2])):
+        shown = at[:4 if boss else 8]
+        line = (f"[holes] {'boss' if boss else 'hole'} d{d}" + (f" x{len(at)}" if len(at) > 1 else "") + f" along {way} at "
+                + ", ".join("(" + ", ".join(f"{v + 0:g}" for v in p) + ")" for p in shown) + (f" +{len(at) - len(shown)} more" if len(at) > len(shown) else ""))
+        if line not in _holes_shown:
+            _holes_shown.add(line)
+            print(line)
 
 
 def _overlap(a, b, quiet=True):
@@ -2310,8 +2377,13 @@ def hardware(name, qty=1, spec=None, note=None, *, parts=(), points=(), dimensio
             if not results:
                 with open(os.path.join(OUT,"requirements.json"),"w") as f:
                     json.dump(_requirements,f,indent=1)
-        for label, passed in results.items():
-            requirement(prefix + entry["name"] + " · " + label, passed, "is", True, source=entry["catalog_id"])
+        lines = {label: _check(prefix + entry["name"] + " · " + label, passed, "is", True, source=entry["catalog_id"]) for label, passed in results.items()}
+        fine = [label for label, (ok, _) in lines.items() if ok]
+        if fine:
+            print(f"[requirement] PASS {prefix}{entry['name']} · {', '.join(fine)}: True")
+        for ok, line in lines.values():
+            if not ok:
+                print(line)
     _assembly["hardware"] = [h for h in _assembly["hardware"] if identity(h) != identity(entry)] + [entry]
     _save_assembly()
     return entry

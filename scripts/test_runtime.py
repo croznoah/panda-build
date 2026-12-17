@@ -18,8 +18,8 @@ LIB = ROOT / "runtime/lib"
 sys.path.insert(0, str(LIB))
 
 
-def run(cwd, source="model.py"):
-    env = {**os.environ, "PYTHONPATH": str(LIB)}
+def run(cwd, source="model.py", **extra):
+    env = {**os.environ, "PYTHONPATH": str(LIB), **extra}
     r = subprocess.run([sys.executable, source], cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
     if r.returncode:
         raise AssertionError(f"{source} failed:\n{r.stdout}\n{r.stderr}")
@@ -498,6 +498,117 @@ class EditingTests(unittest.TestCase):
         self.assertIn("A = 12.5", out)
         self.assertIn("N = 4", out)
         self.assertIn("B = A * 2", out)
+
+
+class AgentOutputTests(unittest.TestCase):
+    """What the agent reads, so that it needs no look-ups of its own."""
+
+    def test_listed_signatures_match_the_code(self):
+        import importlib
+        import inspect
+        import re
+
+        text = (ROOT / "runtime/skills/structure.md").read_text()
+        section = text.split("# Signatures\n", 1)[1].split("\n# ", 1)[0]
+        listed = re.findall(r"^(\w+)\.(\w+)(\(.*?\))(?:   #.*)?$", section, re.M)
+        self.assertGreater(len(listed), 18)
+        for module, name, signature in listed:
+            with self.subTest(f"{module}.{name}"):
+                real = inspect.signature(getattr(importlib.import_module(module), name))
+                self.assertEqual(signature, str(real))
+
+    def test_listed_return_values_match_the_code(self):
+        import calcs
+        import standards
+        from build123d import Box, Cylinder, Pos
+        import features
+        import panda
+
+        r = calcs.cantilever(50, 60, calcs.rect(20, 6), "PETG")
+        self.assertLessEqual({"stress_MPa", "deflection_mm", "safety_factor"}, set(r))
+        m = standards.metric("M4")
+        self.assertTrue(m.clearance["normal"] and m.head["d"] and m.head["height"] and m.nut["across_corners"] and m.washer["thickness"])
+        with TemporaryDirectory() as d, chdir(d):
+            self.assertEqual(panda.clearance(Box(10, 10, 10), Pos(4, 0, 0) * Box(10, 10, 10)), 0)
+            hole = panda.holes(Box(20, 20, 5) - Cylinder(2, 5))[0]
+        self.assertLessEqual({"d", "kind", "axis", "at", "length"}, set(hole))
+        for tool in (features.screw_hole("M4", 12), features.nut_trap("M4", 4, through=8)):
+            self.assertAlmostEqual(tool.bounding_box().max.Z, 0, delta=0.02)
+            self.assertAlmostEqual(tool.bounding_box().min.Z, -12, delta=0.02)
+
+    def test_requirements_take_names_and_yes_no(self):
+        import numpy as np
+        import panda
+
+        with TemporaryDirectory() as d, chdir(d):
+            Path("out").mkdir()
+            req = panda.requirement
+            self.assertTrue(req("Material", "PETG", "is", "PETG"))
+            self.assertTrue(req("Material again", "PETG", "==", "PETG"))
+            self.assertFalse(req("Wrong material", "PLA", "is", "PETG"))
+            self.assertTrue(req("One solid", np.bool_(True), "is", True))
+            self.assertFalse(req("Clears", False, "is", True))
+            self.assertFalse(req("Overlaps", True, "is", False))
+            self.assertTrue(req("No overlap", False, "is", False))
+            self.assertTrue(req("Screws", 4, "is", 4))
+            self.assertFalse(req("Too few screws", 3, "is", 4))
+            self.assertTrue(req("Width", 60.0, "==", 60))
+            with self.assertRaisesRegex(ValueError, "is text"):
+                req("Width in words", "wide", ">=", 4)
+            saved = {r["name"]: r for r in json.loads(Path("out/requirements.json").read_text())}
+            self.assertEqual((saved["Wrong material"]["value"], saved["Wrong material"]["passed"]), ("PLA", False))
+
+    def test_print_report_only_for_the_agent_and_new_shapes(self):
+        with TemporaryDirectory() as d:
+            write(d, PROJECT)
+            self.assertNotIn("[print]", run(d))
+            first = run(d, PANDA_AGENT="1")
+            self.assertRegex(first, r"\[print\] plate: \d+ mm2 on the bed, 0.0 cm3 of support, thinnest wall \d")
+            self.assertIn("one valid solid, watertight mesh", first)
+            self.assertNotIn("[print]", run(d, PANDA_AGENT="1"))
+
+    def test_holes_and_hardware_print_one_line_each_kind(self):
+        import contextlib
+        import io
+        from build123d import Box, Cylinder, Pos
+        import panda
+
+        with TemporaryDirectory() as d, chdir(d):
+            plate = Box(60, 60, 4)
+            for x in (-20, 0, 20):
+                for y in (-20, 0, 20):
+                    plate -= Pos(x, y, 0) * Cylinder(1.7, 4)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(len(panda.holes(plate)), 9)
+                self.assertEqual(len(panda.holes(plate)), 9)
+            self.assertRegex(out.getvalue(), r"^\[holes\] hole d3\.4 x9 along Z at \(-20, -20, \S+\), .* \+1 more\n$")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                panda.export(plate, "plate")
+                panda.hardware("screw.socket_head.M3x8", 2, parts=["plate"], points=[(-20, -20, 2), (20, 20, 2)], fit=dict(depth=4, head=True))
+                panda.hardware("screw.socket_head.M3x8", 2, parts=["plate"], points=[(-20, -20, 2), (10, 10, 2)], fit=dict(depth=4))
+            lines = [l for l in out.getvalue().splitlines() if l.startswith("[requirement]")]
+            self.assertEqual(sum("PASS" in l for l in lines), 2)
+            self.assertTrue(any("FAIL" in l and "cut clear" in l for l in lines))
+            saved = [r["name"] for r in json.loads(Path("out/requirements.json").read_text())]
+            self.assertTrue(len(saved) >= 3 and all(n.count(" · ") == 2 for n in saved), saved)
+
+    def test_sweep_says_where_and_why_a_range_fails(self):
+        with TemporaryDirectory() as d:
+            write(d, {
+                "params.py": "W = 60.0  # [mm] Width (40..120)\n",
+                "model.py": """
+                    from build123d import Box
+                    from params import W
+                    import panda
+                    panda.export(Box(W, 20, 5), "bar")
+                    panda.requirement("Fits the slot", W, "<=", 100, "mm")
+                    """,
+            })
+            run(d)
+            r = subprocess.run([sys.executable, "-W", "ignore", "-m", "sweep"], cwd=d, env={**os.environ, "PYTHONPATH": str(LIB)}, check=True, capture_output=True, text=True, timeout=120)
+            self.assertRegex(r.stdout, r"\[sweep\] W = 60\.0 works from 40\S* to \d+\S*; at 120\S*: .*Fits the slot")
 
 
 if __name__ == "__main__":

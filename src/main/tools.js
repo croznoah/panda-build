@@ -52,11 +52,15 @@ const THEN_RENDER = {
 };
 const THEN_RUN = { type: "string", description: "Command to run next if every edit in this response applied, normally: python model.py" };
 
+/** The skills a call asks for (older chats name a single one). */
+export const skillNames = (args) => [...new Set([args?.names ?? args?.name ?? []].flat().map(String))];
+
 /** The single actions one tool call stands for, in order. */
 export function chain(name, args) {
-    const { also, run, render, ...own } = args;
+    const { also, run, render, notes, ...own } = args;
     const steps = [{ name, args: own }];
-    if (name === "edit_file") for (const e of Array.isArray(also) ? also : []) steps.push({ name, args: { path: e?.path, edits: e?.edits } });
+    if (name === "plan_parts" && notes) steps.unshift({ name: "write_file", args: { path: "notes.md", content: String(notes) } });
+    if (["edit_file", "write_file"].includes(name)) for (const e of Array.isArray(also) ? also : []) steps.push({ name, args: { ...e } });
     if (["edit_file", "write_file"].includes(name) && run) steps.push({ name: "bash", args: { command: String(run) } });
     if (["edit_file", "write_file", "bash"].includes(name) && render && typeof render === "object") steps.push({ name: "render", args: render });
     return steps;
@@ -105,7 +109,7 @@ export const TOOLS = [
         { command: { type: "string" }, timeout: { type: "integer", description: "Seconds, default 120, max 600." }, render: THEN_RENDER },
         ["command"],
     ),
-    fn("write_file", "Create a text file in the project, or replace one whose lines mostly change. For anything less use edit_file.", { path: { type: "string" }, content: { type: "string" }, run: THEN_RUN, render: THEN_RENDER }, ["path", "content"]),
+    fn("write_file", "Create a text file in the project, or replace one whose lines mostly change. For anything less use edit_file. Send all the files of a design in one call: the others in also, then run and render.", { path: { type: "string" }, content: { type: "string" }, also: { type: "array", description: "More files to write in the same step.", items: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] } }, run: THEN_RUN, render: THEN_RENDER }, ["path", "content"]),
     fn(
         "edit_file",
         "Apply exact find/replace edits to a text file, in order. Each find must match exactly once: include enough surrounding text. If one does not match, none are applied to that file. Do a whole change in one call: the other files it touches in also, then run and render.",
@@ -126,8 +130,9 @@ export const TOOLS = [
     ),
     fn(
         "plan_parts",
-        "Show the user your plan on the model canvas before the geometry exists: each part as a labelled box at its planned size and place. Call it once the plan in notes.md is settled, before writing the parts, and again if parts are added, removed or resized a lot. Use the exact names you will pass to panda.export, so each box gives way to its part once it is built.",
+        "Show the user your plan on the model canvas before the geometry exists: each part as a labelled box at its planned size and place, and write notes.md with the notes it rests on. Call it once the plan is settled, before writing the parts, and again if parts are added, removed or resized a lot. Use the exact names you will pass to panda.export, so each box gives way to its part once it is built.",
         {
+            notes: { type: "string", description: "The full text of notes.md (requirements, sources, plan), written first." },
             parts: {
                 type: "array",
                 maxItems: 24,
@@ -206,10 +211,10 @@ export const TOOLS = [
         ? [
               fn(
                   "skill",
-                  "Load a skill: a short guide with tested recipes for one kind of modeling. Load the ones that fit before you write the parts. Available:\n" +
+                  "Load skills: short guides with tested recipes for one kind of modeling. Load all the ones that fit in one call, before you write the parts. Available:\n" +
                       SKILLS.map((k) => `- ${k.name}: ${k.description}`).join("\n"),
-                  { name: { type: "string", enum: SKILLS.map((k) => k.name) } },
-                  ["name"],
+                  { names: { type: "array", items: { type: "string", enum: SKILLS.map((k) => k.name) }, minItems: 1 } },
+                  ["names"],
               ),
           ]
         : []),
@@ -331,7 +336,7 @@ export function describe(name, args) {
         case "render":
             return { label: "Rendering", detail: [args.layout === "print" ? "print layout" : "", args.section ? `section ${args.section.axis}=${args.section.at}` : "", args.focus ? "zoomed" : "", args.reference ? "vs reference" : ""].filter(Boolean).join(", ") };
         case "skill":
-            return { label: "Reading skill", detail: args.name };
+            return { label: "Reading skill", detail: skillNames(args).join(", ") };
         case "compare":
             return { label: "Comparing", detail: `${args.view || ""} overlay on ${args.image || ""}${args.crop ? " (zoomed)" : ""}` };
         case "rectify":
@@ -457,7 +462,7 @@ export async function runTool(name, args, ctx) {
             const stop = ctx.onProgress ? watchProgress(dir, ctx.onProgress) : null;
             let r;
             try {
-                r = await sandbox.run(dir, String(args.command || ""), { timeoutMs, signal });
+                r = await sandbox.run(dir, String(args.command || ""), { timeoutMs, signal, env: { PANDA_AGENT: "1" } });
             } finally {
                 stop?.();
             }
@@ -557,9 +562,12 @@ export async function runTool(name, args, ctx) {
             return { text: r.text + note, images: [{ buffer: r.buffer, caption: "Overlay: " + r.caption }], ok: true };
         }
         case "skill": {
-            const k = SKILLS.find((x) => x.name === args.name);
-            if (!k) return { text: `No skill named ${args.name}. Available: ${SKILLS.map((x) => x.name).join(", ")}`, ok: false };
-            return { text: fs.readFileSync(k.file, "utf8").replace(/^---\n[\s\S]*?\n---\n/, ""), ok: true };
+            const asked = skillNames(args);
+            const found = SKILLS.filter((k) => asked.includes(k.name));
+            const unknown = asked.filter((n) => !found.some((k) => k.name === n));
+            const missing = unknown.length || !asked.length ? `No skill named ${unknown.join(", ") || "that"}. Available: ${SKILLS.map((x) => x.name).join(", ")}` : "";
+            const guides = found.map((k) => (asked.length > 1 ? `===== Skill: ${k.name} =====\n` : "") + fs.readFileSync(k.file, "utf8").replace(/^---\n[\s\S]*?\n---\n/, ""));
+            return { text: [...guides, missing].filter(Boolean).join("\n\n"), ok: found.length > 0 };
         }
         case "rectify": {
             const rel = String(args.image || "");

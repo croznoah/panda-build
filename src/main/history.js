@@ -31,6 +31,8 @@ const parse = (text) => {
     }
 };
 
+const listOf = (v) => (Array.isArray(v) ? v : []);
+
 /** Tool calls by id, and for each file the index of the message that last wrote it whole. */
 function survey(history) {
     const calls = new Map();
@@ -39,7 +41,7 @@ function survey(history) {
         for (const c of m.tool_calls || []) {
             const args = parse(c.function.arguments);
             calls.set(c.id, { name: c.function.name, args });
-            if (c.function.name === "write_file" && args?.path) written.set(path.normalize(args.path), i);
+            if (c.function.name === "write_file" && args) for (const f of [args, ...listOf(args.also)]) if (f?.path) written.set(path.normalize(String(f.path)), i);
         }
     });
     return { calls, written };
@@ -50,22 +52,18 @@ function shortCall(call, index, written) {
     if (!args) return call;
     const { name } = call.function;
     // File text that a later write_file replaced is out of date; the rest still describes the file.
-    const stale = args.path && written.get(path.normalize(String(args.path))) > index;
+    const stale = (f, size) => size > 400 && f?.path && written.get(path.normalize(String(f.path))) > index;
+    const all = (shorten) => ({ ...shorten(args), ...(Array.isArray(args.also) ? { also: args.also.map(shorten) } : {}) });
     let next = null;
-    if (name === "write_file" && stale && String(args.content).length > 400) next = { ...args, content: omitted(args.content, "The file was rewritten later.") };
-    if (name === "edit_file") {
-        const shorten = (e) => {
-            const old = e?.path && written.get(path.normalize(String(e.path))) > index && JSON.stringify(e.edits || []).length > 400;
-            return old ? { ...e, edits: [{ find: omitted(JSON.stringify(e.edits, null, 1), "The file was rewritten later."), replace: "" }] } : e;
-        };
-        next = { ...shorten(args), ...(Array.isArray(args.also) ? { also: args.also.map(shorten) } : {}) };
-    }
+    if (name === "write_file") next = all((f) => (stale(f, String(f?.content).length) ? { ...f, content: omitted(f.content, "The file was rewritten later.") } : f));
+    if (name === "edit_file")
+        next = all((f) => (stale(f, JSON.stringify(f?.edits || []).length) ? { ...f, edits: [{ find: omitted(JSON.stringify(f.edits, null, 1), "The file was rewritten later."), replace: "" }] } : f));
     if (name === "bash" && String(args.command).length > 1800) next = { ...args, command: String(args.command).slice(0, 900) + "\n" + omitted(args.command.slice(900), "The rest of the command.") };
     return next ? { ...call, function: { ...call.function, arguments: JSON.stringify(next) } } : call;
 }
 
 function shortResult(text, call) {
-    if (call?.name === "skill" && text.length > 400) return `[The ${call.args?.name} skill was shown here and is trimmed now. Load it again before work it covers.]`;
+    if (call?.name === "skill" && text.length > 400) return `[The ${[call.args?.names ?? call.args?.name].flat().join(", ")} skill was shown here and is trimmed now. Load it again before work it covers.]`;
     if (text.length <= 1800) return text;
     // A command's last lines hold its results; a page or a file starts with what matters.
     if (["bash", "edit_file", "write_file"].includes(call?.name)) return text.slice(0, 500) + "\n... [older output trimmed] ...\n" + text.slice(-900);

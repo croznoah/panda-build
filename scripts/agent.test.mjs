@@ -224,8 +224,8 @@ test("older messages are shortened without losing what still holds", () => {
     const picture = (text, n) => ({ role: "user", content: [{ type: "text", text }, ...Array.from({ length: n }, (_, i) => ({ type: "image_url", image_url: { url: `panda:${text.slice(0, 3)}${i}.jpg` } }))] });
     const history = [
         picture("Copy this hook", 2),
-        calls("a", "skill", { name: "structure" }), result("a", long("guide")),
-        calls("b", "write_file", { path: "model.py", content: long("old") }), result("b", "Wrote model.py"),
+        calls("a", "skill", { names: ["structure", "hardware"] }), result("a", long("guide")),
+        calls("b", "write_file", { path: "params.py", content: long("size"), also: [{ path: "model.py", content: long("old") }] }), result("b", "Wrote model.py"),
         calls("c", "edit_file", { path: "./model.py", edits: [{ find: long("old"), replace: "x" }] }), result("c", "Applied"),
         calls("d", "write_file", { path: "model.py", content: long("new") }), result("d", "Wrote model.py"),
         calls("e", "edit_file", { path: "model.py", edits: [{ find: long("new"), replace: "y" }] }), result("e", "Applied"),
@@ -237,8 +237,9 @@ test("older messages are shortened without losing what still holds", () => {
     const sent = materialize(".", history, 15, false);
     assert.equal(JSON.stringify(history), whole, "the saved history is untouched");
     const args = (i) => JSON.parse(sent[i].tool_calls[0].function.arguments);
-    assert.match(sent[2].content, /structure skill .* Load it again/);
-    assert.ok(args(3).content.startsWith(OMITTED) && args(5).edits[0].find.startsWith(OMITTED), "a file's replaced text goes");
+    assert.match(sent[2].content, /structure, hardware skill .* Load it again/);
+    assert.equal(args(3).content, long("size"), "a file written with it stays");
+    assert.ok(args(3).also[0].content.startsWith(OMITTED) && args(5).edits[0].find.startsWith(OMITTED), "a file's replaced text goes");
     assert.equal(args(7).content, long("new"), "its latest text stays");
     assert.equal(args(9).edits[0].find, long("new"));
     assert.ok(sent[12].content.length < 1600 && sent[12].content.endsWith("volume 42 cm3\n[exit 0]"));
@@ -369,4 +370,41 @@ test("one call edits several files, builds and renders, and stops at the first f
     assert.deepEqual(one.content.slice(1).map((p) => p.type), ["text", "image_url"]);
     assert.equal(two.content.match(/Skipped because/g).length, 2);
     assert.deepEqual(state.timeline.filter((i) => i.kind === "tool").map((i) => i.name + " " + i.status), ["edit_file done", "edit_file done", "bash done", "render done", "edit_file failed"]);
+});
+
+test("a new design's plan, files, build and render fit in two calls, and skills load together", async t => {
+    const { chain, describe, runTool, SKILLS } = await import("../src/main/tools.js");
+    const names = (steps) => steps.map((s) => s.name + (s.args.path ? " " + s.args.path : ""));
+    const plan = chain("plan_parts", { notes: "# Plan", parts: [{ name: "lid" }] });
+    assert.deepEqual(names(plan), ["write_file notes.md", "plan_parts"]);
+    assert.deepEqual(plan[1].args, { parts: [{ name: "lid" }] });
+    assert.deepEqual(names(chain("plan_parts", { parts: [] })), ["plan_parts"]);
+    const files = chain("write_file", { path: "params.py", content: "W = 3\n", also: [{ path: "parts/lid.py", content: "pass\n" }, { path: "model.py", content: "import panda\n" }], run: "python model.py", render: {} });
+    assert.deepEqual(names(files), ["write_file params.py", "write_file parts/lid.py", "write_file model.py", "bash", "render"]);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "panda-new-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    for (const s of files.slice(0, 3)) assert.equal((await runTool(s.name, s.args, { dir })).ok, true);
+    assert.equal(fs.readFileSync(path.join(dir, "parts/lid.py"), "utf8"), "pass\n");
+
+    const skill = (args) => runTool("skill", args, { dir });
+    const both = await skill({ names: ["structure", "engineering"] });
+    assert.ok(both.ok && both.text.includes("===== Skill: engineering =====") && both.text.includes("===== Skill: structure =====") && !both.text.includes("description:"));
+    assert.equal(describe("skill", { names: ["structure", "engineering"] }).detail, "structure, engineering");
+    assert.equal((await skill({ name: "structure" })).text, (await skill({ names: ["structure"] })).text, "older chats name one");
+    const partly = await skill({ names: ["structure", "gears"] });
+    assert.ok(partly.ok && partly.text.includes("No skill named gears. Available: "));
+    assert.equal((await skill({})).ok, false);
+    assert.ok(SKILLS.some((k) => k.name === "simulation-special"));
+});
+
+test("the agent's commands are marked for the runtime without showing it to the user", async t => {
+    const { Sandbox } = await import("../src/main/sandbox.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "panda-env-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const sandbox = new Sandbox({ runtimeDir: path.resolve("runtime") });
+    if (!sandbox.available()) return t.skip("no CAD runtime");
+    let shown = "";
+    const r = await sandbox.run(dir, "echo mode=$PANDA_AGENT", { env: { PANDA_AGENT: "1" }, onOutput: (s) => (shown += s), warm: false });
+    assert.match(r.output, /mode=1/);
+    assert.doesNotMatch(shown, /export/);
 });

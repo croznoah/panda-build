@@ -7,6 +7,7 @@
 // draws with three.js; there is no window here). Scores: the case's own check,
 // which files changed, which parts' geometry changed, cost and time.
 // --dry builds the baselines and prints each case's message and selection only.
+import { planParts } from "../src/main/progress.js";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -154,7 +155,7 @@ for (const c of cases) {
     const tools = [];
     const ctx = {
         dir, sandbox, render: render(dir),
-        onOutput() {}, plan() {}, currentPlan: () => null, onImage() {}, onBuild() {},
+        onOutput() {}, plan: planParts, currentPlan: () => null, onImage() {}, onBuild() {},
         onTool: (name, a) => tools.push(name === "bash" ? `bash(${String(a.command).slice(0, 60)})` : name === "read_file" || name === "edit_file" || name === "write_file" ? `${name}(${a.path}${a.offset ? `:${a.offset}+${a.limit ?? ""}` : ""})` : name),
     };
     const started = Date.now();

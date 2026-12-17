@@ -4,17 +4,23 @@
 // its checks, cost, time and steps, how the parts are split into features, and
 // what lint finds. Runs the same way against an older commit (copy this file and
 // scripts/bench-render.py into a worktree of it) to compare before and after.
+import { planParts } from "../src/main/progress.js";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { runTurn } from "../src/main/agent.js";
 import { Sandbox } from "../src/main/sandbox.js";
 
+// Easy to complex.
 const PROMPTS = {
+    "headphone-hook":
+        "Design a headphone hook that screws under a desk with two M4 wood screws. The headband is 40 mm wide. Print in PLA.",
     "broom-holder":
         "Design a wall-mounted holder for a 28 mm diameter broom handle: a back plate with two countersunk M4 screw holes and a C-shaped clip that grips the handle. Print in PETG.",
     "pcb-enclosure":
         "Design an enclosure for a 70 x 50 mm circuit board, 20 mm tall with components: a box with four M3 standoffs for the board, a USB-C cutout on one end, vent slots, and a lid held by four M3 screws. Print in PLA.",
+    "bench-vise":
+        "Design a small 3D-printed bench vise that clamps to a desk edge up to 40 mm thick. Jaws 60 mm wide that open from 0 to 50 mm, driven by an M8 threaded rod with a printed knob, the moving jaw guided so it cannot twist. It should hold a part with 100 N of clamping force. Print in PETG on a 220 x 220 x 250 mm printer.",
 };
 
 const args = process.argv.slice(2);
@@ -123,11 +129,30 @@ for (const name of names) {
     const dir = path.join(runDir, name);
     fs.mkdirSync(path.join(dir, ".panda"), { recursive: true });
     const store = fakeStore(dir);
-    const ctx = { dir, sandbox, render: render(dir), onOutput() {}, plan() {}, currentPlan: () => null, onImage() {}, onBuild() {}, onTool() {} };
+    const ctx = { dir, sandbox, render: render(dir), onOutput() {}, plan: planParts, currentPlan: () => null, onImage() {}, onBuild() {}, onTool() {} };
     const started = Date.now();
     let totals, error = null;
+    // Per request: cost, tokens and seconds; and the seconds each tool took.
+    const steps = [], tools = {}, running = new Map();
+    let last = { cost: 0, prompt: 0, cached: 0, completion: 0 }, toolSeconds = 0, stepStart = Date.now(), toolsAtStep = 0;
+    const emit = (e) => {
+        if (e.kind === "item" && e.item.kind === "tool") running.set(e.item.id, [e.item.name, Date.now()]);
+        if (e.kind === "update" && running.has(e.id) && e.patch.status) {
+            const [tool, t] = running.get(e.id);
+            running.delete(e.id);
+            toolSeconds += (Date.now() - t) / 1000;
+            tools[tool] = (tools[tool] || 0) + (Date.now() - t) / 1000;
+        }
+        if (e.kind === "usage") {
+            const d = Object.fromEntries(Object.keys(last).map((k) => [k, e.totals[k] - last[k]]));
+            steps.push({ ...d, model: +((Date.now() - stepStart) / 1000 - (toolSeconds - toolsAtStep)).toFixed(1) });
+            last = { ...e.totals };
+            stepStart = Date.now();
+            toolsAtStep = toolSeconds;
+        }
+    };
     try {
-        totals = await runTurn({ store, projectId: "bench", text: PROMPTS[name], context: "", ctx, apiKey, emit() {}, signal: AbortSignal.timeout(30 * 60000), budget, effort, ...(model ? { model } : {}) });
+        totals = await runTurn({ store, projectId: "bench", text: PROMPTS[name], context: "", ctx, apiKey, emit, signal: AbortSignal.timeout(30 * 60000), budget, effort, ...(model ? { model } : {}) });
     } catch (e) {
         error = e.message;
     }
@@ -145,11 +170,12 @@ for (const name of names) {
     const result = {
         prompt: name, builds: final.code === 0, parts: parts.length, checks: `${reqs.filter((r) => r.passed).length}/${reqs.length}`,
         warnings, lint: lintCount(dir), structure: structure(dir), cost: totals?.cost ?? null,
-        seconds: Math.round((Date.now() - started) / 1000), steps: totals?.steps ?? null, error,
+        seconds: Math.round((Date.now() - started) / 1000), steps: totals?.steps ?? null, toolSeconds: Math.round(toolSeconds),
+        cached: totals?.prompt ? +(totals.cached / totals.prompt).toFixed(2) : null, completion: totals?.completion ?? null, error,
     };
     results.push(result);
     const reply = store.state.timeline.filter((i) => i.kind === "assistant").at(-1)?.text || "";
-    fs.writeFileSync(path.join(dir, "bench-result.json"), JSON.stringify({ ...result, reply, history: store.state.history }, null, 1));
+    fs.writeFileSync(path.join(dir, "bench-result.json"), JSON.stringify({ ...result, reply, toolSeconds: tools, requests: steps, history: store.state.history }, null, 1));
     console.log(JSON.stringify(result));
 }
 console.log("\n| Prompt | Builds | Parts | Checks | Warnings | Lint | Features | Cost | Time | Steps |\n| --- | --- | ---: | --- | ---: | ---: | --- | ---: | ---: | ---: |");

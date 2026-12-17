@@ -20,7 +20,7 @@ HINGE_Z = BOX_H + HINGE_D / 2  # worked out: shown read-only
 - Comment: [unit] Short name (min..max) then the source: # [mm] Rod diameter (6..12) drawing. The short name is the row label, so keep it under 30 characters, plain English, no value in it.
 - Values the user may change are plain numbers. Anything computed from others is an expression; the panel shows it read-only.
 - Integers stay integers (KNUCKLES = 3, not 3.0). Ranges are the values the design still builds and works across.
-- Test the ranges before you finish: python -W ignore -m sweep builds the design at each range's ends (in parallel, about a second a build) and prints the ones that break a check, split the part or fail to build, with the value where they stop working. Fix the design so the range holds, or narrow the range to what works. The app runs the same check and shows the user ranges that don't hold.
+- Test the ranges before you finish: python -W ignore -m sweep builds the design at each range's ends (in parallel, about a second a build) and prints the ones that break a check, split the part or fail to build, why, and the range that works. Fix the design so the range holds, or narrow the range to what works. The app runs the same check and shows the user ranges that don't hold.
 - Comment worked-out values too (# [mm] Hinge axis height): the comment is the row label. Without one the panel spells the name out (BOX_D reads "Box depth"), which can guess wrong.
 - Only numbers here. Strings, tuples and shapes go in the part files.
 
@@ -77,6 +77,7 @@ panda.export(shapes["lid"], "lid", label="Lid", print_pose=...)
 
 # What each run tells you
 - [changes] after each run compares with the last good run, part by part and feature by feature: "lid: lip: 4 faces moved · size Z +1.00 mm", "box: unchanged". After an edit, check it against what was asked. A part or feature that changed and should not have is a bug: fix it or say why. A refactor (splitting build() into features, renaming, moving code) must say "rebuilt, no geometry change".
+- [export] ends with "one valid solid, watertight mesh" or what is wrong. [print] gives each new or changed printed part's bed contact, support volume, thinnest wall and weight in its print_pose. Both are measured: no separate printing.check or trimesh script is needed unless you are comparing orientations.
 - [lint] lines flag habits that break small edits: position-based selection, numbers that should be parameters, comments with values, long functions, sizes worked out in two files. Fix them in the code you touch.
 - out/design_map.md lists every part's features with their line ranges, docs and parameters, then joints and checks. Read it first on a design you didn't just write, then open only the lines you need.
 
@@ -114,6 +115,33 @@ knurl(30, 12); spur_gear(module=1.5, teeth=20, thickness=8, bore=5)
 emboss_text(lid, "OPEN", at=(0, 0, 3), cut=True)
 Reference hardware to show in assemblies (export with reference=True): screw("M4", 16), nut("M4"), washer("M4"), bearing_body("608").
 Threads under M6 print poorly: use screw_hole plus a nut trap or an insert instead, and say why.
+
+# Signatures
+Exact for this install (tests compare them with the code), so use them without inspecting the modules. Tools to cut sit on z=0 and go down; solids to add start at z=0 and go up.
+panda.export(shape, name, print_pose=None, color=None, reference=False, label=None, material=None, process=None, group=None, face_params=None)
+panda.requirement(name, value, op, target, unit='', source='')   # op <=, <, >=, >, ==, between (target=(lo, hi)); "is" for True/False and for names: ("Material", MAT, "is", "PETG")
+panda.min_wall(name, minimum, label=None, samples=1500)   # mm; name is an export; records the requirement itself
+panda.clearance(a, b, name_a='a', name_b='b')   # mm between two shapes, 0 when they touch or overlap
+panda.interference(a, b, name_a='a', name_b='b', tolerance=0.01)   # mm3 of overlap
+panda.joint(name, parent, child, kind='revolute', origin=(0, 0, 0), axis=(0, 0, 1), range=(0, 90), rest=0.0, label=None, follows=None, ratio=1.0)   # kind revolute or slider
+panda.motion_check(name, steps=12, ignore=(), tolerance=0.5, refine=3)   # {"clear": bool, "clashes": [...], "min_gap": mm}; ignore= exports meant to touch
+panda.hardware(name, qty=1, spec=None, note=None, *, parts=(), points=(), dimensions=None, fit=None)
+panda.holes(shape, min_d=0.5, max_d=200)   # [{"d", "kind": "hole" or "boss", "axis", "at", "length"}]
+panda.blend(a, b, radius=1.0, min_radius=0.3)   # a + b with the joint rounded
+features.screw_hole(spec, depth, head='socket', fit='normal', printed=True, head_depth=None)   # head recess at the top, inside depth; head socket, countersunk or None; printed adds 0.2 mm
+features.nut_trap(spec, depth, clearance=0.2, slot=0.0, axis_hole=True, through=10.0)   # flats along Y, slot runs along +X, axis_hole goes on below for through mm
+features.insert_boss(spec, height, wall=None)   # (boss to add, hole to cut)
+features.snap_hook(length, thickness, width, undercut, lead_angle=30, return_angle=90, tip=None)   # root at y=0, beam along +Y, catch up +Z
+features.knurl(diameter, height, pitch=1.6, depth=0.5)
+features.screw(spec, length, head='socket')
+features.nut(spec)
+features.washer(spec)
+printing.check(part, build='auto', *, material='PETG', infill=20, walls=3, layer=0.2, nozzle=0.4, overhang=45, min_wall=None, bed=(256, 256, 256), price_per_kg=None, samples=1500)   # only for a requirement or another direction ("+X"); {"supportMM3", "bedContactMM2", "overhangMM2", "minWallMM", "heightMM", "grams", "hours", "cost", "issues"}
+calcs.rect(b, h)   # section; also calcs.circle(d), calcs.tube(D, d)
+calcs.cantilever(F, L, section, material, layers='along')   # N, mm; {"stress_MPa", "deflection_mm", "safety_factor"}; calcs.simply_supported takes the same
+standards.metric(spec)   # .d .pitch .tap_drill .clearance["normal"] .head["d", "height"] .nut["across_flats", "across_corners", "height"] .washer["inner", "outer", "thickness"]
+catalog.cutter(item, depth=None, *, allowance=0, groove=None)   # item is a catalog ID
+build123d, rounding a 2D profile before extruding it: face = Polygon(*pts, align=None).face(); face = face.fillet_2d(radius, [v for v in face.vertices() if ...]) (or chamfer_2d(d1, d2, vertices)). faces_of, edges_of and edges_between work only inside a feature, not in build() or a helper called before the chain.
 
 # Assemblies
 panda.joint("hinge", "box", "lid", kind="revolute", origin=(0, -BOX_D / 2, HINGE_Z), axis=(1, 0, 0), range=(0, 110), label="Lid hinge")

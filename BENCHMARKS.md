@@ -222,7 +222,7 @@ Commands are now a small part of a turn, so this round is about what goes to and
 | Tiny lid top fillet to 1 mm | Sol | $0.272, 105 s | $0.090, 61 s |
 | Bolt in the middle of each short flange side | Neon | $0.300, 136 s | $0.209, 96 s |
 
-The bolt and drain runs on Sol came before the last two changes below (the cache fix and the narrower split rule), and the Neon run before the last one. New designs were not measured.
+The bolt and drain runs on Sol came before the last two changes below (the cache fix and the narrower split rule), and the Neon run before the last one. New designs are in round 7.
 
 - **Reasoning goes back to the model** with its tool calls (`reasoning_details`). Without it, any user message after a tool call made Gemini charge full price for everything since the system prompt.
 - **Images are part of the tool result.** They used to follow in a user message, so on Neon every render reset the cache: in a scripted conversation 55% of input was cached, and steps with an image fell back to the system prompt. Now each step reuses the whole previous request, apart from an occasional miss on Google's side (one of nine requests). A `session_id` made no difference and is not sent.
@@ -232,3 +232,24 @@ The bolt and drain runs on Sol came before the last two changes below (the cache
 - **Known errors print their fix** (`runtime/lib/error_hints.py`): a function's arguments, the right module, what to use instead of a fillet that does not fit.
 - **A size change no longer splits a part into features first** when a parameter alone does it. That rule had made the lid lip edit take 14 to 18 steps.
 - **Stale parts, fixed.** Editing a helper imported as `from parts._common import …`, or a parameter only that helper reads, did not rebuild the parts using it. The benchmark showed Neon clearing the cache by hand to get around it.
+
+### Round 7: new designs · December 17, 2026
+
+Four designs from scratch, easy to complex, on Sol at medium effort with `scripts/bench-new.mjs`. "Start" is commit 444838b. One run each, so differences under about 30% are noise. Every run built, with every check passing.
+
+| Design | Start | Rerun 1 | Rerun 2 | Rerun 3 |
+|---|---|---|---|---|
+| Headphone hook | $0.123, 85 s, 11 steps | $0.132, 84 s, 10 | $0.168, 134 s, 13 | $0.126, 90 s, 11 |
+| Broom holder | $0.151, 113 s, 14 steps | | | |
+| PCB enclosure | $0.159, 133 s, 14 steps | $0.180, 105 s, 8 | $0.167, 162 s, 9 | |
+| Bench vise, with FEA | $0.436, 314 s, 29 steps | | $0.380, 307 s, 15 | $0.433, 335 s, 21 |
+
+The broom holder and enclosure were $0.912 and $0.819 on December 16, so rounds 5 and 6 had already made new designs 5 to 6 times cheaper. **This round made no measurable difference to cost or time.** It takes fewer, larger steps, but with over 90% of input cached a step costs little. What is left is the model writing the design: 40 to 50% of the cost is output tokens and about 85% of the time is the model.
+
+A vise run between reruns 2 and 3 cost $0.352 because a prompt change made it skip the FEA check. The prompt now asks for a study of the load-carrying parts of a new design.
+
+- **`panda.requirement` takes names** ("Material", "PETG", "is", "PETG"). It crashed the build in two of the four designs. A yes/no check with target False also passed or failed the wrong way round.
+- **Several skills load in one call, and `write_file` takes several files.** `plan_parts` writes notes.md too.
+- **Less noise.** `panda.holes` printed a line per cylindrical face on every call, fillets included; one enclosure build returned 24,000 characters. Holes are now grouped by size and passing hardware checks share a line.
+- **Answers without a script.** Builds report bed contact, support, thinnest wall and weight of new printed parts (`[print]`, agent only, 1 s on the vise and nothing when unchanged). `sweep` says which check fails and the range that works. The structure skill lists Panda's signatures, which a test compares with the code.
+- **The simulation skill is split.** Drops, creep, contact, heat, fluids and so on moved word for word to `simulation-special`. The harness's plan hook returned nothing, so the model was told its plan had failed; runs before rerun 2 include that.

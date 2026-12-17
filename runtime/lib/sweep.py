@@ -279,6 +279,9 @@ def main(argv):
     os.replace(tmp, RESULT)
     failing = [n for n, r in out.items() if r["safe"]]
     print(f"[sweep] checked {len(out)} ranges in {report['seconds']} s" + (f"; fails: {', '.join(failing)}" if failing else "; all hold"), flush=True)
+    for n in failing:
+        ends = "; ".join(f"at {e['value']}: {e['reason']}" for e in (out[n]["min"], out[n]["max"]) if e["ok"] is False)
+        print(f"[sweep] {n} = {by_name[n]['value']} works from {out[n]['safe'][0]} to {out[n]['safe'][1]}; {ends}", flush=True)
 
 
 if __name__ == "__main__":

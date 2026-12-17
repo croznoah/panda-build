@@ -17,7 +17,7 @@ import numpy as np  # noqa: E402
 import trimesh  # noqa: E402
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection  # noqa: E402
 
-VIEWS = {"iso": (28, -55), "front": (0, -90), "back": (0, 90), "right": (0, 0), "left": (0, 180), "top": (90, -90), "bottom": (-90, -90)}
+VIEWS = {"iso": (28, -55), "iso_back": (28, 125), "front": (0, -90), "back": (0, 90), "right": (0, 0), "left": (0, 180), "top": (90, -90), "bottom": (-90, -90)}
 COLORS = ["#7aa2d6", "#e0a458", "#8cc084", "#d68a9a", "#b39ddb", "#80cbc4"]
 
 

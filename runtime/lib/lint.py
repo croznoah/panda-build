@@ -263,7 +263,7 @@ def format_lines(findings):
         for path, fs in by_file.items():
             bits = []
             for f in fs:
-                bit = str(f["line"]) + (f" ({f['detail']})" if f["detail"] and rule != "fragile-selection" else "")
+                bit = str(f["line"]) + (f" ({f['detail']})" if f["detail"] else "")
                 bits.append(bit + (f" +{f['more']} more" if f.get("more") else ""))
             where.append(f"{path}:{', '.join(bits)}")
         lines.append(f"[lint] {rule}: {why}. At {'; '.join(where)}")

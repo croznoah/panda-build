@@ -292,16 +292,17 @@ export class Sandbox {
     /**
      * Run a command; resolves with {code, output, timedOut}. Output streams to onOutput.
      * warm: false is for helpers that need no CAD libraries: they leave the warm Python
-     * for a command that does.
+     * for a command that does. env: plain variables set for the command, not echoed.
      */
-    run(workspace, command, { timeoutMs = 120000, network = false, signal, onOutput = this.onOutput, echo = true, warm = true } = {}) {
+    run(workspace, command, { timeoutMs = 120000, network = false, signal, onOutput = this.onOutput, echo = true, warm = true, env = {} } = {}) {
         warm &&= !network;
         return new Promise((resolve) => {
             if (echo) onOutput?.(`\x1b[38;5;208m$\x1b[0m ${command.replace(/\n/g, "\r\n  ")}\r\n`);
+            const full = Object.entries(env).map(([k, v]) => `export ${k}='${v}'; `).join("") + command;
             let child;
             try {
                 // Login shells on macOS rerun path_helper, which puts system Pythons first.
-                child = (warm && this.takeSpare(workspace, command)) || this.spawn(workspace, ["bash", this.mode === "bwrap" ? "-lc" : "-c", command], { network });
+                child = (warm && this.takeSpare(workspace, full)) || this.spawn(workspace, ["bash", this.mode === "bwrap" ? "-lc" : "-c", full], { network });
             } catch (error) {
                 return resolve({ code: -1, output: String(error), timedOut: false });
             }
