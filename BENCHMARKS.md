@@ -37,7 +37,7 @@ This single-script task omits research, tool-driven iteration and review. Neon m
 
 ## Small edits to existing designs · December 16, 2026
 
-Real agent turns on saved designs built from named features (`node scripts/bench-edits.mjs`). Each case asks for one change, sometimes with a click on the model, and checks the geometry afterwards: the right size or position, only the expected parts and features changed (from the face-level change report), and no check that passed before now fails. Sol medium.
+Real agent turns on saved designs built from named features (`node scripts/bench-edits.mjs`). Each case asks for one change, sometimes with a click on the model, and checks the geometry afterwards: the right size or position, only the expected parts and features changed (from the face-level change report), and no check that passed before now fails. Neon medium (first written up as Sol by mistake; the saved results say `google/gemini-4-neon`).
 
 | Case | Design | Result | Cost | Time |
 | --- | --- | --- | ---: | ---: |
@@ -58,7 +58,7 @@ The gearbox is a 15-feature housing and a 6-feature cover sharing a bolt pattern
 
 ## New designs with and without features · December 16, 2026
 
-The same prompts from an empty project, on the commit before feature-level parts (86f512f) and after (`node scripts/bench-new.mjs`). One run each.
+The same prompts from an empty project, on the commit before feature-level parts (86f512f) and after (`node scripts/bench-new.mjs`). One run each. The model was not recorded; the format of the tool-call IDs says Neon.
 
 | Prompt | Version | Checks | Features | Lint | Cost | Time |
 | --- | --- | --- | --- | ---: | ---: | ---: |
@@ -212,14 +212,14 @@ Before is commit 867f983. All 20 saved designs, run through the app's sandbox, a
 
 ### Round 6: model time and cost · December 17, 2026
 
-Commands are now a small part of a turn, so this round is about what goes to and from the model. Before is commit 518831b (Sol's before figures are the runs of December 16, averaged where there were two). Medium effort, one run each, so expect noise of tens of percent. Every run passed its geometry check.
+Commands are now a small part of a turn, so this round is about what goes to and from the model. Before, for Sol, is a run earlier the same day, before edits, build and render went in one call; for Neon it is commit 518831b. (This table first used the December 16 runs as Sol's before. Those were Neon, so it overstated the gain.) Medium effort, one run each, so expect noise of tens of percent. Every run passed its geometry check.
 
 | Edit | Model | Before | After |
 |---|---|---|---|
-| Lid lip 1 mm deeper | Sol | $0.112, 50 s | $0.036, 15 s |
-| Bolt in the middle of each short flange side | Sol | $0.240, 128 s | $0.047, 35 s |
-| Drain plug to the back wall | Sol | $0.104, 42 s | $0.028, 18 s |
-| Tiny lid top fillet to 1 mm | Sol | $0.272, 105 s | $0.090, 61 s |
+| Lid lip 1 mm deeper | Sol | $0.128, 66 s | $0.036, 15 s |
+| Bolt in the middle of each short flange side | Sol | $0.125, 79 s | $0.047, 35 s |
+| Drain plug to the back wall | Sol | $0.092, 63 s | $0.028, 18 s |
+| Tiny lid top fillet to 1 mm | Sol | not measured | $0.090, 61 s |
 | Bolt in the middle of each short flange side | Neon | $0.300, 136 s | $0.209, 96 s |
 
 The bolt and drain runs on Sol came before the last two changes below (the cache fix and the narrower split rule), and the Neon run before the last one. New designs are in round 7.
@@ -244,7 +244,7 @@ Four designs from scratch, easy to complex, on Sol at medium effort with `script
 | PCB enclosure | $0.159, 133 s, 14 steps | $0.180, 105 s, 8 | $0.167, 162 s, 9 | |
 | Bench vise, with FEA | $0.436, 314 s, 29 steps | | $0.380, 307 s, 15 | $0.433, 335 s, 21 |
 
-The broom holder and enclosure were $0.912 and $0.819 on December 16, so rounds 5 and 6 had already made new designs 5 to 6 times cheaper. **This round made no measurable difference to cost or time.** It takes fewer, larger steps, but with over 90% of input cached a step costs little. What is left is the model writing the design: 40 to 50% of the cost is output tokens and about 85% of the time is the model.
+The broom holder and enclosure were $0.912 and $0.819 on December 16, but on Neon, so that drop is mostly the change of model. How much rounds 5 and 6 saved on new designs is not known. **This round made no measurable difference to cost or time.** It takes fewer, larger steps, but with over 90% of input cached a step costs little. What is left is the model writing the design: 40 to 50% of the cost is output tokens and about 85% of the time is the model.
 
 A vise run between reruns 2 and 3 cost $0.352 because a prompt change made it skip the FEA check. The prompt now asks for a study of the load-carrying parts of a new design.
 
@@ -253,3 +253,21 @@ A vise run between reruns 2 and 3 cost $0.352 because a prompt change made it sk
 - **Less noise.** `panda.holes` printed a line per cylindrical face on every call, fillets included; one enclosure build returned 24,000 characters. Holes are now grouped by size and passing hardware checks share a line.
 - **Answers without a script.** Builds report bed contact, support, thinnest wall and weight of new printed parts (`[print]`, agent only, 1 s on the vise and nothing when unchanged). `sweep` says which check fails and the range that works. The structure skill lists Panda's signatures, which a test compares with the code.
 - **The simulation skill is split.** Drops, creep, contact, heat, fluids and so on moved word for word to `simulation-special`. The harness's plan hook returned nothing, so the model was told its plan had failed; runs before rerun 2 include that.
+
+### Other models · December 17, 2026
+
+The same scratch and edit prompts on two new low-cost models, against Sol (round 7 and round 6 figures). Medium effort, one run each. Every finished part was a single watertight solid with no overlaps; pictures in `test-output/model-comparison/`.
+
+| Prompt | Sol | Mistral 5 Flash | DeepSeek V4.1 Flash 1214 |
+|---|---|---|---|
+| Headphone hook | $0.126, 90 s, 11 steps | $0.145, 521 s, 89 steps | $0.015, 169 s, 14 steps |
+| Broom holder | $0.151, 113 s | $0.049, 268 s | $0.089, 377 s |
+| PCB enclosure | $0.167, 162 s | $0.021, 194 s | $0.026, 360 s |
+| Bench vise | $0.433, 335 s | $0.149, 768 s, 82 steps | nothing built, twice |
+| Lid lip 1 mm deeper | $0.036, 15 s | $0.001, 14 s | $0.005, 49 s |
+| Bolt in the middle of each short flange side | $0.047, 35 s | $0.002, 11 s | $0.001, 19 s |
+| Drain plug to the back wall | $0.028, 18 s | $0.002, 12 s | $0.002, 23 s |
+| Tiny lid top fillet to 1 mm | $0.090, 61 s | $0.019, 105 s | $0.009, 51 s (right shape, part not split into features) |
+
+Mistral passed everything and is now in the model picker as the low-cost choice. It matches Sol on small edits but can take many more steps on a new design. DeepSeek spent its whole 16,000-token reply on reasoning in the vise, which ended the turn with no message. Panda now retries such a step once with twice the room and a nudge to take a smaller step, then says plainly that the model ran out of room.
+

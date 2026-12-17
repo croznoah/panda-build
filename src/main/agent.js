@@ -12,6 +12,8 @@ import { contextParts, addParts, scaleParts, totalOf, calibrate } from "./contex
 import { readRequirements, readWarnings, readManifest, replyMismatches, correction, planDeviation } from "./checks.js";
 
 const MAX_STEPS = 150;
+// Tokens a model may spend on one reply, reasoning included; doubled for a retry after a cut-off.
+const MAX_REPLY = 16000;
 // A turn past this many tokens has its older messages shortened, all but the latest ones.
 // Cached tokens are so cheap that this takes some twenty requests to pay for itself.
 const LONG_TURN = 160000;
@@ -232,6 +234,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
     // Whether the model was rebuilt this turn, and whether the reply was already sent back once for quoting numbers the checks contradict.
     let builtThisTurn = false;
     let corrected = false;
+    let cutOffs = 0;
     try {
         for (let step = 0; step < MAX_STEPS; step++) {
             signal.throwIfAborted();
@@ -266,13 +269,14 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                 emit({ kind: "remove", id: item.id });
             };
             const sent = [{ role: "system", content: systemPrompt(store.meta(projectId)) }, ...materialize(dir, history, boundary)];
-            const { message, usage, reasoningRefused } = await chat({
+            const { message, usage, reasoningRefused, cutOff } = await chat({
                 apiKey,
                 messages: sent,
                 tools: TOOLS,
                 reasoning: effort,
                 model,
                 signal,
+                maxTokens: cutOffs ? MAX_REPLY * 2 : MAX_REPLY,
                 onText: stream,
                 onReasoning: think,
                 // Keep the visible summary from the interrupted attempt in the timeline.
@@ -294,6 +298,21 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
             totals.steps++;
             for (const k of ["cost", "prompt", "completion", "cached"]) totals[k] += usage[k];
             emit({ kind: "usage", totals: { ...totals }, seconds: (Date.now() - started) / 1000 });
+            // A reply cut off at the length limit with nothing usable in it (all reasoning, or a
+            // final answer stopped mid-sentence) gets one more try with room to spare and a nudge
+            // to take a smaller step. Unanswered, it used to end the turn with no word at all.
+            if (cutOff && !message.tool_calls?.length) {
+                drop(reply);
+                reply = null;
+                if (cutOffs++) {
+                    push({ id: uid(), kind: "error", text: "The model ran out of room for its reply twice in a row while still thinking, so Panda stopped. Send \"continue\" to try again, or pick another model or a lower effort." });
+                    break;
+                }
+                history.push({ role: "user", content: `[Your last reply reached the ${MAX_REPLY}-token limit, mostly on reasoning, and was discarded. Take a smaller step now: decide less at once, and send a tool call (one file, one check) or your answer as soon as you can.]` });
+                save();
+                continue;
+            }
+            cutOffs = 0;
             if (!message.content?.trim()) drop(reply);
             else if (reply) patch(reply, { text: message.content, streaming: false, progress: !!message.tool_calls?.length });
             else reply = push({ id: uid(), kind: "assistant", text: message.content, progress: !!message.tool_calls?.length });

@@ -408,3 +408,32 @@ test("the agent's commands are marked for the runtime without showing it to the 
     assert.match(r.output, /mode=1/);
     assert.doesNotMatch(shown, /export/);
 });
+
+test("a reply cut off at the length limit gets one retry with more room, then a clear stop", async t => {
+    const run = async (replies) => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "panda-cut-"));
+        t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+        const state = { meta: { dir, title: "test" }, timeline: [], history: [] };
+        const store = { load: () => state, meta: () => state.meta, save() {}, update() {}, saveImage: () => "x.jpg" };
+        const sent = [];
+        t.mock.method(globalThis, "fetch", async (_, options) => {
+            sent.push(JSON.parse(options.body));
+            const [delta, finish] = replies.shift();
+            return new Response("data: " + JSON.stringify({ choices: [{ delta, finish_reason: finish }], usage: { cost: 0.001, completion_tokens: 9 } }) + "\n");
+        });
+        await runTurn({ store, ctx: { dir }, model: "mistralai/mistral-5-flash", text: "design a vise", emit() {}, signal: new AbortController().signal });
+        return { state, sent };
+    };
+    const thinking = { reasoning: "Let me weigh every option at length" };
+    const once = await run([[thinking, "length"], [{ content: "Here is the plan." }, "stop"]]);
+    assert.deepEqual(once.sent.map((b) => [b.model, b.max_tokens]), [["mistralai/mistral-5-flash", 16000], ["mistralai/mistral-5-flash", 32000]]);
+    assert.match(once.sent[1].messages.at(-1).content, /reached the 16000-token limit/);
+    assert.ok(!once.state.history.some((m) => m.role === "assistant" && !m.content && !m.tool_calls), "the empty reply is not kept");
+    assert.equal(chatBlocks(once.state.timeline).filter((b) => b.kind === "assistant").at(-1).text, "Here is the plan.");
+    const twice = await run([[thinking, "length"], [thinking, "length"]]);
+    assert.equal(twice.sent.length, 2);
+    assert.match(twice.state.timeline.find((i) => i.kind === "error").text, /ran out of room for its reply twice/);
+    const { MODELS, validModel: valid } = await import("../src/main/llm.js");
+    assert.equal(valid("mistralai/mistral-5-flash"), "mistralai/mistral-5-flash");
+    assert.equal(MODELS.find((m) => m.id === "mistralai/mistral-5-flash").note, "Low cost");
+});

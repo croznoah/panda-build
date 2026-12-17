@@ -18,6 +18,8 @@ export const DEFAULT_MODEL = "openai/gpt-6.2-sol";
 export const MODELS = [
     { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "OpenAI", context: 400000, cacheMinutes: 30, note: "Recommended" },
     { id: "google/gemini-4-neon", label: "Gemini Neon", provider: "Google", context: 1000000, cacheMinutes: 3 },
+    // About a tenth of Sol's price in Dec 2026 tests: as good on small edits, slower and wordier on new designs.
+    { id: "mistralai/mistral-5-flash", label: "Mistral 5 Flash", provider: "Mistral", context: 1000000, cacheMinutes: 3, note: "Low cost" },
 ];
 /** How long after a reply the chat so far can usually be resent at the cached price. */
 export const cacheMinutes = (id) => MODELS.find((m) => m.id === id)?.cacheMinutes ?? 0;
@@ -97,7 +99,7 @@ export function addReasoning(details, parts) {
     return details;
 }
 
-export async function chat({ apiKey, messages, tools, signal, onText, onReasoning, onRetry, onToolStart, reasoning = "medium", model = DEFAULT_MODEL }) {
+export async function chat({ apiKey, messages, tools, signal, onText, onReasoning, onRetry, onToolStart, reasoning = "medium", model = DEFAULT_MODEL, maxTokens = 16000 }) {
     let lastError;
     let sendReasoning = true;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -134,7 +136,7 @@ export async function chat({ apiKey, messages, tools, signal, onText, onReasonin
                 stream: true,
                 usage: { include: true },
                 reasoning: { effort: reasoning },
-                max_tokens: 16000,
+                max_tokens: maxTokens,
             }),
         });
         if (!response.ok) {
@@ -163,7 +165,8 @@ export async function chat({ apiKey, messages, tools, signal, onText, onReasonin
         const decoder = new TextDecoder();
         let buffer = "",
             content = "",
-            usage = null;
+            usage = null,
+            finish = null;
         const calls = [];
         const details = [];
         for (;;) {
@@ -189,6 +192,7 @@ export async function chat({ apiKey, messages, tools, signal, onText, onReasonin
                     throw error;
                 }
                 if (chunk.usage) usage = chunk.usage;
+                finish = chunk.choices?.[0]?.finish_reason || finish;
                 const delta = chunk.choices?.[0]?.delta;
                 if (!delta) continue;
                 if (Array.isArray(delta.reasoning_details)) addReasoning(details, delta.reasoning_details);
@@ -226,6 +230,8 @@ export async function chat({ apiKey, messages, tools, signal, onText, onReasonin
         return {
             message,
             reasoningRefused: !sendReasoning,
+            // The reply stopped at max_tokens: what it holds may be only reasoning, or half a call.
+            cutOff: finish === "length",
             usage: {
                 cost: usage?.cost || 0,
                 prompt: usage?.prompt_tokens || 0,
