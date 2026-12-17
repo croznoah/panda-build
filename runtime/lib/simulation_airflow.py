@@ -42,6 +42,35 @@ def _sub(p, t, keep):
 # Navier-Stokes
 # ---------------------------------------------------------------------------
 
+def _flow_terms_numpy(kern, u, nu, rho, lap, h_el):
+    """flow_terms with numpy: L (stabilised diffusion), inertia load and Newton tangent J at
+    velocity u. native.airflow_terms computes the same per element."""
+    G, Phi, dxq = kern.G, kern.Phi, kern.dx
+    W = kern.values(u)  # (e, q, i)
+    H = kern.grad(u)  # (e, q, i, l) = d W_i / d x_l
+    mag = np.linalg.norm(W, axis=2) + 1e-30
+    pe = mag * h_el * rho / (2 * nu)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        xi = 1 / np.tanh(np.minimum(pe, 50)) - 1 / np.maximum(pe, 1e-9)
+    # Streamline-upwind diffusion along the flow only: cross-stream boundary layers keep
+    # their physical diffusion.
+    tau = np.where(pe > 1e-6, h_el / (2 * mag) * xi, 0.0)
+    adv = np.einsum("eqal,eql->eqa", G, W, optimize=True)  # W . grad(phi_a)
+    stab = nu * lap + rho * np.einsum("eqa,eqb,eq->eab", adv, adv, tau * dxq, optimize=True)
+    conv = rho * np.einsum("eqa,eqb,eq->eab", Phi, adv, dxq, optimize=True)
+    L = kern.scalar_blocks(stab)
+    inertia = kern.load(rho * np.einsum("eqil,eql->eqi", H, W, optimize=True))
+    Ke = np.einsum("eqa,eqij,eqb,eq->eaibj", Phi, H, Phi, rho * dxq, optimize=True)
+    # Tangent of the streamline-upwind term rho tau (W.grad u)(W.grad v) in the advecting
+    # velocity (tau held): without it Newton converges only linearly at moderate Peclet.
+    wt = rho * tau * dxq
+    conv_u = np.einsum("eql,eqil->eqi", W, H, optimize=True)  # (W.grad) u
+    Ke += np.einsum("eqaj,eqb,eqi,eq->eaibj", G, Phi, conv_u, wt, optimize=True)
+    Ke += np.einsum("eqa,eqb,eqij,eq->eaibj", adv, Phi, H, wt, optimize=True)
+    J = kern.scalar_blocks(stab + conv) + kern.blocks(Ke)
+    return L, inertia, J
+
+
 def navier_stokes(p, t, fixed, values, air, report=None, force=None, x0=None, speed_hint=None):
     """Steady incompressible flow on a tetrahedral air mesh (metres).
 
@@ -70,31 +99,24 @@ def navier_stokes(p, t, fixed, values, air, report=None, force=None, x0=None, sp
     vol = np.abs(dxq.sum(axis=1))
     h_el = np.cbrt(6 * np.sqrt(2) * vol)[:, None] / 2  # quadratic elements: half the edge
 
+    import native
+
+    flat_h = np.ascontiguousarray(h_el.ravel())
+    per_element = native.available and (np.ascontiguousarray(Phi), np.ascontiguousarray(dxq), np.ascontiguousarray(lap))
+
     def flow_terms(x, nu):
         """Linear part, inertia load and Newton tangent at velocity x[:n] (vectorized)."""
-        W = kern.values(x[:n])  # (e, q, i)
-        H = kern.grad(x[:n])  # (e, q, i, l) = d W_i / d x_l
-        mag = np.linalg.norm(W, axis=2) + 1e-30
-        pe = mag * h_el * rho / (2 * nu)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            xi = 1 / np.tanh(np.minimum(pe, 50)) - 1 / np.maximum(pe, 1e-9)
-        # Streamline-upwind diffusion along the flow only: cross-stream boundary layers keep
-        # their physical diffusion.
-        tau = np.where(pe > 1e-6, h_el / (2 * mag) * xi, 0.0)
-        adv = np.einsum("eqal,eql->eqa", G, W, optimize=True)  # W . grad(phi_a)
-        stab = nu * lap + rho * np.einsum("eqa,eqb,eq->eab", adv, adv, tau * dxq, optimize=True)
-        conv = rho * np.einsum("eqa,eqb,eq->eab", Phi, adv, dxq, optimize=True)
-        L = kern.scalar_blocks(stab)
-        inertia = kern.load(rho * np.einsum("eqil,eql->eqi", H, W, optimize=True))
-        Ke = np.einsum("eqa,eqij,eqb,eq->eaibj", Phi, H, Phi, rho * dxq, optimize=True)
-        # Tangent of the streamline-upwind term rho tau (W.grad u)(W.grad v) in the advecting
-        # velocity (tau held): without it Newton converges only linearly at moderate Peclet.
-        wt = rho * tau * dxq
-        conv_u = np.einsum("eql,eqil->eqi", W, H, optimize=True)  # (W.grad) u
-        Ke += np.einsum("eqaj,eqb,eqi,eq->eaibj", G, Phi, conv_u, wt, optimize=True)
-        Ke += np.einsum("eqa,eqb,eqij,eq->eaibj", adv, Phi, H, wt, optimize=True)
-        J = kern.scalar_blocks(stab + conv) + kern.blocks(Ke)
-        return L, inertia, J
+        if per_element:
+            # The same terms per element in one Rust pass (native.airflow_terms); J keeps the
+            # full block pattern (explicit zeros too), so every Newton step has the same pattern.
+            slot, indices, indptr = kern.full_pattern()
+            ue = x[:n][kern.dofs].reshape(len(kern.dofs), -1, 3)
+            fast = native.airflow_terms(G, *per_element[:2], per_element[2], flat_h, ue, rho, nu, slot, len(indices))
+            if fast is not None:
+                stab, fe_, data = fast
+                inertia = np.bincount(kern.dofs.ravel(), fe_.ravel(), minlength=kern.N)
+                return kern.scalar_blocks(stab), inertia, sparse.csr_matrix((data, indices, indptr), shape=(kern.N, kern.N))
+        return _flow_terms_numpy(kern, x[:n], nu, rho, lap, h_el)
 
     B = fe.asm(continuity, V, Q)
     n = V.N
@@ -111,9 +133,25 @@ def navier_stokes(p, t, fixed, values, air, report=None, force=None, x0=None, sp
     nus = [target]
     while rho * speed * size / nus[0] > 60:
         nus.insert(0, nus[0] * 2)
+    BT = B.T.tocsr()
+    layout = {}
+
+    def system(w):
+        """[[w, B^T], [B, 0]] restricted to the free DOFs. Its CSR layout depends only on w's
+        pattern (fixed on the Rust path), so it is worked out once and later systems are one
+        gather of the same values sparse.bmat()[free][:, free] would place."""
+        if layout.get("indices") is not w.indices:
+            marks = [sparse.csr_matrix((np.arange(start, start + m.nnz, dtype=np.float64) + 1, m.indices, m.indptr), shape=m.shape)
+                     for start, m in ((0, w), (w.nnz, BT), (w.nnz + BT.nnz, B))]
+            M = sparse.bmat([[marks[0], marks[1]], [marks[2], None]], format="csr")[free][:, free]
+            layout.update(indices=w.indices, take=M.data.astype(np.int64) - 1, pattern=(M.indices, M.indptr, M.shape))
+        indices, indptr, shape = layout["pattern"]
+        values = np.concatenate([w.data, BT.data, B.data])[layout["take"]]
+        return sparse.csr_matrix((values, indices.copy(), indptr.copy()), shape=shape)
+
     def residual(x, nu):
         L, inertia, J = flow_terms(x, nu)
-        res = sparse.bmat([[L, B.T], [B, None]], format="csr") @ x
+        res = np.concatenate([L @ x[:n] + BT @ x[n:], B @ x[:n]])
         res[:n] += inertia
         if holder["load"] is not None:
             res[:n] -= holder["load"]
@@ -134,7 +172,8 @@ def navier_stokes(p, t, fixed, values, air, report=None, force=None, x0=None, sp
                             callback_type="pr_norm")
             if info == 0 and count[0] <= 20:
                 return y
-        lu[0] = splu(J.tocsc())
+        lu[0] = None  # free the old factors first: two at once would double peak memory
+        lu[0] = splu(J)
         lu[1] += 1
         return lu[0].solve(r)
 
@@ -146,7 +185,7 @@ def navier_stokes(p, t, fixed, values, air, report=None, force=None, x0=None, sp
             norm = np.linalg.norm(res[free])
             if norm < tol * scale:
                 return x
-            J = sparse.bmat([[w, B.T], [B, None]], format="csr")[free][:, free]
+            J = system(w)
             dx = solve(J, -res[free])
             iterations += 1
             for step in (1.0, 0.5, 0.25, 0.1):

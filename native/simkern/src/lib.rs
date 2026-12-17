@@ -6,6 +6,9 @@
 //!   the result is bit for bit numpy's, without its (n * k, 3, 3) temporaries.
 //! - `rays_first_hit`: first hit of each ray on a triangle soup through a
 //!   bounding volume hierarchy; bit for bit printing._rays (see rays.rs).
+//! - `assemble_blocks`: element stiffness blocks (fastasm.Kernel.subset), optionally
+//!   summed straight into CSR values (see assemble.rs).
+//! - `airflow_terms`: the Navier-Stokes element terms of simulation_airflow (see airflow.rs).
 //! - `printed_step`: one pass over the integration points of a printed part per
 //!   drop-test step: displacement gradient, filament-frame stress, the
 //!   interlayer-aware strength ratio and von Mises stress (printing.printed_model's
@@ -14,6 +17,8 @@
 //! Every entry point returns 0 on success and a negative code on bad input or a
 //! panic, so a fault never takes Python down; the caller then uses numpy.
 
+pub mod airflow;
+pub mod assemble;
 pub mod rays;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -45,6 +50,31 @@ fn par_chunks<T: Send>(out: &mut [T], width: usize, threads: usize, f: impl Fn(u
             s.spawn(move || f(i * per, chunk));
         }
     });
+}
+
+/// A read-only 4-axis f64 array with numpy strides (in elements, all >= 0).
+#[derive(Clone, Copy)]
+pub struct Strided<'a> {
+    pub data: &'a [f64],
+    pub s: [usize; 4],
+}
+
+impl Strided<'_> {
+    #[inline(always)]
+    pub fn at(&self, a: usize, b: usize, c: usize, d: usize) -> f64 {
+        self.data[a * self.s[0] + b * self.s[1] + c * self.s[2] + d * self.s[3]]
+    }
+}
+
+/// A Strided view of `ptr` for `shape`, or None when a stride is negative.
+unsafe fn strided<'a>(ptr: *const f64, shape: [usize; 4], strides: *const i64) -> Option<Strided<'a>> {
+    let st = std::slice::from_raw_parts(strides, 4);
+    if st.iter().any(|&x| x < 0) || shape.iter().any(|&n| n == 0) {
+        return None;
+    }
+    let s = [st[0] as usize, st[1] as usize, st[2] as usize, st[3] as usize];
+    let len = (0..4).map(|k| (shape[k] - 1) * s[k]).sum::<usize>() + 1;
+    Some(Strided { data: std::slice::from_raw_parts(ptr, len), s })
 }
 
 // ------------------------------------------------------------ numpy semantics
@@ -394,6 +424,199 @@ pub unsafe extern "C" fn rays_first_hit(
         let best = std::slice::from_raw_parts_mut(best, n);
         let which = std::slice::from_raw_parts_mut(which, n);
         rays::first_hits(origins, dirs, tris, best, which, max_threads);
+        OK
+    })
+}
+
+/// Elements per batch when summing into CSR values (ke then holds min(ne, BATCH) blocks).
+pub const BATCH: usize = 2048;
+
+/// Element blocks of fastasm.Kernel.subset. elems / weight may be null (all elements, no
+/// weight). With slot non-null, every block entry is added into data[slot[entry]] (data has
+/// ndata values, zeroed by the caller) instead of being written to ke.
+///
+/// # Safety
+/// Every pointer must be valid for the sizes above.
+#[no_mangle]
+pub unsafe extern "C" fn assemble_blocks(
+    gw: *const f64,
+    gw_strides: *const i64,
+    g: *const f64,
+    g_strides: *const i64,
+    ne_total: usize,
+    nq: usize,
+    na: usize,
+    elems: *const i64,
+    ne: usize,
+    weight: *const f64,
+    c: *const f64,
+    ke: *mut f64,
+    slot: *const i32,
+    data: *mut f64,
+    ndata: usize,
+    max_threads: usize,
+) -> i32 {
+    guarded(|| {
+        let shape = [ne_total, nq, na, 3];
+        let (Some(gw), Some(g)) = (strided(gw, shape, gw_strides), strided(g, shape, g_strides)) else {
+            return BAD_INPUT;
+        };
+        let elems = (!elems.is_null()).then(|| std::slice::from_raw_parts(elems, ne));
+        if let Some(list) = elems {
+            if list.iter().any(|&e| e < 0 || e as usize >= ne_total) {
+                return BAD_INPUT;
+            }
+        } else if ne != ne_total {
+            return BAD_INPUT;
+        }
+        let inputs = assemble::Inputs {
+            gw,
+            g,
+            nq,
+            na,
+            elems,
+            weight: (!weight.is_null()).then(|| std::slice::from_raw_parts(weight, ne)),
+            c: std::slice::from_raw_parts(c, ne * nq * 81),
+        };
+        let block = 9 * na * na;
+        if slot.is_null() {
+            let ke = std::slice::from_raw_parts_mut(ke, ne * block);
+            assemble::element_blocks(&inputs, 0, ke, max_threads);
+        } else {
+            // Summed into CSR values a batch of elements at a time: the blocks of the whole
+            // mesh never exist at once. ke holds one batch.
+            let slot = std::slice::from_raw_parts(slot, ne * block);
+            let data = std::slice::from_raw_parts_mut(data, ndata);
+            if slot.iter().any(|&s| s < 0 || s as usize >= ndata) {
+                return BAD_INPUT;
+            }
+            let ke = std::slice::from_raw_parts_mut(ke, ne.min(BATCH) * block);
+            let mut first = 0;
+            while first < ne {
+                let count = (ne - first).min(BATCH);
+                let part = &mut ke[..count * block];
+                assemble::element_blocks(&inputs, first, part, max_threads);
+                for (&s, &v) in slot[first * block..(first + count) * block].iter().zip(part.iter()) {
+                    data[s as usize] += v;
+                }
+                first += count;
+            }
+        }
+        OK
+    })
+}
+
+/// fastasm.Kernel._pattern: the CSR pattern of COO entries and each entry's position in it.
+/// indices must hold m values; the unique count is written to nnz.
+///
+/// # Safety
+/// Every pointer must be valid for the sizes above.
+#[no_mangle]
+pub unsafe extern "C" fn csr_pattern(
+    rows: *const i64,
+    cols: *const i64,
+    m: usize,
+    n: usize,
+    indptr: *mut i64,
+    indices: *mut i32,
+    slot: *mut i32,
+    nnz: *mut usize,
+    max_threads: usize,
+) -> i32 {
+    guarded(|| {
+        let rows = std::slice::from_raw_parts(rows, m);
+        let cols = std::slice::from_raw_parts(cols, m);
+        if m >= i32::MAX as usize || n >= i32::MAX as usize || rows.iter().chain(cols).any(|&v| v < 0 || v as usize >= n) {
+            return BAD_INPUT;
+        }
+        *nnz = assemble::csr_pattern(
+            rows,
+            cols,
+            n,
+            std::slice::from_raw_parts_mut(indptr, n + 1),
+            std::slice::from_raw_parts_mut(indices, m),
+            std::slice::from_raw_parts_mut(slot, m),
+            max_threads,
+        );
+        OK
+    })
+}
+
+/// simulation_airflow flow_terms: stab (ne, na, na), fe (ne, na, 3), and the tangent blocks
+/// summed into jdata (ndata, zeroed by the caller) through slot (ne * (3 na)^2).
+///
+/// # Safety
+/// Every pointer must be valid for the sizes above.
+#[no_mangle]
+pub unsafe extern "C" fn airflow_terms(
+    g: *const f64,
+    g_strides: *const i64,
+    phi: *const f64,
+    dx: *const f64,
+    lap: *const f64,
+    h: *const f64,
+    ue: *const f64,
+    ne: usize,
+    nq: usize,
+    na: usize,
+    rho: f64,
+    nu: f64,
+    slot: *const i32,
+    jdata: *mut f64,
+    ndata: usize,
+    stab: *mut f64,
+    fe: *mut f64,
+    max_threads: usize,
+) -> i32 {
+    guarded(|| {
+        let Some(g) = strided(g, [ne, nq, na, 3], g_strides) else {
+            return BAD_INPUT;
+        };
+        let inp = airflow::Inputs {
+            g,
+            phi: std::slice::from_raw_parts(phi, ne * nq * na),
+            dx: std::slice::from_raw_parts(dx, ne * nq),
+            lap: std::slice::from_raw_parts(lap, ne * na * na),
+            h: std::slice::from_raw_parts(h, ne),
+            ue: std::slice::from_raw_parts(ue, ne * na * 3),
+            nq,
+            na,
+            rho,
+            nu,
+        };
+        let block = 9 * na * na;
+        let slot = std::slice::from_raw_parts(slot, ne * block);
+        let jdata = std::slice::from_raw_parts_mut(jdata, ndata);
+        if slot.iter().any(|&s| s < 0 || s as usize >= ndata) {
+            return BAD_INPUT;
+        }
+        let stab = std::slice::from_raw_parts_mut(stab, ne * na * na);
+        let fe = std::slice::from_raw_parts_mut(fe, ne * na * 3);
+        let mut jb = vec![0.0f64; ne.min(BATCH) * block];
+        let threads = threads_for(ne * 16, max_threads);
+        let mut first = 0;
+        while first < ne {
+            let count = (ne - first).min(BATCH);
+            let per = count.div_ceil(threads).max(1);
+            let jpart = &mut jb[..count * block];
+            let spart = &mut stab[first * na * na..(first + count) * na * na];
+            let fpart = &mut fe[first * na * 3..(first + count) * na * 3];
+            std::thread::scope(|s| {
+                for (t, ((jc, sc), fc)) in jpart.chunks_mut(per * block).zip(spart.chunks_mut(per * na * na)).zip(fpart.chunks_mut(per * na * 3)).enumerate() {
+                    let inp = &inp;
+                    s.spawn(move || {
+                        for k in 0..jc.len() / block {
+                            let e = first + t * per + k;
+                            airflow::element(inp, e, &mut sc[k * na * na..][..na * na], &mut fc[k * na * 3..][..na * 3], &mut jc[k * block..][..block]);
+                        }
+                    });
+                }
+            });
+            for (&s, &v) in slot[first * block..(first + count) * block].iter().zip(jpart.iter()) {
+                jdata[s as usize] += v;
+            }
+            first += count;
+        }
         OK
     })
 }

@@ -38,6 +38,13 @@ def _load():
     lib.printed_step.restype = ctypes.c_int
     lib.rays_first_hit.argtypes = [f64p, f64p, size, f64p, size, f64p, i64p, size]
     lib.rays_first_hit.restype = ctypes.c_int
+    lib.assemble_blocks.argtypes = [f64p, i64p, f64p, i64p, size, size, size, i64p, size, f64p, f64p, f64p, ctypes.POINTER(ctypes.c_int32), f64p, size, size]
+    lib.assemble_blocks.restype = ctypes.c_int
+    lib.csr_pattern.argtypes = [i64p, i64p, size, size, i64p, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(size), size]
+    lib.csr_pattern.restype = ctypes.c_int
+    lib.airflow_terms.argtypes = [f64p, i64p, f64p, f64p, f64p, f64p, f64p, size, size, size, ctypes.c_double, ctypes.c_double,
+                                  ctypes.POINTER(ctypes.c_int32), f64p, size, f64p, f64p, size]
+    lib.airflow_terms.restype = ctypes.c_int
     return lib
 
 
@@ -47,6 +54,14 @@ available = _lib is not None
 
 def _f64(a):
     return np.ascontiguousarray(a, dtype=np.float64)
+
+
+def _strided(a):
+    """a as float64 without copying when its strides allow it, and its strides in elements."""
+    a = np.asarray(a)
+    if a.dtype != np.float64 or any(st < 0 or st % 8 for st in a.strides):
+        a = np.ascontiguousarray(a, dtype=np.float64)
+    return a, np.array([st // 8 for st in a.strides], dtype=np.int64)
 
 
 def _ptr(a, kind):
@@ -81,6 +96,81 @@ def rays_first_hit(origins, dirs, tris):
     code = _lib.rays_first_hit(_ptr(origins, ctypes.c_double), _ptr(dirs, ctypes.c_double), n, _ptr(tris, ctypes.c_double),
                                len(tris), _ptr(best, ctypes.c_double), _ptr(which, ctypes.c_int64), THREADS)
     return (best, which) if code == 0 else None
+
+
+def assemble_blocks(Gw, G, C, elements=None, weight=None, slot=None, ndata=0):
+    """fastasm.Kernel.subset's einsum "eqal,eqiljk,eqbk->eaibj" over the listed elements
+    (None: all), Gw scaled by weight per listed element. Returns the blocks
+    Ke (ne, na, 3, na, 3), or with slot (an int32 CSR position per Ke entry) the summed CSR
+    values (ndata,). None to fall back to numpy."""
+    if _lib is None:
+        return None
+    (Gw, gws), (G, gs), C = _strided(Gw), _strided(G), _f64(C)
+    if Gw.ndim != 4 or Gw.shape[3] != 3 or G.shape != Gw.shape:
+        return None
+    total, nq, na = Gw.shape[:3]
+    elems = None if elements is None else np.ascontiguousarray(elements, dtype=np.int64)
+    ne = total if elems is None else len(elems)
+    if C.shape != (ne, nq, 3, 3, 3, 3):
+        return None
+    if weight is not None:
+        weight = _f64(np.broadcast_to(weight, (ne,)))
+    data = None
+    if slot is not None:
+        slot = np.ascontiguousarray(slot, dtype=np.int32)
+        if slot.size != ne * 9 * na * na:
+            return None
+        data = np.zeros(ndata)
+    ke = np.empty((ne if slot is None else min(ne, 2048), na, 3, na, 3))  # with slot: one batch (BATCH in assemble_blocks)
+    null = ctypes.POINTER(ctypes.c_double)()
+    code = _lib.assemble_blocks(
+        _ptr(Gw, ctypes.c_double), _ptr(gws, ctypes.c_int64), _ptr(G, ctypes.c_double), _ptr(gs, ctypes.c_int64), total, nq, na,
+        _ptr(elems, ctypes.c_int64) if elems is not None else ctypes.POINTER(ctypes.c_int64)(), ne,
+        _ptr(weight, ctypes.c_double) if weight is not None else null, _ptr(C, ctypes.c_double), _ptr(ke, ctypes.c_double),
+        _ptr(slot, ctypes.c_int32) if slot is not None else ctypes.POINTER(ctypes.c_int32)(),
+        _ptr(data, ctypes.c_double) if data is not None else null, ndata, THREADS)
+    if code != 0:
+        return None
+    return data if slot is not None else ke
+
+
+def csr_pattern(rows, cols, size):
+    """fastasm.Kernel._pattern: (slot, indices, indptr) of COO entries in a size x size
+    matrix, the same numbers numpy builds (slot as int32, half the memory). None to fall back."""
+    if _lib is None:
+        return None
+    rows = np.ascontiguousarray(rows, dtype=np.int64).ravel()
+    cols = np.ascontiguousarray(cols, dtype=np.int64).ravel()
+    if rows.shape != cols.shape or len(rows) >= 2**31 - 1:
+        return None
+    m = len(rows)
+    indptr, indices, slot = np.empty(size + 1, dtype=np.int64), np.empty(m, dtype=np.int32), np.empty(m, dtype=np.int32)
+    nnz = ctypes.c_size_t(0)
+    code = _lib.csr_pattern(_ptr(rows, ctypes.c_int64), _ptr(cols, ctypes.c_int64), m, size, _ptr(indptr, ctypes.c_int64),
+                            _ptr(indices, ctypes.c_int32), _ptr(slot, ctypes.c_int32), ctypes.byref(nnz), THREADS)
+    if code != 0:
+        return None
+    return slot, indices[: nnz.value].copy(), indptr
+
+
+def airflow_terms(G, Phi, dx, lap, h, ue, rho, nu, slot, ndata):
+    """simulation_airflow flow_terms per element: (stab (ne, na, na), fe (ne, na, 3), J values
+    summed into a CSR pattern through slot), or None to fall back. Arrays as there, contiguous."""
+    if _lib is None:
+        return None
+    (G, gs), (Phi, dx, lap, h, ue) = _strided(G), (_f64(a) for a in (Phi, dx, lap, h, ue))
+    if G.ndim != 4:
+        return None
+    ne, nq, na = G.shape[:3]
+    slot = np.ascontiguousarray(slot, dtype=np.int32)
+    if (G.shape[3] != 3 or Phi.shape != (ne, nq, na) or dx.shape != (ne, nq) or lap.shape != (ne, na, na)
+            or h.size != ne or ue.shape != (ne, na, 3) or slot.size != ne * 9 * na * na):
+        return None
+    stab, fe, data = np.empty((ne, na, na)), np.empty((ne, na, 3)), np.zeros(ndata)
+    p = lambda a: _ptr(a, ctypes.c_double)
+    code = _lib.airflow_terms(p(G), _ptr(gs, ctypes.c_int64), p(Phi), p(dx), p(lap), p(h), p(ue), ne, nq, na, float(rho), float(nu),
+                              _ptr(slot, ctypes.c_int32), p(data), ndata, p(stab), p(fe), THREADS)
+    return (stab, fe, data) if code == 0 else None
 
 
 def printed_step(u, dofs, G, R, C, scale, phase_stiff, strong, X, Z, ratio_min, layered_at, vm_peak):

@@ -16,6 +16,8 @@ class Kernel:
         """basis: an skfem vector Basis (ElementVector of a scalar Lagrange element)."""
         scalar = fe.Basis(basis.mesh, basis.elem.elem, quadrature=basis.quadrature)
         # G[e, q, a, l]: gradient of scalar shape a along l.
+        # (Its memory keeps the component axis l outermost: numpy's einsums run several times
+        # faster on that layout than on a C-contiguous copy. The Rust kernels take strides.)
         self.G = np.stack([np.moveaxis(phi[0].grad, 0, -1) for phi in scalar.basis], axis=2)
         self.dx = scalar.dx
         nodes = scalar.element_dofs.T  # (nel, nloc)
@@ -36,16 +38,25 @@ class Kernel:
     @staticmethod
     def _pattern(rows, cols, size):
         """CSR pattern and the CSR slot of every element entry, so assembly is one bincount."""
+        import native
+
+        fast = native.csr_pattern(rows, cols, size)  # the same arrays, without sorting all the keys
+        if fast is not None:
+            return fast
         key = rows.astype(np.int64) * size + cols
         unique, slot = np.unique(key, return_inverse=True)
         indptr = np.searchsorted(unique // size, np.arange(size + 1))
         return slot, (unique % size).astype(np.int32), indptr.astype(np.int64)
 
-    def blocks(self, Ke):
-        """Assemble element blocks Ke[e, a, i, b, j] (cached sparsity pattern)."""
+    def full_pattern(self):
+        """(slot, indices, indptr): the CSR pattern of all element blocks, made once."""
         if not hasattr(self, "_full"):
             self._full = self._pattern(self.rows, self.cols, self.N)
-        slot, indices, indptr = self._full
+        return self._full
+
+    def blocks(self, Ke):
+        """Assemble element blocks Ke[e, a, i, b, j] (cached sparsity pattern)."""
+        slot, indices, indptr = self.full_pattern()
         data = np.bincount(slot, Ke.ravel(), minlength=len(indices))
         return sparse.csr_matrix((data, indices, indptr), shape=(self.N, self.N))
 
@@ -73,6 +84,22 @@ class Kernel:
 
     def subset(self, C, elements, weight=None):
         """Assemble only the given elements (index array or slice); C covers just those elements."""
+        import native
+
+        n = self.dofs.shape[1]
+        if isinstance(elements, slice) and elements == slice(None):
+            # All elements: Rust sums the blocks straight into the cached CSR pattern.
+            slot, indices, indptr = self.full_pattern()
+            data = native.assemble_blocks(self.Gw, self.G, C, None, weight, slot, len(indices))
+            if data is not None:
+                return sparse.csr_matrix((data, indices, indptr), shape=(self.N, self.N))
+        else:
+            listed = np.arange(len(self.G))[elements]
+            Ke = native.assemble_blocks(self.Gw, self.G, C, listed, weight)
+            if Ke is not None:
+                rows = self.rows.reshape(-1, n * n)[elements].ravel()
+                cols = self.cols.reshape(-1, n * n)[elements].ravel()
+                return sparse.coo_matrix((Ke.reshape(-1), (rows, cols)), shape=(self.N, self.N)).tocsr()
         G = self.G[elements]
         Gw = self.Gw[elements] if weight is None else self.Gw[elements] * weight[:, None, None, None]
         Ke = np.einsum("eqal,eqiljk,eqbk->eaibj", Gw, C, G, optimize=True)

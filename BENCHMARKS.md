@@ -106,3 +106,26 @@ Before is commit 73753be. Every result is bit-identical to the old code, or with
 | Main process at idle | 446–452 MB | 273–280 MB | −39% |
 
 Reproduce with `node --expose-gc scripts/bench-mesh.mjs`, `node scripts/bench-app.mjs <appDir> 4`, `runtime/py/bin/python scripts/bench_sim.py <design>` and `scripts/test_native.py`.
+
+### Round 2: solver and assembly
+
+Before is commit 75cc8ee. Every study and its peak memory were measured in their own process.
+
+| What | Before | After | Gain |
+|---|---|---|---|
+| Drop test, b95251 box | 13.2 s, 1305 MB | 7.7 s, 1193 MB | 1.7x, −112 MB |
+| Static, b95251 box | 1.77 s, 919 MB | 1.24 s, 876 MB | 1.4x, −43 MB |
+| Static, 686152 horn trigger | 1.39 s, 566 MB | 1.15 s, 528 MB | 1.2x, −38 MB |
+| Airflow tests (tunnel + duct) | 22.7–23.2 s, 2.86–2.88 GB | 16.2–17.1 s, 2.83 GB | 1.4x |
+| Simulation test suite (68 tests) | 70.4 s | 50.8 s | 1.4x |
+| Same, Rust kernels off | 72.9 s | 61.8 s | 1.2x |
+| One solve, 105k-unknown stiffness matrix | 70 ms | 20–22 ms | 3.3x |
+| Refactor of the same pattern | 0.74 s | 0.26 s | 2.8x |
+| Solver memory, same matrix | 762 MB | 400 MB | −47% |
+| Element stiffness assembly, b95251 | 0.62 s | 0.15 s | 4.2x |
+
+What changed:
+- `linsolve.py` calls PARDISO directly. Symmetric matrices are factored as symmetric (`mtype -2`). Index arrays are built once per sparsity pattern. A released factorization keeps its ordering for the next matrix with the same pattern. Each solve does one step of iterative refinement instead of two (two after perturbed pivots).
+- Element stiffness assembly and the airflow Navier-Stokes element terms run in Rust and are summed straight into a cached CSR pattern.
+
+Studies match the previous version to round-off: at most 7e-12 relative on all metrics. The one exception is the horn trigger static study, at 1.6e-10. That study's stiffness matrix is poorly conditioned, and the LU and symmetric factorizations differ at that level. Both pass the same residual check.

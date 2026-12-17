@@ -137,6 +137,84 @@ class NativeTests(unittest.TestCase):
         np.testing.assert_allclose(vm_peak, np.maximum(0.5 * vm.mean(), vm), rtol=1e-12)
         self.assertTrue(np.array_equal(layered, worse & (across > plane)))
 
+    def kernel(self):
+        import skfem as fe
+        import fastasm
+
+        mesh = fe.MeshTet.init_tensor(np.linspace(0, 3, 5), np.linspace(0, 1, 3), np.linspace(0, 2, 4))
+        return fastasm.Kernel(fe.Basis(mesh, fe.ElementVector(fe.ElementTetP2())))
+
+    def without_native(self, f, *args):
+        lib, native._lib = native._lib, None
+        try:
+            return f(*args)
+        finally:
+            native._lib = lib
+
+    def test_csr_pattern_is_exact(self):
+        import fastasm
+
+        k = self.kernel()
+        rng = np.random.default_rng(5)
+        rows, cols = k.rows, k.cols
+        cases = [(rows, cols, k.N), (rng.integers(0, 50, 4000), rng.integers(0, 50, 4000), 60),
+                 (np.array([3, 3, 3]), np.array([1, 1, 0]), 5)]
+        for r, c, n in cases:
+            want = self.without_native(fastasm.Kernel._pattern, r, c, n)
+            got = native.csr_pattern(r, c, n)
+            self.assertIsNotNone(got)
+            for w, g in zip(want, got):
+                self.assertTrue(np.array_equal(w, g))
+        self.assertIsNone(native.csr_pattern(np.array([0, 7]), np.array([0, 1]), 5))  # out of range
+
+    def test_assembly_matches_einsum(self):
+        import fastasm
+
+        k = self.kernel()
+        rng = np.random.default_rng(6)
+        nel, nq = k.G.shape[:2]
+        C = rng.normal(size=(nel, nq, 3, 3, 3, 3))
+        C = C + C.transpose(0, 1, 4, 5, 2, 3)  # major symmetry, as a real tangent
+        weight = rng.uniform(0.1, 2, nel)
+        some = np.flatnonzero(rng.random(nel) < 0.4)
+        for elements, Cs, w in ((slice(None), C, None), (slice(None), C, weight), (some, C[some], None), (some, C[some], weight[some])):
+            want = self.without_native(k.subset, Cs, elements, w)
+            got = k.subset(Cs, elements, w)
+            want.sum_duplicates(); got.sum_duplicates()
+            diff = abs(want - got).max()
+            self.assertLessEqual(diff, 1e-13 * abs(want).max())
+            # Same stored pattern on the full assembly (explicit zeros included).
+            if isinstance(elements, slice):
+                self.assertTrue(np.array_equal(want.indptr, got.indptr) and np.array_equal(want.indices, got.indices))
+        # Any layout: a C-contiguous G gives the same blocks as G's own (strided) layout.
+        k2 = self.kernel()
+        k2.G = np.ascontiguousarray(k2.G)
+        k2.Gw = np.ascontiguousarray(k2.Gw)
+        same = k2.subset(C, slice(None))
+        self.assertEqual(abs(same - k.subset(C, slice(None))).max(), 0.0)
+
+    def test_airflow_terms_match_numpy(self):
+        import simulation_airflow as sa
+        from scipy import sparse
+
+        k = self.kernel()
+        rng = np.random.default_rng(8)
+        lap = np.einsum("eqal,eqbl,eq->eab", k.G, k.G, k.dx, optimize=True)
+        h_el = np.cbrt(6 * np.sqrt(2) * np.abs(k.dx.sum(axis=1)))[:, None] / 2
+        u = rng.normal(size=k.N) * 0.3
+        u[: k.N // 4] = 0  # still air too (tau = 0 there)
+        for nu in (1.0, 1.85e-5):
+            L0, f0, J0 = sa._flow_terms_numpy(k, u, nu, 1.184, lap, h_el)
+            slot, indices, indptr = k.full_pattern()
+            stab, fe_, data = native.airflow_terms(k.G, k.Phi, k.dx, lap, h_el.ravel(), u[k.dofs].reshape(len(k.dofs), -1, 3),
+                                                   1.184, nu, slot, len(indices))
+            J1 = sparse.csr_matrix((data, indices, indptr), shape=J0.shape)
+            L1 = k.scalar_blocks(stab)
+            f1 = np.bincount(k.dofs.ravel(), fe_.ravel(), minlength=k.N)
+            for want, got in ((J0, J1), (L0, L1)):
+                self.assertLessEqual(abs(want - got).max(), 1e-12 * abs(want).max())
+            self.assertLessEqual(np.abs(f0 - f1).max(), 1e-12 * np.abs(f0).max())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

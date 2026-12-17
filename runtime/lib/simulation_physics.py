@@ -151,7 +151,8 @@ def heat_solution(m, study):
                     break
                 if solve is None or emission.any():
                     jac = Kn + sparse.diags(4 * emission * kelvin**3)
-                    solve = splu(jac[free][:, free].tocsc())
+                    solve = None  # free the old factors before making new ones
+                    solve = splu(jac[free][:, free])
                 u[free] -= solve.solve(residual)
                 if u.min() < -273.15 or not np.isfinite(u).all():
                     raise ValueError("Nonphysical temperature. Check heat loads and time step.")
