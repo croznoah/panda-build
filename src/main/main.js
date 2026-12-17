@@ -15,7 +15,7 @@ import { watchTree } from "./watch-tree.js";
 import { readParams, applyEdits, parseBuild, readSweep, narrowRanges, sweepBasis } from "./params.js";
 import { identities } from "./revisions.js";
 import { bomOf, bomCsv } from "./bom.js";
-import { installRuntime, runtimeState } from "./runtime-setup.js";
+import { installRuntime, runtimeState, compileRuntime } from "./runtime-setup.js";
 import { EFFORTS, MODELS, validModel, setApiBase, usingOpenRouter, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
 
 const IS_MAC = process.platform === "darwin";
@@ -85,7 +85,7 @@ function startRuntimeInstall() {
             send("runtime:progress", { step, line });
         },
     })
-        .then(() => ({ ok: true }))
+        .then(() => (compileRuntime(pyDir(), path.join(SHIPPED_RUNTIME, "lib")), { ok: true }))
         .catch((error) => ({ error: error.message }))
         .then((result) => {
             runtimeJob = null;
@@ -203,6 +203,7 @@ function createWindow() {
     view.setVisible(false);
     browser = new AgentBrowser({
         view,
+        beforeLoad: () => adblock.start(),
         onNavigate: (url) => send("browser:state", browserState(url)),
     });
     for (const evt of ["did-start-loading", "did-stop-loading", "page-title-updated"])
@@ -1115,13 +1116,14 @@ function registerIpc() {
         // The agent may already be navigating before the tab opens.
         const wc = view.webContents;
         if (visible && !browserVisible && !wc.isLoading() && (!wc.getURL() || wc.getURL() === "about:blank")) {
-            wc.loadURL("https://search.brave.com/").catch(() => {});
+            adblock.start().then(() => wc.loadURL("https://search.brave.com/").catch(() => {}));
         }
         browserVisible = visible;
         layoutBrowser();
     });
     ipcMain.handle("browser:navigate", async (_e, url) => {
         const target = /^https?:\/\//.test(url) ? url : /\.\w{2,}(\/|$)/.test(url) && !/\s/.test(url) ? "https://" + url : "https://search.brave.com/search?q=" + encodeURIComponent(url);
+        await adblock.start();
         view.webContents.loadURL(target).catch(() => {});
     });
     ipcMain.handle("browser:control", (_e, action) => {
@@ -1161,6 +1163,8 @@ app.whenReady().then(() => {
     loadContextWindows();
     registerIpc();
     createWindow();
+    // Bytecode for runtimes installed before installRuntime compiled it (once, in the background).
+    setTimeout(() => compileRuntime(pyDir(), path.join(SHIPPED_RUNTIME, "lib")), 8000);
     });
 app.on("window-all-closed", () => {
     for (const c of runs.values()) c.abort();

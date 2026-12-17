@@ -86,3 +86,23 @@ node scripts/bench-edits.mjs [case ...]
 node scripts/bench-new.mjs [broom-holder|pcb-enclosure]
 node scripts/import-bench.mjs "Title" test-output/<run>/<case>
 ```
+
+## Performance: Rust and WebAssembly kernels · December 16, 2026
+
+Before is commit 73753be. Every result is bit-identical to the old code, or within 1e-13 relative where floating-point sums are reordered. Set `PANDA_NATIVE=0` to run the numpy paths again.
+
+| What | Before | After | Gain |
+|---|---|---|---|
+| Parse, normals and edges, 65 saved STLs (767k triangles) | 1054 ms | 182 ms (BVH included) | 5.8x |
+| Same, heaviest design | 119 ms | 21 ms | 5.7x |
+| Hover raycast, 58k triangles | 1.38 ms/ray | 0.0023 ms/ray | 606x |
+| Open six designs in the app (sum of warm medians) | 766–802 ms | 502–546 ms | 1.5x |
+| Drop test, b95251 box | 37.3 s | 12.8 s | 2.9x |
+| Static studies, b95251 (4 studies) | 9.95 s | 6.95 s | 1.4x |
+| Simulation test suite (68 tests) | 72.9 s | 66.9 s | 1.1x |
+| Cold model build, heaviest design | 4.47 s | 3.66 s | 1.2x |
+| Sandboxed `import panda` | 2.81 s | 1.00 s | 2.8x |
+| App memory at idle (all processes) | 954–1000 MB | 759–838 MB | −170 MB |
+| Main process at idle | 446–452 MB | 273–280 MB | −39% |
+
+Reproduce with `node --expose-gc scripts/bench-mesh.mjs`, `node scripts/bench-app.mjs <appDir> 4`, `runtime/py/bin/python scripts/bench_sim.py <design>` and `scripts/test_native.py`.

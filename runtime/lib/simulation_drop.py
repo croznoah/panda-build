@@ -240,7 +240,9 @@ def drop_test(m, study, basis, K, M, mat, kernel, lam, mu, printed=None):
         smooth = sum(recent_u) / len(recent_u)
         # Rigid-body velocity along the floor normal (momentum / mass).
         vel = float(unit_n @ (M @ v)) / total_mass
-        if printed is not None:
+        if printed is not None and printed.get("step") and printed["step"](kernel, smooth, ratio_min, layered_at, vm_peak):
+            vm = None  # ratio_min, layered_at and vm_peak updated in one pass (native.printed_step)
+        elif printed is not None:
             H = kernel.grad(smooth)
             e = np.moveaxis((H + H.swapaxes(-1, -2)) / 2, (-2, -1), (0, 1))
             phase = printed["display"](e)  # filament stress in walls and skins, homogenized in the infill (as Static)
@@ -260,7 +262,8 @@ def drop_test(m, study, basis, K, M, mat, kernel, lam, mu, printed=None):
             sdev = body.stress - np.eye(3)[:, :, None, None] * np.trace(body.stress) / 3
             recent_vm = (recent_vm + [np.sqrt(1.5 * (sdev * sdev).sum(axis=(0, 1)))])[-window:]
             vm = sum(recent_vm) / len(recent_vm)
-        vm_peak = np.maximum(vm_peak, vm)
+        if vm is not None:
+            vm_peak = np.maximum(vm_peak, vm)
         history.append(dict(t=step * dt * 1000, force=force, raw=raw, velocity=vel / 1000, penetration=float(max(pen.max(), 0))))
         if force > peak_force:
             peak_force, peak_step, best_u = force, step, smooth.copy()

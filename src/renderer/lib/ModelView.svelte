@@ -264,6 +264,7 @@
     async function load() {
         if (!viewer || !projectId) return;
         const mine = ++seq;
+        performance.mark("panda:load-start");
         loadAssembly(mine);
         loading = true;
         const [shownProject, shownLayout] = loadedFor.split("|");
@@ -295,6 +296,8 @@
         // A rebuild, an earlier build or a saved version keeps the camera where it is.
         if (newDesign || switching) viewer.autoFrame = true;
         viewer.show([...parts, ...ghosts], { hidden, edges, from });
+        // For scripts/bench-app.mjs: how long a design takes to appear.
+        performance.measure("panda:model-shown", "panda:load-start");
         if (!previewing) ui.shown = { projectId, parts: parts.length };
         // The outgoing meshes stay on screen while they animate away.
         setTimeout(() => [...old, ...oldGhosts].forEach((p) => (p.geometry?.dispose?.(), p.edges?.dispose?.())), from ? 900 : 0);

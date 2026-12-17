@@ -135,9 +135,14 @@ def surface_distance(points, tris, k=12):
     from scipy.spatial import cKDTree
     if not len(tris):
         return np.full(len(points), np.inf)
+    import native
     k = min(k, len(tris))
-    _, idx = cKDTree(tris.mean(axis=1)).query(points, k=k)
+    _, idx = cKDTree(tris.mean(axis=1)).query(points, k=k, workers=native.THREADS)
     idx = idx.reshape(len(points), k)
+    # The same distances from Rust, without the (points * k, 3, 3) temporaries.
+    fast = native.closest_min(points, tris, idx)
+    if fast is not None:
+        return fast
     rep = np.repeat(points, k, axis=0)
     return _closest(rep, tris[idx.ravel()]).reshape(-1, k).min(axis=1)
 
@@ -251,7 +256,23 @@ def printed_model(m, study, mat, points=None):
                              walls=s["walls"], skins=s["skins"], layer=s["layer"], nozzle=s["nozzle"],
                              source=study["print"].get("source", "assumed"), auto=bool(study["print"].get("auto")),
                              buildAssumed=bool(study["print"].get("buildAssumed")))
-    return dict(law=law, stress=stress, display=display, fill=fill, ratio=ratio, strong=strong)
+    prepared = {}
+
+    def step(kernel, u, ratio_min, layered_at, vm_peak):
+        """display + ratio + von Mises for a drop-test step in one Rust pass (native.printed_step).
+        Updates the three arrays in place; False when numpy must do it instead."""
+        import native
+        if prepared.get("kernel") is not kernel:
+            # Contiguous once per run, not per step (kernel.G is a strided view, 20 MB on a fine mesh).
+            shape = ratio_min.shape
+            prepared.update(kernel=kernel, dofs=np.ascontiguousarray(kernel.dofs, dtype=np.int64),
+                            G=np.ascontiguousarray(kernel.G, dtype=np.float64),
+                            arrays=[np.ascontiguousarray(np.broadcast_to(a, shape), dtype=np.float64)
+                                    for a in (scale, phase_stiff, strong)])
+        p = prepared
+        return native.printed_step(u, p["dofs"], p["G"], R, C, *p["arrays"], X, Z, ratio_min, layered_at, vm_peak)
+
+    return dict(law=law, stress=stress, display=display, fill=fill, ratio=ratio, strong=strong, step=step)
 
 
 # ---------------------------------------------------------------------------
@@ -281,6 +302,10 @@ def _mesh(part):
 
 def _rays(origins, dirs, tris, chunk=400000):
     """First positive hit distance and triangle for each ray (Moller-Trumbore)."""
+    import native
+    fast = native.rays_first_hit(origins, dirs, tris)  # the same, through a bounding volume hierarchy
+    if fast is not None:
+        return fast
     v0, e1, e2 = tris[:, 0], tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]
     best = np.full(len(origins), np.inf)
     which = np.full(len(origins), -1)

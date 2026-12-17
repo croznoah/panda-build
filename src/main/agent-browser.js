@@ -97,8 +97,9 @@ const EXTRACT = String.raw`(() => {
 })()`;
 
 export class AgentBrowser {
-    constructor({ view, onNavigate }) {
+    constructor({ view, onNavigate, beforeLoad }) {
         this.view = view;
+        this.beforeLoad = beforeLoad; // the ad blocker starts before the first page
         this.wc = view.webContents;
         this.status = 0;
         this.lastDigest = null;
@@ -130,6 +131,7 @@ export class AgentBrowser {
     async open(url) {
         if (!/^https?:\/\//i.test(url)) url = "https://" + url;
         this.status = 0;
+        await this.beforeLoad?.();
         try {
             await Promise.race([this.wc.loadURL(url), new Promise((r) => setTimeout(r, 20000))]);
         } catch (error) {
@@ -251,6 +253,7 @@ export class AgentBrowser {
                 pick: `[...document.querySelectorAll("li.b_algo")].slice(0, 10).map((r) => ({ title: r.querySelector("h2")?.innerText?.trim(), url: r.querySelector("h2 a")?.href, snippet: r.querySelector("p, .b_caption")?.innerText?.trim() })).filter((r) => r.title && r.url)`,
             },
         ];
+        await this.beforeLoad?.();
         for (const engine of engines) {
             try {
                 await Promise.race([this.wc.loadURL(engine.url), new Promise((r) => setTimeout(r, 15000))]);

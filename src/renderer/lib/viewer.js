@@ -5,8 +5,12 @@ import { pickColorFor, pickInk } from "./pick-color.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { viewOrbit } from "./view-orbit.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { installBvhRaycast } from "./mesh-bvh.js";
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+// Raycasts (hover, measure, drag, pick) test only triangles near the ray when
+// the geometry carries the tree the mesh worker built.
+installBvhRaycast();
 const loader = new STLLoader();
 export const PALETTE = ["#6b9cf5", "#f2a65a", "#6cc79a", "#b48cf0", "#f27b8f", "#4cc4c0", "#e3c35a", "#9aa3b2"];
 
@@ -25,8 +29,8 @@ const meshJobs = new Map();
 
 /**
  * parseParts in a worker: the same result, plus each part's outline edges
- * (p.edges) so showing it again needs no edge pass. Falls back to the main
- * thread if the worker can't start.
+ * (p.edges) so showing it again needs no edge pass, and a raycast tree
+ * (geometry.bvh). Falls back to the main thread if the worker can't start.
  */
 export async function parsePartsAsync(parts) {
     if (!parts.length) return [];
@@ -61,6 +65,7 @@ export async function parsePartsAsync(parts) {
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute("position", new THREE.BufferAttribute(r.position, 3));
         geometry.setAttribute("normal", new THREE.BufferAttribute(r.normal, 3));
+        if (r.bvh) geometry.bvh = r.bvh;
         geometry.computeBoundingBox();
         const edges = new THREE.BufferGeometry();
         edges.setAttribute("position", new THREE.BufferAttribute(r.edges, 3));

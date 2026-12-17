@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export const PYTHON = "3.13";
@@ -67,8 +68,47 @@ export async function installRuntime({ uv = "uv", pyDir, pythonDir = null, onLin
     fs.mkdirSync(path.dirname(pyDir), { recursive: true });
     const managed = pythonDir ? ["--python-preference", "only-managed"] : [];
     await run(["venv", "--allow-existing", "--python", PYTHON, ...managed, pyDir], 1);
-    await run(["pip", "install", "--python", venvPython(pyDir), ...PACKAGES], 2);
+    // Bytecode now: the sandbox mounts the venv read-only, so Python could never cache it
+    // and would recompile numpy, scipy and build123d (about 2 s) on every run.
+    await run(["pip", "install", "--compile-bytecode", "--python", venvPython(pyDir), ...PACKAGES], 2);
     fs.writeFileSync(path.join(pyDir, STAMP), RUNTIME_VERSION + "\n");
+    fs.writeFileSync(path.join(pyDir, BYTECODE_STAMP), RUNTIME_VERSION + "\n");
     // The packages are linked or copied out of the cache; it is only needed again for updates.
     if (cache) fs.rmSync(cache, { recursive: true, force: true });
+}
+
+const BYTECODE_STAMP = ".panda-bytecode";
+
+/**
+ * Compiles the bytecode of a runtime installed before installRuntime did, and of the
+ * shipped runtime/lib when it is writable (a dev checkout). The sandbox mounts both
+ * read-only, so without this every Python run compiles numpy, scipy and build123d
+ * from source again (about 2 s). Runs once per package list, at low priority.
+ */
+export function compileRuntime(pyDir, libDir) {
+    const stamp = path.join(pyDir, BYTECODE_STAMP);
+    try {
+        if (fs.readFileSync(stamp, "utf8").trim() === RUNTIME_VERSION) return Promise.resolve(false);
+    } catch {}
+    const python = venvPython(pyDir);
+    if (!fs.existsSync(python)) return Promise.resolve(false);
+    const dirs = [pyDir];
+    try {
+        fs.accessSync(libDir, fs.constants.W_OK);
+        dirs.push(libDir);
+    } catch {}
+    return new Promise((resolve) => {
+        const child = spawn(python, ["-m", "compileall", "-q", "-j", "0", ...dirs], { stdio: "ignore", windowsHide: true });
+        try {
+            os.setPriority(child.pid, 15);
+        } catch {}
+        child.on("error", () => resolve(false));
+        child.on("close", () => {
+            // Some packages ship files that never compile (tests for other Pythons): not an error.
+            try {
+                fs.writeFileSync(stamp, RUNTIME_VERSION + "\n");
+            } catch {}
+            resolve(true);
+        });
+    });
 }

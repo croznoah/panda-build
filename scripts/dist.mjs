@@ -90,6 +90,8 @@ async function fetchUv() {
 }
 
 await fetchUv();
+// Rust simulation kernels for the Python runtime (skipped with a warning without cargo).
+run("node", [path.join("scripts", "build-native.mjs"), "--arch", arch]);
 run("npx", ["vite", "build"]);
 const osFlag = { linux: "--linux", darwin: "--mac", win32: "--win" }[platform];
 run("npx", ["electron-builder", osFlag, `--${arch}`, "--publish", publish ? "always" : "never"]);

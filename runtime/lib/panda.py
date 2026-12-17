@@ -57,8 +57,25 @@ import shutil
 import sys
 import time
 
-import trimesh
 from build123d import Location, Shape, export_step, export_stl
+
+
+class _LazyModule:
+    """Imports a module on first use. trimesh costs about 0.3 s to import and a fully
+    cached build never touches it."""
+
+    def __init__(self, name):
+        self._name = name
+
+    def __getattr__(self, attr):
+        import importlib
+
+        module = importlib.import_module(self._name)
+        globals()[self._name] = module
+        return getattr(module, attr)
+
+
+trimesh = _LazyModule("trimesh")
 
 # The app's range sweep and face-drag probes run model.py with other parameter
 # values into a scratch folder: PANDA_PARAMS (JSON overrides), PANDA_OUT, PANDA_CACHE
@@ -675,6 +692,7 @@ def _forked_builds(jobs, limit):
     A process that dies (OpenCascade can segfault on hard geometry) gives that part
     an error instead of hanging the build, as a crashed multiprocessing.Pool worker would."""
     import multiprocessing
+    import multiprocessing.connection
 
     ctx = multiprocessing.get_context("fork")
 
@@ -698,7 +716,7 @@ def _forked_builds(jobs, limit):
             proc = ctx.Process(target=child, args=(job, result_file))
             proc.start()
             running[proc] = (job, result_file)
-        time.sleep(0.02)
+        multiprocessing.connection.wait([p.sentinel for p in running], timeout=1)
         for proc in [p for p in running if not p.is_alive()]:
             job, result_file = running.pop(proc)
             proc.join()

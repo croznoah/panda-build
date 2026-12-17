@@ -11,9 +11,11 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "vite build",
+    "build:native": "node scripts/build-native.mjs",
+    "build:wasm": "cargo build --release --target wasm32-unknown-unknown --manifest-path native/mesh/Cargo.toml && cp native/mesh/target/wasm32-unknown-unknown/release/panda_mesh.wasm src/renderer/lib/mesh.wasm",
     "start": "vite build && electron .",
     "setup:desktop": "bash scripts/install-desktop.sh",
-    "setup:runtime": "node scripts/setup-runtime.mjs",
+    "setup:runtime": "node scripts/setup-runtime.mjs && node scripts/build-native.mjs",
     "test:e2e": "node scripts/e2e.mjs",
     "test": "node --test scripts/*.test.mjs",
     "dist": "node scripts/dist.mjs",

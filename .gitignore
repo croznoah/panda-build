@@ -6,3 +6,5 @@ test-output/
 release/
 build/uv/
 __pycache__/
+native/*/target/
+runtime/lib/native/

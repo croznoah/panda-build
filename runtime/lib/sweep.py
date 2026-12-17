@@ -107,6 +107,7 @@ def run(tasks, workers, deadline, progress, target=None):
     """tasks: [(key, overrides)] -> {key: result or None}, a few forked builds at a time.
     target(overrides, out, result_file) runs in each fork (default: a full build)."""
     import multiprocessing as mp
+    import multiprocessing.connection
 
     ctx = mp.get_context("fork")
     os.makedirs(os.path.join(CACHE, "sweep"), exist_ok=True)
@@ -120,7 +121,8 @@ def run(tasks, workers, deadline, progress, target=None):
             active.append((key, proc, out, time.time()))
         if not active:
             break
-        time.sleep(0.05)
+        # Wake when a build exits (or to check the time limits).
+        mp.connection.wait([proc.sentinel for _key, proc, _out, _started in active], timeout=0.5)
         for item in list(active):
             key, proc, out, started = item
             too_long = time.time() - started > 120 or time.time() > deadline
