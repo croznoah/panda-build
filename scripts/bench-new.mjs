@@ -21,6 +21,14 @@ const PROMPTS = {
         "Design an enclosure for a 70 x 50 mm circuit board, 20 mm tall with components: a box with four M3 standoffs for the board, a USB-C cutout on one end, vent slots, and a lid held by four M3 screws. Print in PLA.",
     "bench-vise":
         "Design a small 3D-printed bench vise that clamps to a desk edge up to 40 mm thick. Jaws 60 mm wide that open from 0 to 50 mm, driven by an M8 threaded rod with a printed knob, the moving jaw guided so it cannot twist. It should hold a part with 100 N of clamping force. Print in PETG on a 220 x 220 x 250 mm printer.",
+    "cable-clip":
+        "Design a desk cable clip that holds three 6 mm cables side by side so each one snaps in and out, stuck down with a 30 x 15 mm adhesive pad. Print in PETG.",
+    "shelf-bracket":
+        "Design a wall shelf bracket for a 200 mm deep shelf that carries 5 kg at its front edge, fixed to the wall with two M5 screws and to the shelf with two M4 wood screws. Print in PETG.",
+    "hinged-box":
+        "Design a small parts box, 80 x 60 x 40 mm outside, with a print-in-place hinged lid that opens to 110 degrees and a snap latch on the front. Print in PLA.",
+    "gearbox":
+        "Design a 10:1 two-stage spur gear reducer for a NEMA 17 stepper: module 1 printed gears, 8 mm output shaft on two 608 bearings, and a printed housing that bolts to the motor face. Print in PETG.",
 };
 
 const args = process.argv.slice(2);
@@ -168,6 +176,7 @@ for (const name of names) {
     const warnings = (final.output.match(/^\[warning\]/gm) || []).length;
     error ||= store.state.timeline.filter((i) => i.kind === "error").map((i) => i.text).join("; ") || null;
     const result = {
+        route: (({ model: m, auto } = store.state.timeline.findLast((i) => i.kind === "turn") || {}) => (auto ? `${m.split("/")[1]} (${auto.reason}${auto.handedOver ? `; from ${auto.first.split("/")[1]}: ${auto.handedOver}` : ""})` : null))(),
         prompt: name, builds: final.code === 0, parts: parts.length, checks: `${reqs.filter((r) => r.passed).length}/${reqs.length}`,
         warnings, lint: lintCount(dir), structure: structure(dir), cost: totals?.cost ?? null,
         seconds: Math.round((Date.now() - started) / 1000), steps: totals?.steps ?? null, toolSeconds: Math.round(toolSeconds),
@@ -181,6 +190,6 @@ for (const name of names) {
 console.log("\n| Prompt | Builds | Parts | Checks | Warnings | Lint | Features | Cost | Time | Steps |\n| --- | --- | ---: | --- | ---: | ---: | --- | ---: | ---: | ---: |");
 for (const r of results) {
     const feats = Object.entries(r.structure).filter(([f]) => f.startsWith("parts/")).map(([f, s]) => `${f.slice(6, -3)} ${s.features}`).join(", ") || `model.py ${r.structure["model.py"]?.lines ?? 0} lines`;
-    console.log(`| ${r.prompt} | ${r.builds ? "yes" : "no"} | ${r.parts} | ${r.checks} | ${r.warnings} | ${r.lint ?? "-"} | ${feats} | $${(r.cost ?? 0).toFixed(3)} | ${r.seconds} s | ${r.steps} |`);
+    console.log(`| ${r.prompt}${r.route ? ` [${r.route}]` : ""} | ${r.builds ? "yes" : "no"} | ${r.parts} | ${r.checks} | ${r.warnings} | ${r.lint ?? "-"} | ${feats} | $${(r.cost ?? 0).toFixed(3)} | ${r.seconds} s | ${r.steps} |`);
 }
 console.log("\nRun folder:", runDir);

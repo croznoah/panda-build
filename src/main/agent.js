@@ -4,7 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
-import { chat, DEFAULT_MODEL, designName, cacheMinutes } from "./llm.js";
+import { chat, DEFAULT_MODEL, designName, cacheMinutes, AUTO_MODEL, AUTO_EDIT, AUTO_OTHER } from "./llm.js";
+import { chooseModel, HANDOFF_STEPS, handoffNote } from "./route.js";
 import { SYSTEM_PROMPT } from "./prompt.js";
 import { TOOLS, chain, runTool, describe } from "./tools.js";
 import { materialize, trimPoint } from "./history.js";
@@ -33,6 +34,8 @@ const systemPrompt = (meta) => SYSTEM_PROMPT + canvasNote(meta);
 // model was last asked, so the next message can repeat that request exactly.
 function trimFor(history, timeline, { model, ratio }) {
     const last = timeline.findLast((i) => i.kind === "turn");
+    // Under Auto the next model is not known yet; the last one is the likely one.
+    if (model === AUTO_MODEL) model = last?.model;
     const warm = !!last && last.model === model && Date.now() - last.time < cacheMinutes(model) * 60000;
     return trimPoint(history, { boundary: last?.trimmed || 0, warm, ratio });
 }
@@ -86,7 +89,7 @@ export function saveRef(dir, name, buffer) {
     return refName;
 }
 
-export async function runTurn({ store, projectId, threadId, text, images = [], files = [], context = "", picks = [], effort = "medium", model = DEFAULT_MODEL, apiKey, ctx, emit, signal, budget = 8, inbox = null }) {
+export async function runTurn({ store, projectId, threadId, text, images = [], files = [], context = "", picks = [], effort = "medium", model: requested = DEFAULT_MODEL, apiKey, ctx, emit, signal, budget = 8, inbox = null }) {
     const { meta, thread, history, timeline } = store.load(projectId, threadId);
     const tid = thread?.id;
     const dir = meta.dir;
@@ -125,7 +128,9 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
     };
     const save = () => store.save(projectId, { history, timeline }, tid);
     let ratio = thread?.ratio || 1;
-    let boundary = trimFor(history, timeline, { model, ratio });
+    // How much history to resend is settled once the model is known (below), as of before this message.
+    const historyBefore = history.length;
+    const lastTurn = timeline.findLast((i) => i.kind === "turn");
 
     // User message: text plus any attached images (stored in the project).
     const stored = [];
@@ -201,6 +206,12 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
     }
     save();
 
+    // Under Auto a small model sorts the message first; the pick holds for the whole turn.
+    const route = await chooseModel({ requested, dir, text, picks, images: stored.length, files: attached.length, lastTurn, apiKey, signal });
+    let model = route.model;
+    let handedOver = null;
+    let boundary = trimFor(history.slice(0, historyBefore), timeline, { model, ratio });
+
     // Steering: shown in the chat at once, read by the model at the next step.
     const steering = [];
     const deliver = (msg) => {
@@ -235,6 +246,18 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
     let builtThisTurn = false;
     let corrected = false;
     let cutOffs = 0;
+    // An Auto edit on the low-cost model that runs into trouble goes to the strong model.
+    let failedBuilds = 0, failingChecks = 0, editSteps = 0;
+    // Checks that already failed before this message do not count against the edit.
+    const failingBefore = new Set(readRequirements(dir).filter((r) => r.passed === false).map((r) => r.name));
+    const canHandOver = () => route.reason && model === AUTO_EDIT && !handedOver;
+    function handOver(reason) {
+        handedOver = reason;
+        model = AUTO_OTHER;
+        push({ id: uid(), kind: "note", text: `Handed over to GPT-6.2 Sol: the edit model ${reason}.` });
+        history.push({ role: "user", content: handoffNote(reason) });
+        save();
+    }
     try {
         for (let step = 0; step < MAX_STEPS; step++) {
             signal.throwIfAborted();
@@ -243,6 +266,11 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                 break;
             }
             drainSteering();
+            if (canHandOver()) {
+                if (failedBuilds >= 2) handOver("could not get the model to build");
+                else if (failingChecks >= 2) handOver("left checks failing after two builds");
+                else if (editSteps >= HANDOFF_STEPS) handOver(`took over ${HANDOFF_STEPS} steps`);
+            }
             // The reasoning trace and the reply appear as their first tokens arrive.
             let thinking = null,
                 reply = null;
@@ -301,9 +329,14 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
             // A reply cut off at the length limit with nothing usable in it (all reasoning, or a
             // final answer stopped mid-sentence) gets one more try with room to spare and a nudge
             // to take a smaller step. Unanswered, it used to end the turn with no word at all.
+            if (model === AUTO_EDIT) editSteps++;
             if (cutOff && !message.tool_calls?.length) {
                 drop(reply);
                 reply = null;
+                if (canHandOver()) {
+                    handOver("ran out of room for its reply");
+                    continue;
+                }
                 if (cutOffs++) {
                     push({ id: uid(), kind: "error", text: "The model ran out of room for its reply twice in a row while still thinking, so Panda stopped. Send \"continue\" to try again, or pick another model or a lower effort." });
                     break;
@@ -388,8 +421,10 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                         pictures.push({ type: "text", text: im.caption }, { type: "image_url", image_url: { url: "panda:" + rel } });
                     }
                     // A build whose parts came out far from the plan says so, so the drift is a decision, not an accident.
+                    if (building) failedBuilds = result.ok ? 0 : failedBuilds + 1;
                     if (building && result.ok) {
                         builtThisTurn = true;
+                        failingChecks = readRequirements(dir).some((r) => r.passed === false && !failingBefore.has(r.name)) ? failingChecks + 1 : 0;
                         const drift = planDeviation(ctx.currentPlan?.(), readManifest(dir));
                         if (drift.length) result = { ...result, text: result.text + `\n\nPlan check: ${drift.join("; ")}. If that is intended, call plan_parts again with the new sizes; otherwise fix the model.` };
                     }
@@ -450,6 +485,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
     push({
         id: uid(), kind: "turn", time: Date.now(), effort,
         model, builder: model,
+        ...(route.reason ? { auto: { reason: route.reason, first: route.model, ...(handedOver ? { handedOver } : {}) } } : {}),
         ...totals, seconds: Math.round((Date.now() - started) / 1000),
         trimmed: boundary,
     });

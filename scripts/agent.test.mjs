@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { runTurn } from "../src/main/agent.js";
 import { materialize, trimPoint, OMITTED } from "../src/main/history.js";
 import { chatBlocks } from "../src/renderer/lib/chat-blocks.js";
-import { DEFAULT_MODEL, validModel } from "../src/main/llm.js";
+import { DEFAULT_MODEL, validModel, AUTO_MODEL, AUTO_EDIT, AUTO_OTHER } from "../src/main/llm.js";
+import { chooseModel, ROUTER_MODEL, HANDOFF_STEPS } from "../src/main/route.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -50,7 +51,7 @@ test("progress precedes cards, failed edits skip dependent actions, summaries en
     assert.equal(blocks[2].items[0].status, "failed");
     assert.equal(state.history.filter(m => m.role === "tool" && m.content.startsWith("Skipped")).length, 2);
     assert.equal(renders, 0);
-    assert.deepEqual(routed, Array(3).fill(DEFAULT_MODEL));
+    assert.deepEqual(routed, Array(3).fill(AUTO_OTHER));
     assert.equal(blocks[5].text, "Summary");
     assert.equal(blocks[6].completion, 15);
     assert.equal(blocks[6].cost, 0.03);
@@ -436,4 +437,72 @@ test("a reply cut off at the length limit gets one retry with more room, then a 
     const { MODELS, validModel: valid } = await import("../src/main/llm.js");
     assert.equal(valid("mistralai/mistral-5-flash"), "mistralai/mistral-5-flash");
     assert.equal(MODELS.find((m) => m.id === "mistralai/mistral-5-flash").note, "Low cost");
+});
+
+test("Auto sends edits of a built design to the edit model and everything else to the strong one", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "panda-route-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const answer = (kind) => async () => kind;
+    const pick = (o) => chooseModel({ requested: AUTO_MODEL, dir, text: "make it 2 mm thicker", classify: answer("edit"), ...o });
+    assert.deepEqual(await chooseModel({ requested: AUTO_OTHER, dir, text: "x", classify: answer("edit") }), { model: AUTO_OTHER, reason: null });
+    assert.deepEqual(await pick(), { model: AUTO_OTHER, reason: "new design" });
+    fs.mkdirSync(path.join(dir, "out"));
+    fs.writeFileSync(path.join(dir, "out/manifest.json"), JSON.stringify([{ name: "desk", reference: true }]));
+    assert.equal((await pick()).reason, "new design", "reference parts alone are not a design");
+    fs.writeFileSync(path.join(dir, "out/manifest.json"), JSON.stringify([{ name: "clip", label: "Cable clip" }]));
+    assert.deepEqual(await pick(), { model: AUTO_EDIT, reason: "edit" });
+    assert.deepEqual(await pick({ classify: answer("other") }), { model: AUTO_OTHER, reason: "more than an edit" });
+    assert.deepEqual(await pick({ classify: answer(null) }), { model: AUTO_OTHER, reason: "unsure" });
+    assert.deepEqual(await pick({ classify: async () => { throw Error("offline"); }, picks: [{ label: "top face" }] }), { model: AUTO_EDIT, reason: "edit" });
+    assert.deepEqual(await pick({ files: 1 }), { model: AUTO_OTHER, reason: "attached file" });
+    assert.deepEqual(await pick({ text: "continue", lastTurn: { model: AUTO_EDIT }, classify: answer("other") }), { model: AUTO_EDIT, reason: "continuing" });
+    assert.equal((await pick({ text: "continue", lastTurn: { model: "google/gemini-4-neon" }, classify: answer("other") })).model, AUTO_OTHER);
+});
+
+// A chat on a built design under Auto, with the router and the models answering from scripts.
+async function autoTurn(t, { route, replies, text = "make the walls 3 mm" }) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "panda-auto-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dir, "out"));
+    fs.writeFileSync(path.join(dir, "out/manifest.json"), JSON.stringify([{ name: "box" }]));
+    const state = { meta: { dir, title: "Box" }, timeline: [], history: [] };
+    const store = { load: () => state, meta: () => state.meta, save() {}, update() {}, saveImage: () => "x.jpg" };
+    const sent = [];
+    t.mock.method(globalThis, "fetch", async (_, options) => {
+        const body = JSON.parse(options.body);
+        if (body.model === ROUTER_MODEL) return Response.json({ choices: [{ message: { content: route } }] });
+        sent.push(body);
+        const next = replies(body, sent.length);
+        const [delta, finish] = Array.isArray(next) ? next : [next, "stop"];
+        return new Response("data: " + JSON.stringify({ choices: [{ delta, finish_reason: finish }], usage: { cost: 0.001, completion_tokens: 9 } }) + "\n");
+    });
+    await runTurn({ store, ctx: { dir }, model: AUTO_MODEL, text, emit() {}, signal: new AbortController().signal });
+    return { state, sent, turn: state.timeline.findLast((i) => i.kind === "turn") };
+}
+
+test("an Auto edit runs on the edit model and the turn says so", async (t) => {
+    const { sent, turn } = await autoTurn(t, { route: "EDIT", replies: () => ({ content: "Walls are 3 mm now." }) });
+    assert.deepEqual(sent.map((b) => b.model), [AUTO_EDIT]);
+    assert.equal(turn.model, AUTO_EDIT);
+    assert.deepEqual(turn.auto, { reason: "edit", first: AUTO_EDIT });
+    const other = await autoTurn(t, { route: "OTHER", text: "add a hinged lid", replies: () => ({ content: "Done." }) });
+    assert.deepEqual(other.sent.map((b) => b.model), [AUTO_OTHER]);
+    assert.deepEqual(other.turn.auto, { reason: "more than an edit", first: AUTO_OTHER });
+});
+
+test("the strong model takes over an Auto edit that runs out of room or takes too many steps", async (t) => {
+    const cut = await autoTurn(t, {
+        route: "EDIT",
+        replies: (body, n) => (n === 1 ? [{ reasoning: "weighing it all" }, "length"] : { content: "Finished the edit." }),
+    });
+    assert.deepEqual(cut.sent.map((b) => [b.model, b.max_tokens]), [[AUTO_EDIT, 16000], [AUTO_OTHER, 16000]]);
+    assert.match(cut.sent[1].messages.at(-1).content, /handed this request to you because the previous model ran out of room/);
+    assert.match(cut.state.timeline.find((i) => i.kind === "note").text, /Handed over to GPT-6\.2 Sol/);
+    assert.deepEqual(cut.turn.auto, { reason: "edit", first: AUTO_EDIT, handedOver: "ran out of room for its reply" });
+    assert.equal(cut.turn.model, AUTO_OTHER);
+    const call = (i) => ({ tool_calls: [{ index: 0, id: "c" + i, function: { name: "read_file", arguments: '{"path":"missing.py"}' } }] });
+    const slow = await autoTurn(t, { route: "EDIT", replies: (body, n) => (body.model === AUTO_EDIT ? call(n) : { content: "Done." }) });
+    assert.equal(slow.sent.filter((b) => b.model === AUTO_EDIT).length, HANDOFF_STEPS);
+    assert.equal(slow.sent.at(-1).model, AUTO_OTHER);
+    assert.match(slow.turn.auto.handedOver, /took over 16 steps/);
 });

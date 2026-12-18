@@ -271,3 +271,21 @@ The same scratch and edit prompts on two new low-cost models, against Sol (round
 
 Mistral passed everything and is now in the model picker as the low-cost choice. It matches Sol on small edits but can take many more steps on a new design. DeepSeek spent its whole 16,000-token reply on reasoning in the vise, which ended the turn with no message. Panda now retries such a step once with twice the room and a nudge to take a smaller step, then says plainly that the model ran out of room.
 
+### Auto · December 18, 2026
+
+Auto (now the default) sends each message to one model for the whole turn. A design that has not built yet goes to Sol. A built design's message is sorted by GPT-6 Luna, with reasoning off, in about 0.5 s: edits go to Mistral 5 Flash, and everything else or anything unclear goes to Sol. "Continue" keeps the last turn's model. An edit hands over to Sol if Mistral cannot get the model to build twice, leaves new checks failing after two builds, takes 16 steps, or runs out of room for its reply.
+
+- **Sorting:** on 40 labelled messages Luna scored 40/40 and 39/40 over two runs, and 20/20 and 19/20 on 20 more it had not seen. Every miss sent an edit to Sol, never a larger change to Mistral. Mistral cannot sort messages: it will not run with reasoning off.
+- **The 12 edit tests:** 11 went to Mistral and 1 ("increase the shaft centre distance") to Sol. All passed except the tiny-fillet edit ("lid.py was not split into features"; the shape was right). Total $0.05, against about $0.50 for the same tests on Sol.
+- **New design:** the cable clip went to Sol ($0.259, 158 s, 12/12 checks).
+- **One chat, three messages** (deeper lip, a question about the lid, a 10 mm wider box): the edits went to Mistral and the question to Sol. Each model read the other's history without errors. In the first run Mistral's box widening failed to build twice and Sol finished it ($0.19, 567 s). The rerun of the same chat finished on Mistral alone ($0.006, 30 s).
+
+### Inkling 2 Small · December 18, 2026
+
+The eight design prompts and twelve edits on `thinkingmachines/inkling-2-small` (about Mistral's price per token), against the Sol and Mistral runs above. One run each.
+
+- **Designs:** all eight built with every check passing, and every part was one valid solid with no overlaps. But it took many small steps (90 on the vise, 101 on the gearbox), so all eight cost $2.17 and took 70 min, against $2.00 and 30 min for Sol and $0.73 and 67 min for Mistral. The vise ($0.795) and gearbox ($0.598) each cost more than Sol's, and the vise skipped its load test.
+- **Edits:** 11 of 12 passed (the tiny-fillet edit got the right shape but no feature split), for $0.13, against $0.04 for Mistral and $0.45 for Sol.
+
+Not added: it costs more than Mistral on edits and is slower than Sol on designs, at a similar total cost.
+

@@ -17,7 +17,7 @@ import { readParams, applyEdits, parseBuild, readSweep, narrowRanges, sweepBasis
 import { identities } from "./revisions.js";
 import { bomOf, bomCsv } from "./bom.js";
 import { installRuntime, runtimeState, compileRuntime } from "./runtime-setup.js";
-import { EFFORTS, MODELS, validModel, setApiBase, usingOpenRouter, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
+import { EFFORTS, MODELS, DEFAULT_MODEL, AUTO_OTHER, validModel, setApiBase, usingOpenRouter, DEFAULT_API_BASE, contextWindow, loadContextWindows } from "./llm.js";
 
 const IS_MAC = process.platform === "darwin";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -118,11 +118,14 @@ function loadSettings() {
     } catch (error) {
         console.error("Settings:", error.message);
     }
-    return { effort: "medium", budget: 8, apiKey: "", apiBase: "", theme: "system", adblock: true, ...s, model: validModel(s.model) };
+    // Auto became the default in Dec 2026: a model left at the old default (Sol) moves to it once.
+    // Settings saved since then carry autoDefault, so a later pick of Sol sticks.
+    const model = !s.autoDefault && (!s.model || s.model === AUTO_OTHER) ? DEFAULT_MODEL : validModel(s.model);
+    return { effort: "medium", budget: 8, apiKey: "", apiBase: "", theme: "system", adblock: true, ...s, model };
 }
 function saveSettings(s) {
     fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
-    writeJson(settingsFile(), { ...s, model: validModel(s.model) }, { mode: 0o600 });
+    writeJson(settingsFile(), { ...s, model: validModel(s.model), autoDefault: true }, { mode: 0o600 });
 }
 const envKey = () => process.env.PANDA_API_KEY?.trim() || process.env.OPENROUTER_API_KEY?.trim() || "";
 const apiKey = () => loadSettings().apiKey?.trim() || envKey();

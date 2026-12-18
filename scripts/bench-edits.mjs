@@ -161,7 +161,7 @@ for (const c of cases) {
     const started = Date.now();
     let totals, error = null;
     try {
-        totals = await runTurn({ store, projectId: "bench", text: c.prompt, context, ctx, apiKey, emit() {}, signal: AbortSignal.timeout(20 * 60000), budget, effort: c.effort || effort, ...(model ? { model } : {}) });
+        totals = await runTurn({ store, projectId: "bench", text: c.prompt, context, picks: (c.picks || []).map((p) => ({ label: p.part })), ctx, apiKey, emit() {}, signal: AbortSignal.timeout(20 * 60000), budget, effort: c.effort || effort, ...(model ? { model } : {}) });
     } catch (e) {
         error = e.message;
     }
@@ -186,6 +186,7 @@ for (const c of cases) {
     const reply = store.state.timeline.filter((i) => i.kind === "assistant").at(-1)?.text || "";
     error ||= store.state.timeline.filter((i) => i.kind === "error").map((i) => i.text).join("; ") || null;
     const result = {
+        route: (({ model: m, auto } = store.state.timeline.findLast((i) => i.kind === "turn") || {}) => (auto ? `${m.split("/")[1]} (${auto.reason}${auto.handedOver ? `; from ${auto.first.split("/")[1]}: ${auto.handedOver}` : ""})` : null))(),
         model: model || "default", case: c.name, ok: check === true, check: check === true ? "pass" : check, error,
         cost: totals?.cost ?? null, seconds: Math.round((Date.now() - started) / 1000), steps: totals?.steps ?? null,
         prompt: totals?.prompt ?? null, cached: totals?.prompt ? +(totals.cached / totals.prompt).toFixed(2) : null, completion: totals?.completion ?? null,
@@ -198,6 +199,6 @@ for (const c of cases) {
 }
 if (!dry) {
     console.log("\n| Case | Result | Cost | Time | Steps | Files changed | Parts changed |\n| --- | --- | ---: | ---: | ---: | --- | --- |");
-    for (const r of results) console.log(`| ${r.case} | ${r.ok ? "pass" : r.check} | $${(r.cost ?? 0).toFixed(3)} | ${r.seconds} s | ${r.steps} | ${r.changedFiles.join(", ")} | ${r.changedParts.join(", ") || "none"} |`);
+    for (const r of results) console.log(`| ${r.case}${r.route ? ` [${r.route}]` : ""} | ${r.ok ? "pass" : r.check} | $${(r.cost ?? 0).toFixed(3)} | ${r.seconds} s | ${r.steps} | ${r.changedFiles.join(", ")} | ${r.changedParts.join(", ") || "none"} |`);
     console.log("\nRun folder:", runDir);
 }

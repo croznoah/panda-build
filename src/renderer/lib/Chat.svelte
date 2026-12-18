@@ -10,12 +10,20 @@
     import ProjectImage from "./ProjectImage.svelte";
     import Thinking from "./Thinking.svelte";
     import ChecksCard from "./ChecksCard.svelte";
+    import { ui } from "./ui.svelte.js";
 
     // running: the agent is working in this chat (not another of the design's chats).
     // focus: the id of a message to scroll to and highlight, cleared once shown.
     // recent: how many earlier chats the design has; onrecent opens the list of them.
     let { meta, timeline, running, info, onsend, onstop, recent = 0, onrecent, draft = $bindable(null), focus = $bindable(null) } = $props();
     let scroller, column;
+    // Under Auto, which model answered a message and why.
+    const modelLabel = (id) => ui.models.find((m) => m.id === id)?.label || id;
+    function routeText(turn) {
+        const a = turn.auto;
+        if (a.handedOver) return { label: `${modelLabel(a.first)} → ${modelLabel(turn.model)}`, title: `Auto picked ${modelLabel(a.first)} (${a.reason}); it ${a.handedOver}, so ${modelLabel(turn.model)} finished the reply.` };
+        return { label: modelLabel(turn.model), title: `Auto picked ${modelLabel(turn.model)}: ${a.reason}.` };
+    }
     let pinned = $state(true);
 
     let inspectingWork = false;
@@ -168,6 +176,10 @@
                         <span class="duration" title="Time spent on this reply">
                             <Timer size={14} aria-hidden="true" />{formatDuration(block.seconds)}
                         </span>
+                        {#if block.auto}
+                            {@const route = routeText(block)}
+                            <span class="route" title={route.title}>Auto · {route.label}</span>
+                        {/if}
                         {#if block.time}
                             <time datetime={new Date(block.time).toISOString()} title={new Date(block.time).toLocaleString()}>
                                 {clock.format(block.time)}
@@ -438,6 +450,7 @@
         color: var(--text-2);
     }
     .duration { font-weight: 610; }
+    .route { white-space: nowrap; }
     .turn time {
         flex: 1;
         display: flex;

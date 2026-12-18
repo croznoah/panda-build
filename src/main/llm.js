@@ -12,11 +12,17 @@ export function setApiBase(url) {
 }
 export const usingOpenRouter = () => apiBase === DEFAULT_API_BASE;
 const endpoint = () => apiBase + "/chat/completions";
-export const DEFAULT_MODEL = "openai/gpt-6.2-sol";
+// Auto picks a model for each message (see route.js): edits go to the low-cost model,
+// everything else to the strong one, which also takes over an edit that runs into trouble.
+export const AUTO_MODEL = "auto";
+export const AUTO_EDIT = "mistralai/mistral-5-flash";
+export const AUTO_OTHER = "openai/gpt-6.2-sol";
+export const DEFAULT_MODEL = AUTO_MODEL;
 // `context` is the fallback window in tokens; the provider's model list
 // replaces it when it can be read (see loadContextWindows).
 export const MODELS = [
-    { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "OpenAI", context: 400000, cacheMinutes: 30, note: "Recommended" },
+    { id: AUTO_MODEL, label: "Auto", provider: "Mistral for edits, Sol for the rest", auto: true, note: "Recommended" },
+    { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "OpenAI", context: 400000, cacheMinutes: 30 },
     { id: "google/gemini-4-neon", label: "Gemini Neon", provider: "Google", context: 1000000, cacheMinutes: 3 },
     // About a tenth of Sol's price in Dec 2026 tests: as good on small edits, slower and wordier on new designs.
     { id: "mistralai/mistral-5-flash", label: "Mistral 5 Flash", provider: "Mistral", context: 1000000, cacheMinutes: 3, note: "Low cost" },
@@ -25,7 +31,8 @@ export const MODELS = [
 export const cacheMinutes = (id) => MODELS.find((m) => m.id === id)?.cacheMinutes ?? 0;
 const windows = new Map();
 /** The model's context window in tokens. */
-export const contextWindow = (id) => windows.get(id) || MODELS.find((m) => m.id === id)?.context || 200000;
+export const contextWindow = (id) =>
+    id === AUTO_MODEL ? Math.min(contextWindow(AUTO_EDIT), contextWindow(AUTO_OTHER)) : windows.get(id) || MODELS.find((m) => m.id === id)?.context || 200000;
 /** Read context lengths from the gateway's model list (OpenRouter publishes them). Failures keep the fallbacks. */
 export async function loadContextWindows() {
     try {
@@ -99,7 +106,7 @@ export function addReasoning(details, parts) {
     return details;
 }
 
-export async function chat({ apiKey, messages, tools, signal, onText, onReasoning, onRetry, onToolStart, reasoning = "medium", model = DEFAULT_MODEL, maxTokens = 16000 }) {
+export async function chat({ apiKey, messages, tools, signal, onText, onReasoning, onRetry, onToolStart, reasoning = "medium", model = AUTO_OTHER, maxTokens = 16000 }) {
     let lastError;
     let sendReasoning = true;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -268,8 +275,11 @@ export async function designName({ apiKey, text, signal }) {
     return name && name.length <= 60 ? name : null;
 }
 
-export async function lunaCompletion({ apiKey, system, text, image, maxTokens, signal }) {
-    const content = image && lunaVision
+export const lunaCompletion = (options) => quickCompletion({ ...options, model: TITLE_MODEL });
+
+/** One short answer from a small model with reasoning off. Returns null on any failure. */
+export async function quickCompletion({ apiKey, model, system, text, image, maxTokens, signal }) {
+    const content = image && (model !== TITLE_MODEL || lunaVision)
         ? [{ type: "text", text }, { type: "image_url", image_url: { url: image } }]
         : text;
     const response = await fetch(endpoint(), {
@@ -282,7 +292,7 @@ export async function lunaCompletion({ apiKey, system, text, image, maxTokens, s
             "X-Title": "Panda Build",
         },
         body: JSON.stringify({
-            model: TITLE_MODEL,
+            model,
             messages: [{ role: "system", content: system }, { role: "user", content }],
             reasoning: { effort: "none" },
             max_tokens: maxTokens,
