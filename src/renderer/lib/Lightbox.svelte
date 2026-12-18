@@ -15,10 +15,11 @@
 <button class="close" title="Close photo" aria-label="Close photo" onclick={onclose}><X size={20} /></button>
 
 <style>
+    /* Below the 60px title bar, clear of the window's own close button. */
     .close {
         position: fixed;
         right: 20px;
-        top: 20px;
+        top: 72px;
         z-index: 46;
         display: grid;
         place-items: center;

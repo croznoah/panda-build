@@ -267,7 +267,7 @@
                 <div class="side-body">
                     <div class="pane" class:shown={side === "chat"}>
                         <div class="chat-col" class:overview={chatList}>
-                            <ThreadBar {action} {runStarted} {usage} bind:chatList {threads} {threadId} {runningThread} unread={threadUnread} onselect={onthread} onnew={onnewthread} ondelete={ondeletethread} />
+                            <ThreadBar {action} {runStarted} {usage} projectId={meta.id} look={liveHere && !preview ? progress?.look : null} bind:chatList {threads} {threadId} {runningThread} unread={threadUnread} onselect={onthread} onnew={onnewthread} ondelete={ondeletethread} />
                             {#if !chatList}
                                 <Chat {meta} {timeline} running={liveHere} {info} {onsend} {onstop}
                                     recent={threads.filter((t) => t.messages > 0 && t.id !== threadId).length} onrecent={() => (chatList = true)}

@@ -1,9 +1,16 @@
 <script>
     import { formatDuration } from "./duration.js";
     import WorkingDots from "./WorkingDots.svelte";
-    import { ArrowLeft, SquarePen, Trash2, MessageSquareText } from "@lucide/svelte";
+    import { loadImage } from "./ProjectImage.svelte";
+    import { ui } from "./ui.svelte.js";
+    import { ArrowLeft, SquarePen, Trash2, MessageSquareText, ScanEye, ChevronUp, ChevronDown } from "@lucide/svelte";
+    import { fade, scale } from "svelte/transition";
+    import { cubicOut } from "svelte/easing";
+    import { prefersReducedMotion } from "svelte/motion";
+    import { untrack } from "svelte";
 
-    let { action, runStarted, usage, chatList = $bindable(false), threads = [], threadId, runningThread = null, unread = {}, onselect, onnew, ondelete } = $props();
+    // look: the latest picture Panda checked its model with during this run ({ image, caption, at }).
+    let { action, runStarted, usage, projectId = null, look = null, chatList = $bindable(false), threads = [], threadId, runningThread = null, unread = {}, onselect, onnew, ondelete } = $props();
     const stamp = t => t.updated || t.created;
 
     const current = $derived(threads.find((t) => t.id === threadId));
@@ -23,6 +30,38 @@
     const elapsed = $derived(runStarted ? (now - runStarted) / 1000 : usage?.seconds ?? null);
 
     const metrics = $derived(elapsed == null ? "" : formatDuration(elapsed));
+
+    // The working pill opens into a card that shows Panda's latest check image.
+    // A picture shows only once it has loaded, so the card never opens on a blank.
+    const ms = (t) => (prefersReducedMotion.current ? 0 : t);
+    let pic = $state(null);
+    $effect(() => {
+        const l = look;
+        if (!l || !projectId) return void (pic = null);
+        if (untrack(() => pic?.at === l.at)) return;
+        let stale = false;
+        loadImage(projectId, l.image).then((src) => {
+            if (!stale && src) pic = { at: l.at, src, caption: l.caption || "Checked the model" };
+        });
+        return () => (stale = true);
+    });
+    // Hiding lasts until Panda looks again; clicking the pill brings it back.
+    let hiddenAt = $state(null);
+    const open = $derived(!!pic && pic.at !== hiddenAt);
+    let barWidth = $state(0);
+    let pillWidth = $state(0);
+    let trayHeight = $state(0);
+    const cardWidth = $derived(Math.max(pillWidth, Math.min(236, barWidth - 24)));
+
+    // The picture comes into focus as it arrives: blurred, slightly large, then sharp.
+    function develop(node, { delay = 0, duration = 460 } = {}) {
+        return {
+            delay: ms(delay),
+            duration: ms(duration),
+            easing: cubicOut,
+            css: (t, u) => `opacity: ${t}; filter: blur(${u * 10}px) saturate(${0.4 + t * 0.6}); transform: translateY(${u * -10}px) scale(${1 + u * 0.06});`,
+        };
+    }
 
     const groups = $derived.by(() => {
         if (!chatList) return new Map();
@@ -58,7 +97,7 @@
     }
 </script>
 
-<div class="bar" class:overview={chatList}>
+<div class="bar" class:overview={chatList} bind:clientWidth={barWidth}>
     {#if chatList}
         <h2>Chats</h2>
         <button class="new" onclick={() => enter()} title="New chat in this design">
@@ -69,12 +108,34 @@
         <button class="icon-btn back" title="Back to chats" aria-label="Back to chats" onclick={() => chatList = true}><ArrowLeft size={17} /></button>
         <span class="name" class:wrap={liveHere} title={current?.title}>{current?.title || "Chat"}</span>
         {#if liveHere}
-            <span class="live" title={[action, metrics].filter(Boolean).join(" · ")}>
-                <WorkingDots size={10} label="Working" />
-                {#if action !== "Working"}<span class="step">Working</span>{/if}
-                <span class="action">{action}</span>
-                {#if metrics}<span class="metrics">{metrics}</span>{/if}
-            </span>
+            <div class="pill" class:open bind:clientWidth={pillWidth} out:scale={{ start: 0.94, duration: ms(180), easing: cubicOut }}>
+                <!-- The pill's own background, which grows into the card. -->
+                <div class="island" style:width={open ? `${cardWidth}px` : null} style:height={open && trayHeight ? `${28 + trayHeight}px` : null}>
+                    {#if open}
+                        <div class="tray" style:width="{cardWidth}px" bind:offsetHeight={trayHeight} in:develop={{ delay: 120 }} out:fade={{ duration: ms(120) }}>
+                            {#key pic.at}
+                                <div class="shot" in:develop={{ duration: 520 }} out:fade={{ duration: ms(260) }}>
+                                    <button class="pic" onclick={() => (ui.lightbox = pic.src)} title="Open image">
+                                        <img src={pic.src} alt={pic.caption} draggable="false" />
+                                    </button>
+                                    <span class="caption" title={pic.caption}><ScanEye size={12} />{pic.caption}</span>
+                                </div>
+                            {/key}
+                            <button class="hide" onclick={() => (hiddenAt = pic.at)} title="Hide" aria-label="Hide Panda's check image"><ChevronUp size={14} strokeWidth={2.4} /></button>
+                        </div>
+                    {/if}
+                </div>
+                <svelte:element this={pic ? "button" : "span"} class="live" role={pic ? undefined : "status"}
+                    title={pic ? (open ? "Hide Panda's check image" : "Show Panda's check image") : [action, metrics].filter(Boolean).join(" · ")}
+                    aria-expanded={pic ? open : undefined}
+                    onclick={pic ? () => (hiddenAt = open ? pic.at : null) : undefined}>
+                    <WorkingDots size={10} label="Working" />
+                    {#if action !== "Working"}<span class="step">Working</span>{/if}
+                    <span class="action">{action}</span>
+                    {#if metrics}<span class="metrics">{metrics}</span>{/if}
+                    {#if pic && !open}<span class="peek" in:scale={{ start: 0.4, duration: ms(260), easing: cubicOut }}><ChevronDown size={13} strokeWidth={2.4} /></span>{/if}
+                </svelte:element>
+            </div>
         {:else if othersRunning}
             <span class="thread-busy" title="Working in another chat"><WorkingDots size={11} label="Working in another chat" /></span>
         {/if}
@@ -118,6 +179,8 @@
 
 <style>
     .bar {
+        position: relative;
+        z-index: 3;
         container-type: inline-size;
         transition: height 220ms var(--ease), padding 220ms var(--ease), border-color 160ms;
         flex: none;
@@ -174,21 +237,130 @@
         border-radius: 50%;
         background: var(--ok);
     }
+    .pill {
+        position: relative;
+        display: flex;
+        max-width: 55%;
+        min-width: 0;
+        height: 28px;
+        animation: pop .3s var(--spring);
+    }
     .live {
+        position: relative;
         display: inline-flex;
         align-items: center;
         gap: 7px;
-        max-width: 55%;
         min-width: 0;
         height: 28px;
         padding: 0 10px;
         border-radius: 999px;
-        background: var(--surface);
-        border: 1px solid var(--line-2);
         font-size: 12px;
         font-weight: 540;
         white-space: nowrap;
-        animation: pop .3s var(--spring);
+    }
+    button.live:hover .action { text-decoration: underline; text-underline-offset: 2px; }
+    /* Drawn behind the pill's text and anchored at its top right, it grows left and
+       down into a card. Springy on the way out, a quick tuck on the way back. */
+    .island {
+        position: absolute;
+        top: 0;
+        right: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        border-radius: 14px;
+        background: var(--surface);
+        box-shadow: inset 0 0 0 1px var(--line-2), 0 0 0 rgba(0, 0, 0, 0);
+        transition:
+            width .34s cubic-bezier(.32, .72, 0, 1),
+            height .34s cubic-bezier(.32, .72, 0, 1),
+            border-radius .34s cubic-bezier(.32, .72, 0, 1),
+            box-shadow .3s var(--ease);
+    }
+    .open .island {
+        border-radius: 18px;
+        box-shadow: inset 0 0 0 1px var(--line-2), 0 18px 44px rgba(0, 0, 0, .22), 0 2px 8px rgba(0, 0, 0, .1);
+        transition:
+            width .56s cubic-bezier(.3, 1.28, .5, 1),
+            height .62s cubic-bezier(.3, 1.22, .5, 1),
+            border-radius .4s var(--ease),
+            box-shadow .5s var(--ease);
+    }
+    .tray {
+        position: absolute;
+        top: 28px;
+        right: 0;
+        padding: 4px 8px 8px;
+        display: grid;
+    }
+    .shot {
+        grid-area: 1 / 1;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 0;
+    }
+    /* The picture keeps its own proportions; the card's height follows it. */
+    .pic {
+        position: relative;
+        display: block;
+        border-radius: 10px;
+        overflow: hidden;
+        cursor: zoom-in;
+    }
+    .pic img {
+        display: block;
+        width: 100%;
+        height: auto;
+        transition: scale .4s var(--ease);
+    }
+    .pic:hover img { scale: 1.03; }
+    /* A light sweep across the picture as it develops. */
+    .pic::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, .7) 50%, transparent 65%);
+        translate: -100% 0;
+        animation: sweep .9s .28s var(--ease) both;
+        pointer-events: none;
+    }
+    @keyframes sweep { to { translate: 100% 0; } }
+    .caption {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        min-width: 0;
+        padding: 0 26px 0 3px;
+        font-size: 11.5px;
+        font-weight: 520;
+        color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .caption :global(svg) { flex: none; }
+    .hide {
+        position: absolute;
+        right: 6px;
+        bottom: 5px;
+        display: grid;
+        place-items: center;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        color: var(--muted);
+        transition: background .15s, color .15s;
+    }
+    .hide:hover { background: var(--bg-2); color: var(--text); }
+    .peek {
+        display: inline-flex;
+        margin-left: -2px;
+        color: var(--muted);
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .island, .open .island { transition: none; }
+        .pic::after { display: none; }
     }
     .action { overflow: hidden; text-overflow: ellipsis; }
     .step, .metrics {

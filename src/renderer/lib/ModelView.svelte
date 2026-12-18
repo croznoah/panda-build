@@ -1,7 +1,7 @@
 <script>
     import { Vector3 } from "three";
     import { onMount, untrack } from "svelte";
-    import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Check, Box, History, ScanEye, SlidersHorizontal, Move3d, Ruler, Scissors, FlipVertical2, Grab, ChevronDown, ChevronRight, GitCompareArrows } from "@lucide/svelte";
+    import { Eye, EyeOff, Layers, LoaderCircle, X, MousePointer2, CircleAlert, Check, Box, History, SlidersHorizontal, Move3d, Ruler, Scissors, FlipVertical2, Grab, ChevronDown, ChevronRight, GitCompareArrows } from "@lucide/svelte";
     import { faceLinks, facePlane, planeKey, usableLinks, dragTarget as resolveDrag } from "./push-pull.js";
     import Menu from "./Menu.svelte";
     import { formatLength, lengthUnits, measureBetween, mm } from "./measure.js";
@@ -17,14 +17,13 @@
     import { partLabel } from "./part-label.js";
     import ViewCube from "./ViewCube.svelte";
     import Segmented from "./Segmented.svelte";
-    import ProjectImage from "./ProjectImage.svelte";
     import { ui, addPick, clearPicks } from "./ui.svelte.js";
     import { checkSummary, checkTip } from "../../check-summary.js";
 
     // root: where the parts come from ("" = the working files). ghostRoot: another set
     // drawn as a translucent ghost over them, for comparing versions. previewing: a
     // saved version is in view, so nothing can be picked.
-    // progress: Panda's stage, plan, builds and latest check image for this design; live: it is working on it now.
+    // progress: Panda's stage, plan and builds for this design (its check image shows in the chat's working pill); live: it is working on it now.
     let { onhardware, previews = $bindable(), projectId, version, active, root = "", ghostRoot = null, previewing = false, canvas = { w: 220, d: 220, h: 250 }, edges = true, theme, progress = null, live = false, askPanda = null, filesVersion = 0, locked = false } = $props();
 
     // Each model Panda builds during a turn can be looked at again while it keeps working.
@@ -787,9 +786,6 @@
         projectId;
         viewing = null;
     });
-    // The latest picture Panda checked its model with, until the user closes it.
-    let dismissed = $state(0);
-    const look = $derived(live && !previewing && progress?.look?.at > dismissed ? progress.look : null);
     const checksText = (c) => (c ? ` · ${c.passed}/${c.total} checks` : "");
     const printed = $derived(parts.filter((p) => !p.reference).length);
     const refs = $derived(parts.length - printed);
@@ -955,19 +951,6 @@
         {/if}
         {#if motionOpen && canMove && !selecting}
             <AssemblyControls {joints} {parts} bind:values={jointValues} bind:explode onclose={() => (motionOpen = false)} />
-        {/if}
-
-        {#if look}
-            {#key look.at}
-                <div class="look" in:fly={{ x: 16, duration: ms(260), easing: cubicOut }}>
-                    <div class="look-head">
-                        <ScanEye size={13} />
-                        <span title={look.caption}>{look.caption || "Checked the model"}</span>
-                        <button onclick={() => (dismissed = look.at)} title="Hide" aria-label="Hide Panda's check image"><X size={12} /></button>
-                    </div>
-                    <ProjectImage {projectId} rel={look.image} alt={look.caption} class="look-img" />
-                </div>
-            {/key}
         {/if}
 
         {#if builds.length && shownBuild && !selecting}
@@ -1190,9 +1173,6 @@
     }
     .workspace.side {
         right: calc(var(--panel-width) + 14px);
-    }
-    .workspace.side .look {
-        display: none;
     }
     .canvas {
         position: absolute;
@@ -1426,7 +1406,7 @@
         border-radius: 50%;
         color: var(--text-2);
     }
-    .tool, .done, .pgroup-eye, .parts-head, .look-head button {
+    .tool, .done, .pgroup-eye, .parts-head {
         transition: color 150ms, background-color 150ms, scale 160ms var(--ease);
     }
     .tool:active, .done:active, .pgroup-eye:active { scale: .9; }
@@ -1944,8 +1924,7 @@
         color: var(--muted);
         filter: none;
     }
-    /* Floating cards on the canvas share one look. */
-    .builds, .look {
+    .builds {
         position: absolute;
         background: var(--raised);
         backdrop-filter: blur(12px);
@@ -2239,51 +2218,9 @@
         color: var(--text);
     }
     .earlier:hover { text-decoration: underline; }
-    .look {
-        right: 14px;
-        top: 132px;
-        width: 230px;
-        border-radius: 16px;
-        padding: 8px;
-        display: flex;
-        flex-direction: column;
-        gap: 7px;
-    }
-    .look-head {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 11.5px;
-        color: var(--muted);
-        padding: 0 2px 0 4px;
-    }
-    .look-head span {
-        flex: 1;
-        min-width: 0;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    .look-head button {
-        display: grid;
-        place-items: center;
-        width: 22px;
-        height: 22px;
-        border-radius: 50%;
-        color: var(--muted);
-    }
-    .look-head button:hover {
-        background: var(--bg-2);
-        color: var(--text);
-    }
-    .look :global(.look-img) {
-        width: 100%;
-        aspect-ratio: 4 / 3;
-    }
     @container model (max-width: 719px) {
         .builds { width: min(365px, calc(100% - 160px)); }
         .parts.folded { max-width: 122px; }
-        .look { display: none; }
     }
     @container model (max-width: 570px) {
         .toolbar { flex-wrap: wrap; }
