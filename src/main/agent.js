@@ -108,7 +108,8 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
         if (fs.existsSync(last)) fs.copyFileSync(last, base);
         else fs.rmSync(base, { force: true });
     } catch {}
-    const totals = { cost: 0, prompt: 0, completion: 0, cached: 0, steps: 0 };
+    // model_ms: waiting on the model; tool_ms: running its tools. Together they say where a turn's time went.
+    const totals = { cost: 0, prompt: 0, completion: 0, cached: 0, steps: 0, model_ms: 0, tool_ms: 0 };
     // Spend is added to the project as it happens, including final replies.
     let savedCost = 0;
     const persistCost = () => {
@@ -297,6 +298,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                 emit({ kind: "remove", id: item.id });
             };
             const sent = [{ role: "system", content: systemPrompt(store.meta(projectId)) }, ...materialize(dir, history, boundary)];
+            const asked = Date.now();
             const { message, usage, reasoningRefused, cutOff } = await chat({
                 apiKey,
                 messages: sent,
@@ -315,6 +317,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                     thinking = reply = null;
                 },
             });
+            totals.model_ms += Date.now() - asked;
             endThinking();
             if (reasoningRefused) for (const m of history) delete m.thought;
             // Context use: this request, calibrated to the provider's count, plus the reply.
@@ -404,6 +407,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                     const item = push({ id: uid(), kind: "tool", name, label: info.label, detail: info.detail, status: "running", args: summarizeArgs(name, args) });
                     ctx.onTool?.(name, args);
                     let result;
+                    const ran = Date.now();
                     try {
                         // Live simulation progress (polled about twice a second by the bash tool).
                         const onProgress = (progress) => patch(item, { progress });
@@ -412,6 +416,8 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                         if (signal.aborted) throw error;
                         result = { text: `Tool error: ${error.message}`, ok: false };
                     }
+                    const ms = Date.now() - ran;
+                    totals.tool_ms += ms;
                     if (["write_file", "edit_file"].includes(name) && !result.ok) failedEdit = true;
                     if (building || (name === "bash" && steps.length > 1)) failedBuild = !result.ok;
                     const shown = [];
@@ -428,7 +434,7 @@ export async function runTurn({ store, projectId, threadId, text, images = [], f
                         const drift = planDeviation(ctx.currentPlan?.(), readManifest(dir));
                         if (drift.length) result = { ...result, text: result.text + `\n\nPlan check: ${drift.join("; ")}. If that is intended, call plan_parts again with the new sizes; otherwise fix the model.` };
                     }
-                    patch(item, { status: result.ok ? "done" : "failed", output: result.text.slice(0, 6000), images: shown });
+                    patch(item, { status: result.ok ? "done" : "failed", output: result.text.slice(0, 6000), images: shown, ms });
                     if (shown.length) ctx.onImage?.(name, shown.at(-1), [info.label, info.detail].filter(Boolean).join(" "));
                     if (building && result.ok) {
                         ctx.onBuild?.(intent);

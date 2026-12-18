@@ -20,7 +20,7 @@ HINGE_Z = BOX_H + HINGE_D / 2  # worked out: shown read-only
 - Comment: [unit] Short name (min..max) then the source: # [mm] Rod diameter (6..12) drawing. The short name is the row label, so keep it under 30 characters, plain English, no value in it.
 - Values the user may change are plain numbers. Anything computed from others is an expression; the panel shows it read-only.
 - Integers stay integers (KNUCKLES = 3, not 3.0). Ranges are the values the design still builds and works across.
-- Test the ranges before you finish: python -W ignore -m sweep builds the design at each range's ends (in parallel, about a second a build) and prints the ones that break a check, split the part or fail to build, why, and the range that works. Fix the design so the range holds, or narrow the range to what works. The app runs the same check and shows the user ranges that don't hold.
+- On a new design, test the ranges before you finish: python -W ignore -m sweep builds the design at each range's ends (in parallel, about a second a build on simple parts, much longer on filleted ones) and prints the ones that break a check, split the part or fail to build, why, and the range that works. Fix the design so the range holds, or narrow the range to what works. When changing a design, check only the ranges you added or changed: python -W ignore -m sweep --names A,B. The app checks every range after each turn, shows the user the ones that don't hold, and tells you on the next message.
 - Comment worked-out values too (# [mm] Hinge axis height): the comment is the row label. Without one the panel spells the name out (BOX_D reads "Box depth"), which can guess wrong.
 - Only numbers here. Strings, tuples and shapes go in the part files.
 

@@ -8,12 +8,14 @@
     let { turn, clock, ontoggle, children } = $props();
     let open = $state(false);
     const motion = $derived({ duration: prefersReducedMotion.current ? 0 : 260, easing: cubicOut });
+    // Where the time went, for turns that recorded it.
+    const split = $derived(turn?.model_ms != null ? `Model ${formatDuration(Math.round(turn.model_ms / 1000))} · Panda's tools ${formatDuration(Math.round(turn.tool_ms / 1000))}` : undefined);
 </script>
 
 <div class="work">
     {#if turn}
         <div transition:slide={motion}>
-            <button aria-expanded={open} onclick={() => { ontoggle(); open = !open; }}>
+            <button aria-expanded={open} title={split} onclick={() => { ontoggle(); open = !open; }}>
                 Worked for {formatDuration(turn.seconds)}
                 <ChevronRight size={15} aria-hidden="true" />
                 <span class="rule"></span>

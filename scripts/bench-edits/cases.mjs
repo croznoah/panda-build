@@ -247,4 +247,22 @@ print(json.dumps(sum(1 for f in s.faces() if f.geom_type == GeomType.PLANE and a
             return true;
         },
     },
+    {
+        name: "horn-round-edges",
+        fixture: "horntrigger",
+        // A real request on a real part: the 2026-12-17 run took 362 s. A filleted
+        // compliant lever is slow to build and measure, unlike the small fixtures.
+        prompt: "Round all of the sharp edges",
+        check({ dir, changedParts }) {
+            if (!only(changedParts, ["horn_trigger", "spacer"]) || !changedParts.includes("horn_trigger")) return `parts changed: ${changedParts.join(", ") || "none"}`;
+            // Before: 169 sharp edges on the body. Screw and nut seats may stay sharp.
+            const sharp = py(dir, `
+import json, panda
+from build123d import import_step
+print(json.dumps({p: len(panda.sharp_edges(import_step(f"out/step/{p}.step"))) for p in ("horn_trigger", "spacer")}))`);
+            if (sharp.horn_trigger > 40 || sharp.spacer > 4) return `sharp edges left: ${sharp.horn_trigger} on the body, ${sharp.spacer} on the spacer`;
+            const bad = broken(dir);
+            return bad.length ? `checks now failing: ${bad.join(", ")}` : true;
+        },
+    },
 ];

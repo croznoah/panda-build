@@ -35,6 +35,21 @@ Each trial used the same notes for that part and a fresh offline CAD sandbox. Th
 
 This single-script task omits research, tool-driven iteration and review. Neon medium succeeded on the full mount with tools. The results do not establish model equivalence.
 
+## Edit speed on a real filleted part · December 18, 2026
+
+"Round all of the sharp edges" on the horn trigger (a filleted compliant lever, case `horn-round-edges`, fixture saved from the design just before the request). Mistral 5 Flash, medium. In the app on December 17 it took 362 s; replayed, about 300 s of that was Panda's Python. Each `model.py` run measured the same part's volume about a dozen times at 1–3 s each, and the model checked its work with scripts comparing every edge with every face (7–12 s a pass).
+
+After keeping volumes by B-rep (`exact_volume.py`) and adding `panda.sharp_edges`:
+
+| Run | Result | Cost | Time | Model | Tools | Steps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | pass | $0.025 | 331 s | 89 s | 236 s | 28 |
+| 2 | pass | $0.007 | 118 s | 25 s | 86 s | 9 |
+| 3 | pass | $0.007 | 120 s | 27 s | 85 s | 13 |
+| 4 | pass | $0.005 | 86 s | 22 s | 58 s | 7 |
+
+Run 1 wandered (timing fillet trials, many renders). On the six small-edit cases the same day turns took 7–17 s, about half model and half tools, so the slow turns come from heavy geometry and extra checking, not per-step overhead. Renders here use scripts/bench-render.py and run slower than the app's (about 0.5 s). Turns now record `model_ms` and `tool_ms`, and each tool call its `ms`.
+
 ## Small edits to existing designs · December 16, 2026
 
 Real agent turns on saved designs built from named features (`node scripts/bench-edits.mjs`). Each case asks for one change, sometimes with a click on the model, and checks the geometry afterwards: the right size or position, only the expected parts and features changed (from the face-level change report), and no check that passed before now fails. Neon medium (first written up as Sol by mistake; the saved results say `google/gemini-4-neon`).

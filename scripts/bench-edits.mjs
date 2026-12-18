@@ -189,8 +189,11 @@ for (const c of cases) {
         route: (({ model: m, auto } = store.state.timeline.findLast((i) => i.kind === "turn") || {}) => (auto ? `${m.split("/")[1]} (${auto.reason}${auto.handedOver ? `; from ${auto.first.split("/")[1]}: ${auto.handedOver}` : ""})` : null))(),
         model: model || "default", case: c.name, ok: check === true, check: check === true ? "pass" : check, error,
         cost: totals?.cost ?? null, seconds: Math.round((Date.now() - started) / 1000), steps: totals?.steps ?? null,
+        model_s: totals?.model_ms != null ? Math.round(totals.model_ms / 1000) : null, tool_s: totals?.tool_ms != null ? Math.round(totals.tool_ms / 1000) : null,
         prompt: totals?.prompt ?? null, cached: totals?.prompt ? +(totals.cached / totals.prompt).toFixed(2) : null, completion: totals?.completion ?? null,
         changedFiles, changedParts, tools,
+        // The slowest tool calls, for finding where a turn's time went.
+        slowest: store.state.timeline.filter((i) => i.kind === "tool" && i.ms >= 3000).sort((x, y) => y.ms - x.ms).slice(0, 12).map((i) => `${Math.round(i.ms / 100) / 10}s ${i.name} ${String(i.args?.command || i.detail || "").split("\n").slice(0, 3).join(" / ").slice(0, 90)}`),
     };
     results.push(result);
     fs.writeFileSync(path.join(dir, "bench-result.json"), JSON.stringify({ ...result, reply, history: store.state.history }, null, 1));
@@ -198,7 +201,7 @@ for (const c of cases) {
     console.log("Reply:", reply.slice(0, 1200));
 }
 if (!dry) {
-    console.log("\n| Case | Result | Cost | Time | Steps | Files changed | Parts changed |\n| --- | --- | ---: | ---: | ---: | --- | --- |");
-    for (const r of results) console.log(`| ${r.case}${r.route ? ` [${r.route}]` : ""} | ${r.ok ? "pass" : r.check} | $${(r.cost ?? 0).toFixed(3)} | ${r.seconds} s | ${r.steps} | ${r.changedFiles.join(", ")} | ${r.changedParts.join(", ") || "none"} |`);
+    console.log("\n| Case | Result | Cost | Time | Model | Tools | Steps | Files changed | Parts changed |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |");
+    for (const r of results) console.log(`| ${r.case}${r.route ? ` [${r.route}]` : ""} | ${r.ok ? "pass" : r.check} | $${(r.cost ?? 0).toFixed(3)} | ${r.seconds} s | ${r.model_s ?? "?"} s | ${r.tool_s ?? "?"} s | ${r.steps} | ${r.changedFiles.join(", ")} | ${r.changedParts.join(", ") || "none"} |`);
     console.log("\nRun folder:", runDir);
 }
