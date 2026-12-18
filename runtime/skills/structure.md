@@ -92,6 +92,7 @@ panda.export(shapes["lid"], "lid", label="Lid", print_pose=...)
   panda.new_edges(after, before)                      # edges a boolean created
   panda.edges_near(shape, (x, y, z), distance=0.5)    # edges through a point you know
   panda.faces_facing(shape, (0, 0, 1))                # faces pointing up
+  panda.sharp_edges(shape, exclude="bolt_hole")       # corners not yet rounded (skip a feature's edges with exclude)
   Combine with build123d filters to narrow by kind: panda.edges_of(shape, "pocket").filter_by(GeomType.CIRCLE).
   Never filter_by_position, sort_by(...)[-1], group_by(...)[-1] or bounding-box tests: they select other edges as soon as a dimension changes.
 - A face lying on the same surface as an earlier feature's face belongs to the earlier feature (a pocket floor flush with the base). Put a fillet in its own feature after the ones it joins so edges_between can name both sides.
@@ -101,7 +102,8 @@ panda.export(shapes["lid"], "lid", label="Lid", print_pose=...)
   panda.faces_of(shape, "holes", tag="hole_3")
 - A mirror or pattern feature makes copies; a click on a copy says which feature made the original. Change the original unless only the copy should change.
 - An imported STEP (a vendor part, a customer's model) is one feature: @panda.feature def body(): return import_step("refs/housing.step"). Every imported face belongs to body, so pick its geometry with faces_facing, edges_near or a face's own size, and put each change in a later feature (pocket, bosses, fillets) that the selectors can name.
-- Trying a selector in a script: s = panda.state("lid", upto="hinge_lug") gives the part after that feature (from the cache), and the selectors then work on s. Edit params.py to try other values; assigning params.X in a script does not reach the parts.
+- "Round all the sharp edges": one last feature, panda.fillet(shape, panda.sharp_edges(shape, exclude=[...]), r), leaving out the features whose edges must stay sharp (screw seats, nut pockets, mating faces). To prove none are left, check len(panda.sharp_edges(panda.state("part"), exclude=[...])) == 0: it takes a second. Never compare every edge with every face in Python; that takes seconds per part on every run.
+- Trying a selector in a script: s = panda.state("lid", upto="hinge_lug") gives the part after that feature (from the cache), and the selectors then work on s. Several parts loaded with panda.state each keep their own features. Edit params.py to try other values; assigning params.X in a script does not reach the parts.
 
 # Tested features
 from features import *

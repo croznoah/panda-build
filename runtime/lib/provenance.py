@@ -192,6 +192,23 @@ def _owner_of(face, owners=None):
     return owners.get(fp, _current) if owners is not None else None
 
 
+_states = {}  # TShape of a shape panda.state returned -> its (owners, tags), most recent last
+
+
+def _owners_of_state(shape):
+    """In a script that loaded several parts with panda.state, select on each by its
+    own features, not just the last one loaded."""
+    global _owners, _tags
+    if _current is not None:  # inside a running feature
+        return
+    try:
+        kept = _states.get(getattr(shape, "part", shape).wrapped.TShape())
+    except Exception:
+        kept = None
+    if kept is not None:
+        _owners, _tags = kept
+
+
 def _need_owners(fn):
     if _owners is None:
         raise RuntimeError(
@@ -222,6 +239,13 @@ def state(part, upto=None):
     if shape is None:
         raise ValueError(f"panda.state('{part}'): parts/{part}.py does not build with panda.chain(...)")
     _owners, _tags, _current = keep["owners"], keep["tags"], None
+    try:
+        _states.pop(shape.wrapped.TShape(), None)
+        _states[shape.wrapped.TShape()] = (_owners, _tags)
+        while len(_states) > 16:
+            _states.pop(next(iter(_states)))
+    except Exception:
+        pass
     return shape
 
 
@@ -245,6 +269,7 @@ def faces_of(shape, features, facing=None, within=5.0, tag=None):
     outline of the cap's top, however its size changes."""
     from build123d import ShapeList, Vector
 
+    _owners_of_state(shape)
     _need_owners("faces_of")
     wanted = _names(features)
     _check_names("faces_of", wanted)
@@ -298,9 +323,10 @@ def _into(face, p, tangent, step):
     return c if face.distance_to(ahead) <= face.distance_to(back) else c * -1
 
 
-def edge_kind(shape, edge, faces):
+def edge_kind(shape, edge, faces, step=None):
     """"concave" (an inside corner: the seam to round over), "convex" (an outside
-    corner) or "smooth" (tangent faces)."""
+    corner) or "smooth" (tangent faces). step: how far to probe into a face, worked
+    out from shape's size when not given."""
     try:
         p = edge.position_at(0.5)
         t = edge.tangent_at(0.5)
@@ -310,7 +336,7 @@ def edge_kind(shape, edge, faces):
         na, nb = a.normal_at(p), b.normal_at(p)
         if na.get_angle(nb) < 2:
             return "smooth"
-        step = max(1e-3, min(0.05, shape.bounding_box().diagonal * 1e-4))
+        step = step or _probe_step(shape)
         into_b = _into(b, p, t, step)
         if into_b is None:
             return "smooth"
@@ -321,12 +347,45 @@ def edge_kind(shape, edge, faces):
         return "smooth"
 
 
+def _probe_step(shape):
+    return max(1e-3, min(0.05, shape.bounding_box().diagonal * 1e-4))
+
+
+def sharp_edges(shape, exclude=(), kind=None):
+    """Edges where two faces meet at a corner, not rounded off or tangent: what
+    "round all the sharp edges" leaves to do, or proof none are left. Fast on any
+    part, so a model.py check can use it:
+        panda.requirement("Sharp edges left", len(panda.sharp_edges(s, exclude="bolt_hole")), "==", 0, "edges")
+    exclude: features whose edges stay sharp on purpose (a screw seat); needs a shape
+    from panda.state or a running feature. kind="concave" or "convex" keeps one sort."""
+    from build123d import ShapeList
+
+    if kind not in (None, "concave", "convex"):
+        raise ValueError('kind must be "concave", "convex" or None')
+    shape = getattr(shape, "part", shape)
+    skip = _names(exclude) if exclude else set()
+    if skip:
+        _owners_of_state(shape)
+        _need_owners("sharp_edges")
+        _check_names("sharp_edges", skip)
+    step = _probe_step(shape)
+    out = []
+    for e, faces in _edge_faces(shape):
+        if skip and any(_owner_of(f) in skip for f in faces):
+            continue
+        k = edge_kind(shape, e, faces, step)
+        if k != "smooth" and (kind is None or k == kind):
+            out.append(e)
+    return ShapeList(out)
+
+
 def _by_kind(shape, pairs, kind):
     if kind is None:
         return [e for e, _faces in pairs]
     if kind not in ("concave", "convex"):
         raise ValueError('kind must be "concave", "convex" or None')
-    return [e for e, faces in pairs if edge_kind(shape, e, faces) == kind]
+    step = _probe_step(shape)
+    return [e for e, faces in pairs if edge_kind(shape, e, faces, step) == kind]
 
 
 def edges_of(shape, features, kind=None):
@@ -334,6 +393,7 @@ def edges_of(shape, features, kind=None):
     kind="concave" keeps inside corners, kind="convex" outside ones."""
     from build123d import ShapeList
 
+    _owners_of_state(shape)
     _need_owners("edges_of")
     wanted = _names(features)
     _check_names("edges_of", wanted)
@@ -350,6 +410,7 @@ def edges_between(shape, a, b, kind=None):
     lies flush with the other, so their outline edges also touch."""
     from build123d import ShapeList
 
+    _owners_of_state(shape)
     _need_owners("edges_between")
     wa, wb = _names(a), _names(b)
     _check_names("edges_between", wa | wb)

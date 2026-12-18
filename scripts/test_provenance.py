@@ -453,6 +453,58 @@ class State(unittest.TestCase):
             self.assertIn("Features so far: boss, plate", out)  # the hole comes after the boss
             self.assertIn("no feature 'nope'", out)
 
+    def test_each_loaded_state_keeps_its_own_features(self):
+        with TemporaryDirectory() as d:
+            write(d, PROJECT)
+            run(d)
+            Path(d, "probe.py").write_text(textwrap.dedent("""
+                import panda
+                early = panda.state("bracket", upto="boss")
+                full = panda.state("bracket")
+                print("[probe] full hole faces", len(panda.faces_of(full, "hole")))
+                print("[probe] early seam edges", len(panda.edges_between(early, "boss", "plate", kind="concave")))
+                try:
+                    panda.faces_of(early, "hole")
+                except ValueError as e:
+                    print("[probe] early", e)
+                print("[probe] full hole faces again", len(panda.faces_of(full, "hole")))
+                """))
+            out = run(d, "probe.py")
+            self.assertRegex(out, r"\[probe\] full hole faces [1-9]")
+            self.assertIn("[probe] early seam edges 1", out)
+            self.assertIn("Features so far: boss, plate", out)
+            self.assertRegex(out, r"\[probe\] full hole faces again [1-9]")
+
+    def test_sharp_edges(self):
+        import io
+        from contextlib import redirect_stdout
+
+        import panda
+        from build123d import Box, Cylinder
+
+        with redirect_stdout(io.StringIO()):
+            box = Box(20, 20, 10)
+            self.assertEqual(len(panda.sharp_edges(box)), 12)
+            self.assertEqual(len(panda.sharp_edges(box, kind="concave")), 0)
+            rounded = panda.fillet(box, box.edges(), 2)
+            self.assertEqual(len(panda.sharp_edges(rounded)), 0)
+            self.assertEqual(len(panda.sharp_edges(Cylinder(5, 10))), 2)  # the seam is not a corner
+        with TemporaryDirectory() as d:
+            write(d, PROJECT)
+            run(d)
+            Path(d, "probe.py").write_text(textwrap.dedent("""
+                import panda
+                s = panda.state("bracket")
+                every = panda.sharp_edges(s)
+                kept = panda.sharp_edges(s, exclude="hole")
+                hole = set(map(hash, panda.edges_of(s, "hole")))
+                print("[probe] fewer", 0 < len(kept) < len(every))
+                print("[probe] hole edges left", sum(hash(e) in hole for e in kept))
+                """))
+            out = run(d, "probe.py")
+            self.assertIn("[probe] fewer True", out)
+            self.assertIn("[probe] hole edges left 0", out)
+
 
 class ChangesView(unittest.TestCase):
     """pick.changes(): what the model view's Changes tool shows."""

@@ -1957,7 +1957,7 @@ def _edge_sig(e, digits=3):
     return (str(e.geom_type), round(c.X, digits), round(c.Y, digits), round(c.Z, digits), round(e.length, digits))
 
 
-from provenance import chain, edges_between, edges_of, faces_of, feature, state, tag  # noqa: E402,F401
+from provenance import chain, edges_between, edges_of, faces_of, feature, sharp_edges, state, tag  # noqa: E402,F401
 
 
 def new_edges(result, *before):

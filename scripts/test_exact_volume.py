@@ -100,5 +100,46 @@ class VolumeTests(unittest.TestCase):
         self.assertEqual(Box(2, 2, 2).edges()[0].volume, 0)
 
 
+class KeptAnswerTests(unittest.TestCase):
+    """Answers are kept by B-rep text: the same shape is measured once, and any
+    change to it (moved, turned inside out, reshaped) is measured afresh."""
+
+    def setUp(self):
+        exact_volume._kept.clear()
+
+    def test_kept_answers_match_fresh_ones(self):
+        shape, volume, center = known()["lobed extrusion"]
+        moved = Pos(30, -4, 7) * shape
+        for s, c in ((shape, center), (moved, np.add(center, (30, -4, 7))), (shape, center)):
+            fresh = exact_volume._compute(s.wrapped, True)
+            self.assertEqual(s.volume, fresh.Mass())
+            np.testing.assert_allclose(exact_volume.center_of_mass(s), c, atol=5e-3)
+        flipped = Solid(shape.solids()[0].wrapped.Reversed())
+        self.assertAlmostEqual(flipped.volume, -volume, delta=volume * 5e-5)
+        self.assertAlmostEqual(shape.volume, volume, delta=volume * 5e-5)
+
+    def test_reused_from_disk_in_a_design_cache(self):
+        import os
+        import tempfile
+
+        shape = Box(4, 5, 6) - Pos(1, 1, 1) * Sphere(1.5)
+        with tempfile.TemporaryDirectory() as cache:
+            os.environ["PANDA_CACHE"] = cache
+            try:
+                first = shape.volume
+                self.assertEqual(len(os.listdir(os.path.join(cache, "volume"))), 1)
+                exact_volume._kept.clear()
+                calls = []
+                real = exact_volume._compute
+                exact_volume._compute = lambda *a: calls.append(a) or real(*a)
+                try:
+                    self.assertEqual(shape.volume, first)
+                finally:
+                    exact_volume._compute = real
+                self.assertEqual(calls, [])
+            finally:
+                del os.environ["PANDA_CACHE"]
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
